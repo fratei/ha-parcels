@@ -1097,6 +1097,37 @@ async def test_survey_of_an_old_delivery_waits_in_review_not_for_the_ai(
     assert engine.data.parcels == {}
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(
+            f"Olá Alex,\nO seu envio {TRACKING} foi aceite na Loja CTT Exemplo "
+            "a 17/11/2026.\n",
+            id="read",
+        ),
+        pytest.param(UNREADABLE, id="unread"),
+    ],
+)
+async def test_receipt_with_a_status_waits_in_review_not_for_the_ai(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock, text: str
+) -> None:
+    """A posting receipt whose subject gives a status is held back for review.
+
+    The receipt is for a parcel the user sends. What the parsers read, or
+    nothing, waits under "Needs review", and the local AI isn't asked: it
+    would add the parcel as one the user waits for.
+    """
+    message = ctt_message(text, subject="Recibo do seu envio \u2013 em trânsito")
+    engine = await async_setup(hass, client, message)
+
+    assert engine.ai.queue_size == 0
+    generate.assert_not_awaited()
+    assert engine.data.messages[message.hash].state is MessageState.REVIEW
+    (item,) = engine.data.review.values()
+    assert item.source is Source.PARSER
+    assert engine.data.parcels == {}
+
+
 async def test_email_kept_for_a_retry_over_an_update_skips_the_ai(
     hass: HomeAssistant,
     client: FakeMailClient,

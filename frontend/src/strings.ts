@@ -410,6 +410,7 @@ export const STRINGS = {
   splitBlockedOther: "Can't move this one to a new parcel.",
   movedNotice: "Moved to a new parcel.",
   movedBackNotice: "Moved back into this parcel.",
+  mergeUndoneNotice: "Merge undone.",
   removedNotice: "Removed from Parcels. It's listed under Filtered in Needs review.",
   removedGoneNotice:
     "Removed from Parcels. Nothing else was left in this parcel, so it's gone. Undo reads the e-mail again.",

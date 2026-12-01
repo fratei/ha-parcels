@@ -329,3 +329,110 @@ def test_ups_changed_delivery_date_is_delayed() -> None:
     assert shipment.tracking_number == "1ZWMGWFD4777499550"
     assert shipment.eta is not None
     assert shipment.eta.start == date(2026, 11, 20)
+
+
+GERMAN_NOTICES = (
+    ("dhl", "noreply@dhl.de", "DHL Paket", "00340434618273591202"),
+    ("dpd", "noreply@dpd.de", "DPD", "01906123456789"),
+    ("gls", "noreply@gls-group.eu", "GLS", "620417392859"),
+    ("ups", "mcinfo@ups.com", "UPS", "1ZX4V2690345127862"),
+)
+
+
+def _german_notice(parser: str, sender: str, name: str, line: str) -> MailMessage:
+    return MailMessage(
+        message_id=f"<20261127150000.{parser}@example.com>",
+        provider_id="test",
+        provider="google",
+        mailbox="alex@example.com",
+        sender=sender,
+        sender_name=name,
+        subject="Ihre Sendung",
+        date=datetime(2026, 11, 27, 15, 0, tzinfo=UTC),
+        text=f"Hallo Alex,\n\n{line}\n",
+    )
+
+
+@pytest.mark.parametrize(("parser", "sender", "name", "number"), GERMAN_NOTICES)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Ihre Sendung {n} wird am 30. November zugestellt.",
+        "Ihre Sendung {n} wird am Montag, 30. November geliefert.",
+        "Ihre Sendung {n} wird voraussichtlich am 30.11. zugestellt.",
+    ],
+)
+def test_german_date_full_stop_keeps_a_delivery_ahead(
+    parser: str, sender: str, name: str, number: str, line: str
+) -> None:
+    """A German date's own full stop doesn't end the sentence.
+
+    "am 30. November" and "am 30.11." keep "wird" governing "zugestellt",
+    so the delivery stays ahead instead of reading as done.
+    """
+    message = _german_notice(parser, sender, name, line.format(n=number))
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, parser)
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.tracking_number == number
+    assert shipment.eta is not None
+    assert shipment.eta.start == date(2026, 11, 30)
+
+
+@pytest.mark.parametrize(("parser", "sender", "name", "number"), GERMAN_NOTICES)
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Ihre Sendung {n} wurde am 26.11. zugestellt.",
+        "Ihre Sendung {n} wurde am 26. November zugestellt. Wird etwas vermisst,"
+        " melden Sie sich.",
+        # A capital after the date's full stop starts a new sentence, so
+        # the question that follows doesn't take the delivery with it.
+        "Ihre Sendung {n} wurde zugestellt am 26.11. Haben Sie Fragen? Wir helfen.",
+    ],
+)
+def test_german_past_delivery_with_a_date_stays_delivered(
+    parser: str, sender: str, name: str, number: str, line: str
+) -> None:
+    """A delivery that happened stays delivered around a German date."""
+    message = _german_notice(parser, sender, name, line.format(n=number))
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, parser)
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.tracking_number == number
+
+
+@pytest.mark.parametrize(
+    ("line", "kind"),
+    [
+        # The words after the date still belong to the sentence.
+        ("Ihre Sendung {n} wurde abgeholt am 26. November beim Absender.", "shipped"),
+        ("Ihre Sendung {n} wurde abgeholt am 26.11. beim Versender.", "shipped"),
+        (
+            "Ihre Sendung {n} wurde zugestellt am 26.11. in die Packstation 105.",
+            "ready_for_pickup",
+        ),
+        # A year's full stop ends the sentence even before a month's name.
+        (
+            "Ihre Sendung {n} wurde zugestellt am Donnerstag, 26. November 2026."
+            " November-Gutschein: Haben Sie schon bestellt?",
+            "delivered",
+        ),
+    ],
+)
+def test_german_date_full_stop_keeps_the_rest_of_the_sentence(
+    line: str, kind: str
+) -> None:
+    """The words after a German date are read with the status before it."""
+    number = "00340434618273591202"
+    message = _german_notice(
+        "dhl", "noreply@dhl.de", "DHL Paket", line.format(n=number)
+    )
+    verdict = SenderVerdict(domain="dhl.de", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind(kind)

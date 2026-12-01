@@ -58,11 +58,18 @@ api.parcel.app, which Parcels contacts itself with your API key.
   e-mails, the delivery marks none of them delivered: it gets a parcel of
   its own, and Parcels suggests it for each package in **Needs review**.
   When Parcels read the delivery and the order's e-mail before the packages'
-  shipping e-mails, the delivery stays with the order e-mail's parcel
-  instead, also when its items fit only one package, and Parcels suggests it
-  for each. Once you put it with one, it stays there. Once you keep it apart
-  from one, with **Keep apart** or by moving it to a new parcel, it stays
-  apart, and Parcels suggests it for the others.
+  shipping e-mails, such a delivery stays with the order e-mail's parcel
+  instead, and Parcels suggests it for each. A delivery whose items fit only
+  one of the order's packages joins that package in whatever order Parcels
+  reads the e-mails, marked as a guess you can undo when Parcels read it
+  before that package's shipping e-mail, and it never joins a package that
+  holds other items: when the package that holds them isn't in Parcels, it
+  stays apart. Once you put a delivery with one package, it stays there.
+  Once you keep it apart from one, with **Keep apart** or by moving it to a
+  new parcel, it stays apart, and Parcels suggests it for the others.
+  Parcels checks its guesses about an order's delivery again at every mail
+  check, so one that a later e-mail shows wrong is taken back then, and the
+  package shows its own status again.
   Placeholders such as "item 1" aren't items. As the local AI may misread
   items, its reading of a delivery with other items updates the order's
   package that the order's own news sent out for delivery, when only one fits
@@ -119,8 +126,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
   only its order is never guessed onto one of the order's packages, even when
   that package's carrier says it's out for delivery that day: the order's
   rules above decide. One guessed onto the shop's only parcel due that day,
-  before Parcels knew of the order's packages, leaves it again once it does,
-  when several were open. A delivery made on a day
+  before Parcels knew of the order's packages, leaves it again at the next
+  mail check once the package's e-mails list other items, or once Parcels
+  knows of another package of the order on its way when the delivery was
+  sent. A delivery made on a day
   before the shop's package was shipped is another package, and isn't
   suggested either, nor is one that Amazon's tracking says came at another
   time, or that it points away from because other packages repeat its times.
@@ -130,25 +139,61 @@ api.parcel.app, which Parcels contacts itself with your API key.
   again in their own e-mails, a while later and without the tracking number,
   while the carrier's e-mails, 17TRACK and the Parcel app name neither the
   order nor the shop, at most the agent who sent the parcel for it. Parcels
-  then joins the two by their times. When the shop told both that the
-  parcel went out for delivery and that it was delivered, each 0 to 4 hours
-  after the carrier did on the same day and both about equally late (within
-  20 minutes), the carrier's package takes the shop's parcel, marked as a
-  guess you can undo, and `parcels_delivered` fires once for the delivery,
-  whichever of the two Parcels reads first. When the shop told only one of
-  the two, Parcels suggests the merge in **Needs review**, as "the shop
-  relayed the carrier's news". Only news with its time counts, and of the
-  shop's e-mails, only the first of each status. The guess needs the same
-  people on both, and their carriers must fit: a carrier's brands count as
-  one, such as CTT and CTT Expresso, and a shop's parcel that names no
-  carrier fits any. A package that names a shop or another order isn't such
-  a package, and e-mails from a free-mail address, such as gmail.com, don't
-  count as a shop's. Archived parcels aren't suggested, and a parcel heard
-  of later that could also fit doesn't undo the join. The joined parcel
-  keeps the shop's name, and the carrier, tracking number and delivery time
-  from the carrier's news. When several parcels could match, Parcels asks in
-  **Needs review** instead, and so it does when a guess would show a private
-  parcel to someone else (see [The Parcels page](#the-parcels-page)).
+  then joins the two by their times: the shop tells that the parcel went
+  out for delivery, or that it was delivered, 0 to 4 hours after the
+  carrier did, on the same day. Only news with its time counts, and of the
+  shop's e-mails, only the first of each status. The carrier's package
+  takes the shop's parcel, marked as a guess you can undo, when the shop
+  told both, about equally late (within 20 minutes of each other), the
+  agent the carrier's e-mails name is tied to the shop, both have the same
+  people, no other parcel could be either of them that day by its times,
+  carrier and people, no other rule suggests either of them for a merge,
+  and the guess shows no private parcel to someone else (see [The Parcels
+  page](#the-parcels-page)). `parcels_delivered` then fires once for the
+  delivery, whichever of the two Parcels reads first, unless the second
+  delivery comes in an earlier mail check than one of the two
+  out-for-delivery notices: until that notice comes, the two can't join,
+  so each delivery is told on its own parcel, as for a pair Parcels only
+  suggests. A parcel you keep
+  that holds both the shop's own e-mails and the carrier's naming the
+  agent ties the two: a join you keep, a suggestion you merge, or the
+  shop's parcel merged by hand with the carrier's package. A guess you
+  haven't kept ties nothing, and a tie lasts as long as that parcel, which
+  goes 90 days after its delivery by default. Otherwise Parcels suggests
+  the merge in **Needs review**, as "the shop relayed the carrier's news":
+  when the shop told both about equally late, so the first parcel an agent
+  sends for a shop is always a suggestion, or when both parcels name the
+  carrier and you haven't kept the shop's parcel apart from another parcel
+  of its order, nor does another rule suggest it for one. A suggestion
+  needs at least one person in common, also when either parcel is private;
+  a parcel without an owner fits anyone's. Their carriers must fit: a
+  carrier's brands count as one, such as CTT and CTT Expresso, and a shop's
+  parcel that names no carrier fits any when it told both about equally
+  late. When the shop told a status that the carrier told only at other
+  times, such as more than 4 hours before, the two get nothing, not even a
+  suggestion. The Parcel app's earlier events, read after the fact, keep
+  only their text, so of its news only the delivery counts. 17TRACK may
+  give a carrier's time an hour or two later than it was (see
+  [17TRACK](#17track)): its news read before that time has no time, so it
+  doesn't count, and news read after it makes the shop look that much
+  quicker. A shop that told it up to 4 hours plus that difference later
+  can then count, and when 17TRACK alone brings the carrier's news, a
+  shop that told it within that difference doesn't. A package
+  whose carrier names a shop Parcels knows, from its list of shops or from
+  that shop's own e-mails, or another order, isn't such a package. Parcels
+  doesn't tell a shop's name in the carrier's e-mails from its agent's, so
+  any other name counts as an agent's: an agent tied only to other shops is
+  never suggested, and merging one of its packages with this shop's parcel
+  by hand ties it to both. E-mails from a free-mail address, such as
+  gmail.com, don't count as a shop's. Nor is a shop's parcel whose order
+  has a package with a tracking number or an Amazon shipment ID, heard of
+  before the shop's news and still on its way 4 hours before it: the
+  order's rules above decide which package that news is about. Archived
+  parcels are neither joined nor suggested, though one that could fit
+  stops a join, and a parcel heard of later that could also fit doesn't
+  undo the join. The joined parcel keeps the shop's name, and the carrier,
+  tracking number and delivery time from the carrier's news; its details
+  show the agent as "Sent by".
   Parcels with different tracking numbers are never merged.
 - **Statuses**: a parcel shows the status of its newest news, by the time of
   the event, whether an e-mail, 17TRACK or the Parcel app brought it. News
@@ -178,11 +223,14 @@ api.parcel.app, which Parcels contacts itself with your API key.
     lists it after the news that set the status, or it's from a later day.
 
   An e-mail's news counts from when the e-mail was sent, unless it gives an
-  earlier time. 17TRACK's news without a time goes on the day Parcels first
-  read it, so it's from a later day only when Parcels read it on a later
-  day than the news that set the status. So does its news timed after the
-  moment Parcels read it, since 17TRACK may give a carrier's local time as
-  if it were UTC.
+  earlier time. A carrier's e-mail that says the parcel was delivered on an
+  earlier day, without the time, as in "foi entregue a 4 de novembro" or
+  "was delivered yesterday", puts the delivery on that day, up to 30 days
+  back, and its details show the day without a time. 17TRACK's news
+  without a time goes on the day Parcels first read it, so it's from a
+  later day only when Parcels read it on a later day than the news that
+  set the status. So does its news timed after the moment Parcels read it,
+  since 17TRACK may give a carrier's local time as if it were UTC.
 
   The expected date is the carrier's, or the one you typed, as soon as it
   comes. A shop's estimate fills in only when there's none, when the one
@@ -894,10 +942,14 @@ status, as in "O objeto … foi entregue. Ajude-nos a melhorar". That's no
 news: Parcels takes it for no parcel, so it never marks a parcel delivered,
 adds one or shows one ready for pickup. When its text also gives news, the
 news wins: a status other than delivered or waiting at its point, such as
-out for delivery or a missed attempt, a pickup code or a last day to
-collect count as in any shipping e-mail, and a day to come for the
-delivery alone, as in "will be delivered on Monday 30 November", sends it
-to **Needs review**. A carrier's receipt for
+in transit with its day ("will be delivered on Monday 30 November"), out
+for delivery or a missed attempt, a pickup code or a last day to collect
+count as in any shipping e-mail. When Parcels can't tell the status for
+sure, a day to come within a month sends it to **Needs review**, but only
+in a sentence about the parcel, one that names a parcel, its delivery, its
+courier or one of the e-mail's numbers: a prize draw's day or the day a
+shop closes isn't news, and a carrier's name alone doesn't make the
+sentence about the parcel. A carrier's receipt for
 a parcel you handed in ("Recibo do seu envio", "O seu envio foi aceite",
 "Ihre Einlieferungsbestätigung", "Your shipment receipt") names a parcel
 and its last status but brings no news about it either: Parcels takes it
@@ -913,14 +965,19 @@ still marks that shipment delivered (see **Leroy Merlin** in
 shipping news, as in "Confirmação de envio", is read as news, since
 carriers and shops tell whoever waits for a parcel the same way: it goes
 to the local AI or waits in **Needs review**, where **Dismiss** removes
-it. Under any other subject, as in "Your delivery", a delivery e-mail
+it. A receipt whose subject also gives a status, as in "Recibo do seu
+envio – em trânsito" or "Your shipment receipt – in transit", waits in
+**Needs review** too, and the local AI isn't asked: it's usually about a
+parcel you sent, so Parcels doesn't add it as one on its way to you. Under
+any other subject, as in "Your delivery", a delivery e-mail
 counts, even when its text asks for a rating or invites you to a survey:
 rating requests in footers and closing lines, as in "Let us know how we
 did", "Diga-nos como correu", "Avalie a nossa entrega" or "Conte-nos a sua
 opinião", change nothing. Only when its text asks you to answer a few
 questions or a survey, or to rate the delivery on a scale, as in "Responda
-a 3 perguntas sobre a entrega", "Take our short survey" or "Choose 1 to 5
-stars", and the delivery is an old one, as its subject or
+a 3 perguntas sobre a entrega", "Take our short survey", "Choose 1 to 5
+stars" or "Que nota de 0 a 10 dá à entrega?", and the delivery is an old
+one, as its subject or
 text names an earlier day, as in "A sua entrega de 4 de novembro", or says
 "yesterday", does it wait in **Needs review**, so a survey weeks after a
 delivery can't mark a parcel delivered unchecked. An invoice is no parcel
@@ -1205,6 +1262,21 @@ How they behave:
   then alerts, as "3 of 3 delivered ✓", and the activity ends 30 minutes
   later. If no report comes, it ends at the cut-off, or when it would restart
   after 7.5 hours (see below): a restart would alert with nothing new.
+- When Parcels joins a shop's parcel with the carrier's package as the
+  shop's relay (see **Each parcel once** in [What it does](#what-it-does)),
+  the joined parcel takes the place of both. Its activity keeps the title
+  it started with, the shop's or the carrier's name, and its text names the
+  other one. What a device heard of either parcel isn't news again: the
+  change comes without a sound, an iPhone's second activity for the other
+  parcel ends, and iPads and Android phones keep one notification, the
+  joined parcel's. Until they join, they're two parcels, so a delivery each
+  told before the join alerted on its own (see [Events](#events)).
+- What Parcels changes as it starts after an update, as when it places a
+  release's e-mails again (see [Troubleshooting](#troubleshooting)), comes
+  without a sound to the devices that heard of the parcel that day, as a
+  parcel that flips back does (see above), a delivery or its undo
+  included. A device's first news of a parcel that day still alerts, and
+  so does an activity that starts, since iOS can't start one silently.
 - Apple ends activities after 8 hours, so an undelivered parcel's activity,
   or that of a return pickup still waiting, is restarted after 7.5 hours,
   unless you dismissed it. The new activity plays the start alert once,
@@ -1332,10 +1404,12 @@ own tracking in between.
   does news whose time Parcels can't read, such as text that isn't a time
   or a time before 2000, and news timed after the moment Parcels read it.
   17TRACK may give a carrier's local time as if it were UTC, since Home
-  Assistant's 17TRACK integration asks for no time zone, so a Spanish
-  carrier's time can read an hour later than it was. Parcels knows such
-  news again by the time 17TRACK gave, so reading it again, also once that
-  time has passed, isn't new news.
+  Assistant's 17TRACK integration asks for no time zone, so a time can read
+  later than it was by the carrier's offset from UTC: a Portuguese
+  carrier's not at all in winter and an hour in summer, a Spanish
+  carrier's an hour in winter and two in summer. Parcels knows such news
+  again by the time 17TRACK gave, so reading it again, also once that time
+  has passed, isn't new news.
 - **What it doesn't add**: delivery dates. Home Assistant's 17TRACK integration
   gives no expected date, so a parcel without one stays under **No date yet**.
 - **What it leaves out**, so they don't take up places in your account:
@@ -1766,7 +1840,10 @@ and fires only if that time is less than a day old. 17TRACK's news without
 a time, or timed after Parcels read it, goes on when Parcels read it, so it
 fires when it's read. News with its day but no time Parcels can read fires
 until a day after that day ends.
-`parcels_delivered` fires once per delivery, restarts included. Parcels may
+`parcels_delivered` fires once per delivery, restarts included. A shop's
+parcel and the carrier's package that Parcels joins as the shop's relay
+(see [What it does](#what-it-does)) are two deliveries until they join, so
+each fires it when it's told before then. Parcels may
 place a delivery's e-mail again: a release's new rules, a join, a split, an
 accepted suggestion or an undone guess. The parcels whose status that
 changes fire `parcels_parcel_added` or `parcels_status_changed`, but the
@@ -1965,7 +2042,10 @@ actions:
   news, whose expected day hasn't passed or, without one, from the last 7
   days, adds its parcel or updates it. Older news only joins the parcel
   it's about, and never reopens a parcel that was delivered or archived.
-  News more than a day old fires no events. An e-mail the parsers can't
+  The parcel then shows what it would have shown had the e-mail been read
+  when it came: a delivered parcel can gain the pickup point it was
+  collected from and the days it was expected. News more than a day old
+  fires no events. An e-mail the parsers can't
   read waits in **Needs review** when it looks like shipping news. It
   doesn't undo what a survey already changed: open **E-mails** in the
   parcel's details and select **Remove from Parcels** on one that isn't
@@ -1985,7 +2065,9 @@ actions:
   in **Each parcel once** in [What it does](#what-it-does): the first gets
   a parcel of its own, suggested for each package in **Needs review**, and
   the second joins its package as a guess you can undo. That fires no
-  events. The hub's diagnostics count the parcels changed (`release`).
+  events, and devices that showed the packages that day update without a
+  sound (see [Live Activities](#live-activities)). The hub's diagnostics
+  count the parcels changed (`release`).
 - **A delivery e-mail naming the order and an item marked the wrong package
   delivered.** Before 0.1.29, when two of the order's packages on their way
   held the same item, a delivery e-mail that named only the order and that
@@ -1993,12 +2075,28 @@ actions:
   told every device; the other package stayed on its way. After the update,
   Parcels reads such an e-mail as one naming no item, by the rules in
   **Each parcel once** in [What it does](#what-it-does): it gets a parcel of
-  its own, suggested for each package in **Needs review**, and nothing is
-  sent. A delivery whose items only one package holds still joins that one.
+  its own, suggested for each package in **Needs review**, and no push goes
+  to the phones, though `parcels_delivered` fires for that parcel. A
+  delivery whose items only one package holds still joins that one.
   Parcels doesn't move such e-mails read before the update: in the package's
   **E-mails**, select **Move to a new parcel** on the delivery's row. The
   package shows its own news again, and the delivery stays apart, suggested
   for the order's other packages in **Needs review**.
+- **A shop's delivery marked a package delivered that was still on its
+  way.** Before 0.1.30, when Parcels read a shop's delivery e-mail that
+  named only the order before a package's shipping e-mail, and the
+  package's carrier said that day that it was out for delivery, the
+  delivery could join that package as a guess by the shop and the day, and
+  mark it delivered, though the package's shipping e-mail, read later,
+  listed other items. After the update, as Parcels starts and then at
+  every mail check, it takes such guesses back when the package's e-mails
+  list other items than the delivery, or when another package of the order
+  was on its way when the delivery was sent, and places the delivery by
+  the rules in **Each parcel once** in [What it does](#what-it-does). The
+  start fires no events, and devices that showed the package that day
+  update without a sound; a later check fires `parcels_status_changed` for
+  the package. The hub's diagnostics count the parcels changed at the start
+  (`release`).
 - **A shop's news and the carrier's showed as two parcels.** Before 0.1.29,
   when a shop told its carrier's news in its own e-mails without the
   tracking number, and the carrier's e-mails, 17TRACK and the Parcel app
@@ -2006,9 +2104,70 @@ actions:
   once with the carrier's number. After the update, as Parcels starts, it
   joins such parcels with news from the last 30 days, or suggests them in
   **Needs review**, by the rules in **Each parcel once** in
-  [What it does](#what-it-does). That fires no events. Parcels you merged
+  [What it does](#what-it-does). That fires no events, and devices that
+  showed the parcels that day update without a sound. Parcels you merged
   by hand stay as they are. The hub's diagnostics count the joins made
   since and the suggestions at the last check (`relay_links`).
+- **A shop's parcel joined the wrong package, or Needs review suggested
+  packages unrelated to a shop's delivery.** In 0.1.29, a shop's parcel
+  joined a carrier's package whenever their times fitted: also when the
+  carrier's e-mails named another shop, when the package's agent sent it
+  for another shop, when the shop's own package wasn't in Parcels yet, and
+  when either was archived. A delivery that named only the order, apart
+  from the order's packages, was suggested for any package naming no shop
+  delivered up to 4 hours before it that day, and a suggestion could pair
+  a private parcel with someone else's. `parcels_delivered` could fire
+  twice for a delivery that both the shop and the carrier told. After the
+  update, Parcels joins and suggests by the rules in **Each parcel once**
+  in [What it does](#what-it-does), and **Needs review** shows only the
+  suggestions those rules make. It doesn't take back a join 0.1.29 made:
+  select **Undo** on it in the parcel's details.
+- **A German e-mail about a delivery to come marked its parcel
+  delivered.** Before 0.1.30, Parcels took the full stop of a German date
+  for the end of a sentence, so it read "wird am 30. November zugestellt",
+  "wird am Montag, 30. November geliefert" or "wird voraussichtlich am
+  30.11. zugestellt" as a delivery, and fired `parcels_delivered`. After
+  the update, such an e-mail gives the parcel its expected day, or waits
+  in **Needs review** when Parcels isn't sure. Parcels doesn't read the
+  e-mails it read before again by itself: select the parcel, copy its
+  **Parcel ID** from the details, and run `parcels.reprocess` with that
+  `parcel_id`. The parcel goes back to in transit with its expected day,
+  and only `parcels_status_changed` fires. When Parcels isn't sure, the
+  e-mail waits in **Needs review** and the parcel stays delivered until
+  you select **Accept** there.
+- **A delivery "yesterday at 18:40" showed as today's.** Before 0.1.30, an
+  e-mail sent after 18:40 that said a parcel was delivered "ontem às
+  18:40", "yesterday at 18:40" or the like marked it delivered today at
+  18:40, and a survey about such a delivery counted as news of a delivery
+  today. After the update, the delivery shows yesterday at 18:40, and such
+  a survey waits in **Needs review**. Deliveries read before keep the day
+  they showed.
+- **A pickup e-mail that asked for your opinion left its parcel waiting
+  for pickup.** From 0.1.27 to 0.1.29, Parcels took "Levantou a sua
+  encomenda – diga-nos o que achou" or "Vous avez retiré votre colis :
+  donnez votre avis" for a survey. After the update, such an e-mail marks
+  its parcel delivered. After an update from 0.1.27 or 0.1.28, the one-time
+  check in **A delivery that asked for a review was missed** or in **A
+  delivery e-mail that asked for a rating or invited you to a survey was
+  missed** above reads them again by these rules, with the other e-mails
+  of the last 30 days that release took for no parcel. Parcels doesn't
+  read again those 0.1.29 took for surveys: select **Mark delivered** in
+  the parcel's details.
+- **A survey or a carrier's receipt added a parcel, or waited in Needs
+  review.** Before 0.1.30, a survey asking for a grade, as in "Que nota de
+  0 a 10 dá à entrega?", about a delivery on an earlier day whose tracking
+  number Parcels didn't know, added a parcel delivered today, with
+  `parcels_parcel_added` and `parcels_delivered`. A survey naming a later
+  day, such as a prize draw's, waited in **Needs review**. A carrier's
+  receipt for a parcel you handed in whose subject gave a status, as in
+  "Recibo do seu envio – em trânsito", added a parcel on its way. After the
+  update, such a survey waits in **Needs review**, dated the day it names,
+  a survey naming a later day for something else is taken for no parcel,
+  and such a receipt waits in **Needs review**. Parcels doesn't undo what
+  these e-mails did before: open **E-mails** in the parcel's details and
+  select **Remove from Parcels** on the survey or the receipt; a parcel
+  left without e-mails goes. Select **Dismiss** on a survey waiting in
+  **Needs review**.
 - **A code you typed for a pickup point showed as the delivery PIN, or
   disappeared.** Before 0.1.27, a code or a pickup point you typed while
   Parcels showed the parcel ready for pickup showed as its delivery PIN when
@@ -2451,10 +2610,14 @@ actions:
   0.1.27 (`typed_join`), the shops' parcels joined to the carrier's package
   whose news they relayed since 0.1.29 (`made`) and those suggested at the
   last check (`suggested`, in `relay_links`, absent until Parcels first
-  finds a shop's parcel and a carrier's package to compare) and the release
-  that last started, with the
-  parcels whose e-mails it placed again as it first started (`release`);
-  its
+  finds a shop's parcel and a carrier's package to compare), how many of
+  the names carriers give as who sent a package are tied to a shop
+  (`relay_ties`, a count, never the names), the release that last started,
+  with the parcels whose e-mails it placed again as it first started, or
+  where placing them failed, which the next start tries again (`release`),
+  and where reconciling the parcels last failed since Home Assistant
+  started, when and how many times, never the error's message
+  (`reconcile_failed`); its
   notifications part says whether delivery PINs show on the lock screen
   (`pin_on_lock_screen`) and counts today's running activities that show
   one (`showing_pin`), never the PINs, today's orders that ride along

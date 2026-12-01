@@ -50,14 +50,16 @@ us?" too), ``sent_receipt`` (a carrier's receipt for a parcel handed in,
 seller's message, or a prompt to complain, ``MESSAGE_TOPICS``; anyone
 but a carrier) and ``invoice_topic``: those e-mails name a parcel and its
 last status, but may bring no news about it. In each, a status in the
-same subject wins. ``survey_request`` finds a survey by its body when the
-subject has neither a status nor a request for feedback ("A sua entrega
-de 4 de novembro"): an invitation to answer questions or a survey, a
-rating scale, a question whether you'd recommend the sender or a request
-for feedback that says how long it takes (``SURVEY_ACTIONS``), not a
-bare request for a rating, which delivery e-mails may have in their
-footers. ``survey_sentence`` tells a body's
-sentences that ask for feedback or to answer a survey, so the dates in
+same subject wins; a receipt's subject with a status ("Recibo do seu
+envio: em trânsito", ``receipt_topic``) still names a parcel the user
+sends, so its reading waits in Needs review. ``survey_request`` finds a
+survey by its body when the subject has neither a status nor a request
+for feedback ("A sua entrega de 4 de novembro"): an invitation to answer
+questions or a survey, a rating scale, a question whether you'd
+recommend the sender or a request for feedback that says how long it
+takes (``SURVEY_ACTIONS``), not a bare request for a rating, which
+delivery e-mails may have in their footers. ``survey_sentence`` tells a
+body's sentences that ask for feedback or to answer a survey, so the dates in
 them count as the survey's, not the parcel's. A survey's opening
 question counts as its topic only at the subject's end ("Tem um minuto?",
 not "Tem um minuto? Levante a sua encomenda"). A message from whoever
@@ -854,12 +856,14 @@ FEEDBACK_TOPICS: dict[str, tuple[str, ...]] = {
 
 # A body's invitation to answer a survey: questions to answer, a survey or
 # questionnaire to fill in, a rating scale ("Escolha de 1 a 5 estrelas",
-# "On a scale of 0 to 10"), a question how likely you are to recommend the
-# sender, or a request for feedback that says how long it takes ("Tell us
-# how we did in 2 minutes"). Not a bare request for a rating ("Avalie a
-# entrega", "Rate your delivery", "Tell us how we did"): a carrier's delivery
-# e-mail may have one in its footer. A scale needs its stars or its "scale"
-# word: "de 1 a 5 dias úteis" is a delivery time.
+# "On a scale of 0 to 10", "Que nota de 0 a 10 dá à entrega?"), a question
+# how likely you are to recommend the sender, or a request for feedback that
+# says how long it takes ("Tell us how we did in 2 minutes"). Not a bare
+# request for a rating ("Avalie a entrega", "Rate your delivery", "Tell us
+# how we did"): a carrier's delivery e-mail may have one in its footer. A
+# scale needs its stars, its "scale" word or its grade ("nota", "Note",
+# "voto", "cijfer", "score … from 0 to 10"): "de 1 a 5 dias úteis" is a
+# delivery time.
 SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
     "pt": (
         r"respond(?:a|e|er) (?:a|as|aos) (?:\d+|uma|duas|tres|quatro|cinco|algumas|umas"
@@ -868,6 +872,7 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
         r"(?:inqueritos?|questionarios?|pesquisa de satisfacao|sondagem)",
         r"[01] a (?:5|10) estrelas",
         r"(?:numa )?escala de [01] a (?:5|10)",
+        r"nota de [01] a (?:5|10)",
         r"probabilidade de (?:nos )?recomendar",
         r"(?:diga-nos|conte-nos|de-nos|partilhe|avalie|classifique)[^.!?\n]{0,60}? "
         r"(?:em|demora|leva) (?:apenas |so |menos de )?(?:\d+|um|uma|dois|duas|tres) "
@@ -882,6 +887,7 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
         r"|una )?(?:breve |corta |rapida |pequena )?(?:encuesta|cuestionario)",
         r"[01] a (?:5|10) estrellas",
         r"(?:en )?una escala (?:del?|de) [01] al? (?:5|10)",
+        r"nota del? [01] al? (?:5|10)",
         r"probabilidad (?:hay )?de que (?:nos )?recomiend(?:e|es|en)",
         r"(?:cuentanos|dinos|danos|comparte|valora|valore|califica)[^.!?\n]{0,60}? "
         r"(?:en|lleva|llevara) (?:solo |apenas |menos de )?(?:\d+|un|una|dos|tres) "
@@ -895,6 +901,9 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
         r"(?:(?:short|quick|brief|simple) )?questions?",
         r"(?:[01]|one|zero) to (?:5|10|five|ten) stars?",
         r"(?:on )?a scale (?:of|from) [01] to (?:5|10)",
+        r"(?:score|grade|rate) (?:us|the|your|our|this|it)\b[^.!?\n]{0,40}?"
+        r"from [01] to (?:5|10)",
+        r"(?:a|your) (?:score|grade|rating) (?:from|of) [01] to (?:5|10)",
         r"how likely are you to recommend",
         r"(?:tell us|let us know|share|rate|review)[^.!?\n]{0,60}? "
         r"(?:in|takes?) (?:just |only |under |less than )?(?:\d+|one|two|three|a) "
@@ -911,6 +920,7 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
         r"(?:fullen sie|beantworten sie) (?:unseren|den|einen) (?:kurzen )?fragebogen",
         r"[01] bis (?:5|10) sternen?",
         r"(?:auf )?einer skala (?:von )?[01] bis (?:5|10)",
+        r"note (?:von )?[01] bis (?:5|10)",
         r"wie wahrscheinlich (?:ist es, dass )?(?:sie|du) .{0,40}?empfehlen",
         r"(?:bewerten sie|bewerte|sagen sie uns|sag uns|teilen sie uns|teile uns)"
         r"[^.!?\n]{0,60}? (?:in|dauert) (?:nur |weniger als |knapp )?"
@@ -924,6 +934,7 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
         r"(?:enquete|questionnaire|sondage)",
         r"[01] a (?:5|10) etoiles",
         r"(?:sur )?une echelle de [01] a (?:5|10)",
+        r"note de [01] a (?:5|10)",
         r"probabilite (?:que vous|de) recommand\w*",
         r"(?:donnez|dites-nous|evaluez|notez|partagez)[^.!?\n]{0,60}? (?:en|prend) "
         r"(?:seulement |moins de |a peine |juste )?(?:\d+|une|deux|trois) "
@@ -936,6 +947,7 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
         r"|il nostro |al |a |il |questo |un )?(?:breve )?(?:sondaggio|questionario)",
         r"[01] a (?:5|10) stelle",
         r"(?:su )?una scala da [01] a (?:5|10)",
+        r"voto da [01] a (?:5|10)",
         r"quanto e probabile che",
         r"(?:dicci|raccontaci|valuta|condividi)[^.!?\n]{0,60}? (?:in|richiede) "
         r"(?:solo |meno di |appena )?(?:\d+|un|uno|una|due|tre) (?:minut[oi]|secondi)",
@@ -947,6 +959,7 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
         r"(?:enquete|vragenlijst)",
         r"[01] tot (?:5|10) sterren",
         r"(?:op )?een schaal (?:van )?[01] tot (?:5|10)",
+        r"cijfer (?:van )?[01] tot (?:5|10)",
         r"hoe waarschijnlijk is het dat",
         r"(?:laat ons weten|vertel ons|beoordeel|deel)[^.!?\n]{0,60}? (?:in|duurt|kost) "
         r"(?:maar |slechts |minder dan )?(?:\d+|een|twee|drie) (?:minuten|minuut|seconden)",
@@ -954,13 +967,14 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
 }
 
 # Statuses in a subject that the parsers' wording may not read: a parcel
-# collected or delivered ("Encomenda levantada", "Zustellung
-# abgeschlossen"), or waiting for its owner ("Your parcel is waiting"). A
-# subject with one is news, whatever else it asks ("Paket abgeholt:
-# bewerten Sie uns").
+# collected or delivered ("Encomenda levantada", "Levantou a sua
+# encomenda", "Zustellung abgeschlossen"), or waiting for its owner ("Your
+# parcel is waiting"). A subject with one is news, whatever else it asks
+# ("Paket abgeholt: bewerten Sie uns").
 SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
     "pt": (
         r"levantad[oa]s?",
+        r"levant(?:ou|aste|aram)",
         r"recolhid[oa]s?",
         r"entrega (?:concluida|realizada|efetuada|efectuada|completa|feita)",
         r"aguarda(?:m)? (?:o (?:seu |teu )?)?levantamento",
@@ -990,6 +1004,8 @@ SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
     ),
     "fr": (
         r"(?:colis|commande|envoi|paquet)s? (?:a ete |ont ete )?(?:recupere|retire)e?s?",
+        r"(?:avez|as) (?:bien )?(?:recupere|retire) (?:votre|vos|ton|tes) "
+        r"(?:colis|commande|envoi|paquet)s?",
         r"livraison (?:effectuee|terminee|reussie)",
         r"(?:colis|commande|envoi|paquet)s? (?:vous attend|t'attend)(?:ent)?",
     ),
@@ -1441,14 +1457,13 @@ def survey_request(subject: str, text: str) -> bool:
     """Return True when a body invites to answer a survey, under no status.
 
     "Responda a 3 perguntas sobre a entrega", "Take our short survey", a
-    rating scale ("Escolha de 1 a 5 estrelas", "On a scale of 0 to 10") or
-    a request for feedback that says how long it takes ("Tell us how we did
-    in 2 minutes"), under a subject such as "A sua entrega de 4 de
-    novembro". A bare request for a rating ("Avalie a entrega", "Tell us
-    how we did") isn't one: a carrier's delivery e-mail may have it in its
-    footer. The first
-    ``BODY_CHARS`` are read, without links, addresses and advertising
-    phrases.
+    rating scale ("Escolha de 1 a 5 estrelas", "On a scale of 0 to 10",
+    "Que nota de 0 a 10 dá à entrega?") or a request for feedback that says
+    how long it takes ("Tell us how we did in 2 minutes"), under a subject
+    such as "A sua entrega de 4 de novembro". A bare request for a rating
+    ("Avalie a entrega", "Tell us how we did") isn't one: a carrier's
+    delivery e-mail may have it in its footer. The first ``BODY_CHARS`` are
+    read, without links, addresses and advertising phrases.
     """
     return _no_status(subject) and (
         _SURVEY_ACTION_RE.search(_clean(text[:BODY_CHARS])) is not None
@@ -1482,11 +1497,18 @@ def message_topic(subject: str) -> bool:
     )
 
 
+def receipt_topic(subject: str) -> bool:
+    """Return True when a subject names a receipt for a parcel handed in.
+
+    With a status or without: "Recibo do seu envio: em trânsito" names
+    one too.
+    """
+    return _SENT_RECEIPT_RE.search(_topic_text(subject)) is not None
+
+
 def sent_receipt(subject: str) -> bool:
     """Return True for a receipt for a parcel handed in, no status."""
-    return _SENT_RECEIPT_RE.search(_topic_text(subject)) is not None and _no_status(
-        subject
-    )
+    return receipt_topic(subject) and _no_status(subject)
 
 
 def invoice_topic(subject: str) -> bool:

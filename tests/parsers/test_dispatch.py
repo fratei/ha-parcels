@@ -15,6 +15,7 @@ from custom_components.parcels import parsers
 from custom_components.parcels.const import CONFIDENCE_APPLY, MailKind
 from custom_components.parcels.parsers import (
     NOTE_KNOWN_SENDER_UNPARSED,
+    NOTE_RECEIPT,
     NOTE_SURVEY,
     SURVEY_CONFIDENCE,
     parse_message,
@@ -960,6 +961,80 @@ OLD_DELIVERY_SURVEYS = [
             "PT-LIS-02. Responda a 3 perguntas.\n",
             MailKind.READY_FOR_PICKUP,
         ),
+        # A grade on a scale is a survey's question too.
+        (
+            "pt-grade",
+            "inqueritos@ctt.pt",
+            "ctt",
+            "A sua entrega",
+            "Olá Alex,\n\nO objeto RR123456785PT foi entregue a 4 de novembro. "
+            "Que nota de 0 a 10 dá à entrega?\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "es-grade",
+            "survey@ups.com",
+            "ups",
+            "Tu entrega",
+            "Hola Alex,\n\nTu paquete 1Z999AA10123456784 fue entregado el 4 de "
+            "noviembre. ¿Qué nota del 1 al 5 le das a la entrega?\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "en-grade",
+            "survey@ups.com",
+            "ups",
+            "Your delivery",
+            "Hello Alex,\n\nYour package 1Z999AA10123456784 was delivered on 4 "
+            "November. Score the delivery from 0 to 10.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "en-grade-noun",
+            "survey@ups.com",
+            "ups",
+            "Your delivery",
+            "Hello Alex,\n\nYour package 1Z999AA10123456784 was delivered on 4 "
+            "November. Give it a score from 1 to 5.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "de-grade",
+            "kundenservice@dhl.de",
+            "dhl",
+            "Ihre Sendung",
+            "Hallo Alex,\n\nIhre Sendung 00340434618273591202 wurde am 4. "
+            "November zugestellt. Welche Note von 1 bis 5 geben Sie der "
+            "Zustellung?\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "fr-grade",
+            "survey@ups.com",
+            "ups",
+            "Votre livraison",
+            "Bonjour Alex,\n\nVotre colis 1Z999AA10123456784 a été livré le 4 "
+            "novembre. Quelle note de 0 à 10 donnez-vous à la livraison ?\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "it-grade",
+            "survey@ups.com",
+            "ups",
+            "La tua consegna",
+            "Ciao Alex,\n\nIl tuo pacco 1Z999AA10123456784 è stato consegnato il "
+            "4 novembre. Che voto da 1 a 10 dai alla consegna?\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "nl-grade",
+            "survey@ups.com",
+            "ups",
+            "Je bezorging",
+            "Hallo Alex,\n\nJe pakket 1Z999AA10123456784 is op 4 november "
+            "bezorgd. Welk cijfer van 1 tot 10 geef je de bezorging?\n",
+            MailKind.DELIVERED,
+        ),
     )
 ]
 
@@ -977,7 +1052,96 @@ def test_old_delivery_survey_goes_to_review(
     assert result.kind is kind
     assert result.confidence == SURVEY_CONFIDENCE < CONFIDENCE_APPLY
     assert result.notes[-1] == NOTE_SURVEY
-    assert all(shipment.event_time is None for shipment in result.shipments)
+    # Only the day the e-mail gives, never the e-mail's own time.
+    sent = message.date.astimezone(tz).date()
+    assert all(
+        shipment.event_time is None
+        or (shipment.timeless and shipment.event_time.astimezone(tz).date() < sent)
+        for shipment in result.shipments
+    )
+
+
+@pytest.mark.parametrize("hour", [15, 21])
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "text"),
+    [
+        pytest.param(
+            "inqueritos@ctt.pt",
+            "ctt",
+            "A sua entrega",
+            "O objeto RR123456785PT foi entregue ontem às 18:40. "
+            "Responda a 3 perguntas sobre a entrega.",
+            id="pt",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Tu entrega",
+            "Tu paquete 1Z999AA10123456784 fue entregado ayer a las 18:40. "
+            "Responde a 3 preguntas sobre la entrega.",
+            id="es",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Your delivery",
+            "Your package 1Z999AA10123456784 was delivered yesterday at 18:40. "
+            "Tell us how we did in 2 minutes.",
+            id="en",
+        ),
+        pytest.param(
+            "kundenservice@dhl.de",
+            "dhl",
+            "Ihre Sendung",
+            "Ihre Sendung 00340434618273591202 wurde gestern um 18:40 Uhr "
+            "zugestellt. Bitte nehmen Sie an unserer Umfrage teil.",
+            id="de",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Votre colis",
+            "Votre colis 1Z999AA10123456784 a été livré hier à 18h40. "
+            "Répondez à notre enquête en 2 minutes.",
+            id="fr",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Il tuo pacco",
+            "Il tuo pacco 1Z999AA10123456784 è stato consegnato ieri alle 18:40. "
+            "Rispondi a 3 domande sulla consegna.",
+            id="it",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Je pakket",
+            "Je pakket 1Z999AA10123456784 is gisteren om 18:40 bezorgd. "
+            "Vul onze korte enquête in.",
+            id="nl",
+        ),
+    ],
+)
+def test_survey_about_yesterdays_delivery_goes_to_review(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, text: str, hour: int
+) -> None:
+    """A survey about a delivery "yesterday at 18:40" is old news.
+
+    Read after 18:40, its clock used to become today's, which made the
+    survey fresh news of a delivery today.
+    """
+    message = replace(
+        _message(sender, subject, text=f"Hello Alex,\n\n{text}\n"),
+        date=datetime(2026, 11, 27, hour, 30, tzinfo=UTC),
+    )
+    result = parse_message(message, _verdict(message), tz)
+    assert result.parser == parser
+    assert result.kind is MailKind.DELIVERED
+    assert result.confidence == SURVEY_CONFIDENCE
+    assert result.notes[-1] == NOTE_SURVEY
+    [shipment] = result.shipments
+    assert shipment.event_time == datetime(2026, 11, 26, 18, 40, tzinfo=tz)
 
 
 # A carrier's delivery e-mail under a subject without a status, and the
@@ -1148,6 +1312,23 @@ NEWS_WITH_SURVEYS = [
             "ctt",
             "Encomenda levantada: avalie a sua experiência",
             "Olá Alex,\n\nO objeto RR123456785PT foi levantado hoje às 08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "ctt-levantou",
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Olá Alex,\n\nO objeto RR123456785PT foi levantado hoje às 08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "gls-retire",
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Bonjour Alex,\n\nVotre colis 620417392859 a été retiré aujourd'hui à "
+            "08:12.\n",
             MailKind.DELIVERED,
         ),
         (
@@ -1565,6 +1746,96 @@ def test_unread_posting_receipt_is_skipped(calls: Calls, tz: ZoneInfo) -> None:
     )
     assert parse_message(message, _verdict(message), tz) == ParseResult(
         parser="ctt", kind=MailKind.NOT_PARCEL, confidence=0.9
+    )
+
+
+_CTT_RECEIPT = (
+    "Olá Alex,\n\nO seu envio RR123456785PT foi aceite na Loja CTT Exemplo a "
+    "17/11/2026. Obrigado.\n"
+)
+_UPS_RECEIPT = (
+    "Hello Alex,\n\nYour shipment 1Z999AA10123456784 was dropped off at a UPS "
+    "Access Point on 17 November.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text", "parser", "number"),
+    [
+        pytest.param(
+            "naoresponder@ctt.pt",
+            "Recibo do seu envio \u2013 em trânsito",
+            _CTT_RECEIPT,
+            "ctt",
+            "RR123456785PT",
+            id="ctt-in-transit",
+        ),
+        pytest.param(
+            "naoresponder@ctt.pt",
+            "Recibo do seu envio \u2013 encomenda expedida",
+            _CTT_RECEIPT,
+            "ctt",
+            "RR123456785PT",
+            id="ctt-shipped",
+        ),
+        pytest.param(
+            "billing@ups.com",
+            "Your shipment receipt \u2013 in transit",
+            _UPS_RECEIPT,
+            "ups",
+            "1Z999AA10123456784",
+            id="ups-in-transit",
+        ),
+        pytest.param(
+            "billing@ups.com",
+            "Shipment receipt: your parcel has been shipped",
+            _UPS_RECEIPT,
+            "ups",
+            "1Z999AA10123456784",
+            id="ups-shipped",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "Ihre Einlieferungsbestätigung \u2013 Sendung unterwegs",
+            "Hallo Alex,\n\nIhre Sendung 00340434618273591202 wurde am "
+            "17.11.2026 in der Filiale eingeliefert.\n",
+            "dhl",
+            "00340434618273591202",
+            id="dhl-in-transit",
+        ),
+    ],
+)
+def test_posting_receipt_with_a_status_waits_in_review(
+    tz: ZoneInfo, sender: str, subject: str, text: str, parser: str, number: str
+) -> None:
+    """A posting receipt whose subject gives a status is held for Needs review.
+
+    It's still about a parcel the user sends: neither dropped, nor added as
+    one the user waits for, nor asked of the local AI.
+    """
+    message = _message(sender, subject, text=text)
+    result = parse_message(message, _verdict(message), tz)
+    assert result.parser == parser
+    assert result.is_parcel
+    assert [shipment.tracking_number for shipment in result.shipments] == [number]
+    assert result.confidence == SURVEY_CONFIDENCE < CONFIDENCE_APPLY
+    assert result.notes[-1] == NOTE_RECEIPT
+
+
+def test_unread_posting_receipt_with_a_status_waits_in_review(
+    calls: Calls, tz: ZoneInfo
+) -> None:
+    """Unread, a posting receipt with a status in its subject isn't for the AI."""
+    message = _message(
+        "info@ctt.pt",
+        "Recibo do seu envio \u2013 em trânsito",
+        text="Olá Alex,\nO seu envio RR123456785PT foi aceite. Acompanhe o seu envio.\n",
+    )
+    assert parse_message(message, _verdict(message), tz) == ParseResult(
+        parser="ctt",
+        kind=MailKind.UNKNOWN,
+        confidence=0.0,
+        notes=(NOTE_KNOWN_SENDER_UNPARSED, NOTE_RECEIPT),
     )
 
 

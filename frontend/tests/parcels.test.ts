@@ -6,6 +6,7 @@ import {
   amazonMark,
   etaRange,
   isActiveParcel,
+  possibleGroups,
   possibleHint,
   possibleMatches,
   rankMergeCandidates,
@@ -454,6 +455,19 @@ describe("possible matches", () => {
       "shipment",
     );
     assert.match(possibleHint(mixed), /^Not confirmed: the carrier's e-mails for these deliveries/);
+    assert.deepEqual(
+      possibleGroups(mixed).map((group) => [ids(group.matches), group.hint]),
+      [
+        [
+          ["b1"],
+          "Not confirmed: Amazon's tracking fits this delivery's times. Merge it if this package came in it, or rule it out.",
+        ],
+        [
+          ["b2"],
+          "Not confirmed: the carrier's e-mails for this delivery don't name an order. Merge it if this package came in it, or rule it out.",
+        ],
+      ],
+    );
   });
 
   test("say when news may be about another package of the same order", () => {
@@ -470,5 +484,37 @@ describe("possible matches", () => {
       possibleHint(two),
       "Not confirmed: these name the same order, which may come in more than one package. Merge the one about this package, or rule out the others.",
     );
+  });
+
+  test("give the order's packages their own hint beside a carrier's delivery", () => {
+    const out = (id: string): Parcel => box(id, "2026-07-18", { status: "out_for_delivery", delivered_at: null });
+    const delivery = makeParcel({ ...order, id: "delivery", status: "delivered" });
+    const matches = possibleMatches(
+      [
+        suggestion("s1", box("relayed", "2026-07-18"), [delivery], "relay"),
+        suggestion("s2", out("first"), [delivery], "same_order"),
+        suggestion("s3", box("near", "2026-07-18"), [delivery]),
+        suggestion("s4", out("second"), [delivery], "same_order"),
+      ],
+      "delivery",
+    );
+    const groups = possibleGroups(matches);
+    assert.deepEqual(
+      groups.map((group) => ids(group.matches)),
+      [
+        ["relayed", "near"],
+        ["first", "second"],
+      ],
+    );
+    assert.deepEqual(
+      groups.map((group) => group.hint),
+      [
+        "Not confirmed: the carrier's e-mails for these deliveries don't name an order. Merge the one this package came in, or rule out the others.",
+        "Not confirmed: these name the same order, which may come in more than one package. Merge the one about this package, or rule out the others.",
+      ],
+    );
+    const alone = matches.filter((match) => match.reason === "same_order");
+    assert.deepEqual(possibleGroups(alone), [{ hint: possibleHint(alone), matches: alone }]);
+    assert.deepEqual(possibleGroups([]), []);
   });
 });

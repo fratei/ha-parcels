@@ -166,6 +166,9 @@ class ParsedShipment:
     attach_only: bool = False
     # The e-mail says what happened but not when: by the time it was sent.
     undated: bool = False
+    # The e-mail says the day it happened but not the time: ``event_time``
+    # is that day's start.
+    timeless: bool = False
     # Read by parsers.details: the last day to collect the parcel at its
     # pickup point, the day of the next delivery attempt, where it was left.
     collect_by: date | None = None

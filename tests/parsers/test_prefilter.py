@@ -23,6 +23,7 @@ from custom_components.parcels.parsers.prefilter import (
     known_sender_subject,
     message_topic,
     not_shipping_topic,
+    receipt_topic,
     sent_receipt,
     survey_request,
     survey_sentence,
@@ -629,6 +630,8 @@ def test_feedback_topic(subject: str) -> None:
         "Your parcel is waiting \u2013 got a minute?",
         "Zustellung abgeschlossen: bewerten Sie uns",
         "Paket abgeholt: bewerten Sie uns",
+        "Levantou a sua encomenda \u2013 diga-nos o que achou",
+        "Vous avez retiré votre colis : donnez votre avis",
         "Livraison effectuée : donnez votre avis",
         "Consegna completata: valuta la tua esperienza",
         "Bezorging voltooid: beoordeel ons",
@@ -701,6 +704,16 @@ def test_no_feedback_topic(subject: str) -> None:
         ),
         ("La tua consegna", "Quanto è probabile che ci consigli a un amico?"),
         ("Je bezorging", "Hoe waarschijnlijk is het dat je ons aanbeveelt?"),
+        # A grade on a scale.
+        ("A sua entrega", "Que nota de 0 a 10 dá à entrega?"),
+        ("Tu entrega", "¿Qué nota del 1 al 5 le das a la entrega?"),
+        ("Your delivery", "Score the delivery from 0 to 10."),
+        ("Your delivery", "Rate us on everything from 1 to 5."),
+        ("Your delivery", "Give your courier a grade of 1 to 5."),
+        ("Ihre Sendung", "Welche Note von 1 bis 5 geben Sie der Zustellung?"),
+        ("Votre livraison", "Quelle note de 0 à 10 donnez-vous à la livraison ?"),
+        ("La tua consegna", "Che voto da 1 a 10 dai alla consegna?"),
+        ("Je bezorging", "Welk cijfer van 1 tot 10 geef je de bezorging?"),
     ],
 )
 def test_survey_request(subject: str, text: str) -> None:
@@ -732,6 +745,13 @@ def test_survey_request(subject: str, text: str) -> None:
         ("Votre livraison", "Donnez-nous votre avis."),
         ("La tua consegna", "Dicci com'è andata."),
         ("Je bezorging", "Laat ons weten hoe we het deden."),
+        # A range that isn't a grade.
+        ("A sua entrega", "Entrega de 1 a 5 dias úteis."),
+        ("A sua entrega", "Nota: de 1 a 5 dias úteis."),
+        ("Your delivery", "Our shipping rate from 0 to 5 kg is low."),
+        ("Your delivery", "Rate your delivery."),
+        ("Ihre Sendung", "Note: 1 bis 5 Werktage."),
+        ("Je bezorging", "Bezorging binnen 1 tot 5 werkdagen."),
     ],
 )
 def test_no_survey_request(subject: str, text: str) -> None:
@@ -872,6 +892,25 @@ def test_quoted_product_name_is_no_topic(subject: str) -> None:
 def test_sent_receipt(subject: str) -> None:
     """A carrier's receipt for a parcel handed in, in each language."""
     assert sent_receipt(subject)
+    assert receipt_topic(subject)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Recibo do seu envio \u2013 em trânsito",
+        "Recibo do seu envio \u2013 encomenda expedida",
+        "Comprovativo de envio: a sua encomenda foi entregue",
+        "Your shipment receipt \u2013 in transit",
+        "Shipment receipt: your parcel has been shipped",
+        "Ihre Einlieferungsbestätigung \u2013 Sendung unterwegs",
+        "Justificante de envío: tu envío está en tránsito",
+    ],
+)
+def test_receipt_with_a_status(subject: str) -> None:
+    """A receipt's subject with a status still names a receipt."""
+    assert receipt_topic(subject)
+    assert not sent_receipt(subject)
 
 
 @pytest.mark.parametrize(
@@ -882,8 +921,6 @@ def test_sent_receipt(subject: str) -> None:
         "Recibo do pagamento de encargos",
         "Your proof of delivery",
         "Your parcel is on its way",
-        # A status beats the receipt.
-        "Comprovativo de envio: a sua encomenda foi entregue",
         # How carriers and shops confirm a shipment to whoever waits for it.
         "Confirmação de envio",
     ],
@@ -891,6 +928,7 @@ def test_sent_receipt(subject: str) -> None:
 def test_no_sent_receipt(subject: str) -> None:
     """Proof of delivery or of payment isn't a receipt for a parcel handed in."""
     assert not sent_receipt(subject)
+    assert not receipt_topic(subject)
 
 
 @pytest.mark.parametrize(

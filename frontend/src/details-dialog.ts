@@ -68,7 +68,7 @@ import {
   alsoPossible,
   amazonMark,
   etaRange,
-  possibleHint,
+  possibleGroups,
   possibleMatches,
   rankMergeCandidates,
   rankPossible,
@@ -205,6 +205,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         margin: 8px 0 0;
         padding: 0;
         list-style: none;
+      }
+      .possible-list + .hint {
+        margin-top: 12px;
       }
       .possible-item {
         display: flex;
@@ -946,37 +949,39 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const title = parcelTitle(parcel);
     return html`<section class="possible" aria-labelledby="possible-title">
       <h3 class="section-title" id="possible-title">${STRINGS.possibleMatches}</h3>
-      <p class="hint">${possibleHint(matches)}</p>
-      <ul class="possible-list">
-        ${matches.map((match) => {
-          const candidate = candidateLabel(match.parcel, locale);
-          return html`<li class="possible-item" data-possible=${match.parcel.id}>
-            ${this._renderCandidateLines(match.parcel, parcel.id)}
-            <span class="possible-actions">
-              <button
-                type="button"
-                class="btn"
-                data-accept
-                aria-label=${fmt(STRINGS.mergeSuggestedLabel, { candidate, title })}
-                aria-disabled=${busy}
-                @click=${() => this._acceptPossible(match)}
-              >
-                ${STRINGS.mergeSuggested}
-              </button>
-              <button
-                type="button"
-                class="btn"
-                data-dismiss
-                aria-label=${fmt(STRINGS.notThisOneLabel, { candidate, title })}
-                aria-disabled=${busy}
-                @click=${() => this._dismissPossible(match)}
-              >
-                ${STRINGS.notThisOne}
-              </button>
-            </span>
-          </li>`;
-        })}
-      </ul>
+      ${possibleGroups(matches).map(
+        (group) => html`<p class="hint">${group.hint}</p>
+          <ul class="possible-list">
+            ${group.matches.map((match) => {
+              const candidate = candidateLabel(match.parcel, locale);
+              return html`<li class="possible-item" data-possible=${match.parcel.id}>
+                ${this._renderCandidateLines(match.parcel, parcel.id)}
+                <span class="possible-actions">
+                  <button
+                    type="button"
+                    class="btn"
+                    data-accept
+                    aria-label=${fmt(STRINGS.mergeSuggestedLabel, { candidate, title })}
+                    aria-disabled=${busy}
+                    @click=${() => this._acceptPossible(match)}
+                  >
+                    ${STRINGS.mergeSuggested}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    data-dismiss
+                    aria-label=${fmt(STRINGS.notThisOneLabel, { candidate, title })}
+                    aria-disabled=${busy}
+                    @click=${() => this._dismissPossible(match)}
+                  >
+                    ${STRINGS.notThisOne}
+                  </button>
+                </span>
+              </li>`;
+            })}
+          </ul>`,
+      )}
     </section>`;
   }
 
@@ -1599,8 +1604,15 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._parcelService("update", { confirm: true });
   }
 
+  /** Undoes an automatic merge, saying so: the Undo button goes with the merge. */
   private _undoMerge(): void {
-    this._parcelService("undo_merge", {});
+    if (this._busy) {
+      return;
+    }
+    this._originNotice = null;
+    this._parcelService("undo_merge", {}, () => {
+      this._originNotice = { text: STRINGS.mergeUndoneNotice, undo: null, show: null };
+    });
   }
 
   private _keepMerge(): void {

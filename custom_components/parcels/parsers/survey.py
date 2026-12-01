@@ -5,7 +5,8 @@ objeto RR123456785PT foi entregue em 25-11-2026. Ajude-nos a melhorar"):
 its number, its order and its last status. That's no news. Anything else
 it says is: a status still to come (in transit, out for delivery, a missed
 attempt), a pickup code, the last day to collect, or a day to come for a
-delivery ("will be delivered on Monday 30 November"). The topic gate
+delivery ("will be delivered on Monday 30 November"), in a sentence about
+the parcel: a prize draw's or a shop's day isn't news. The topic gate
 (``parsers._gate``) drops a survey only when it brings no news (``news``),
 and sends a delivery whose body asks to answer a survey to review when the
 delivery is an old one (``old_delivery``).
@@ -102,6 +103,30 @@ _FUTURE_RE = re.compile(
     r")(?![a-z])"
 )
 _DUTCH_FUTURE_RE = re.compile(r"(?<![a-z])worden(?![a-z])")
+# A parcel, its delivery or its courier, over folded text: a day to come in
+# a sentence without one, a done word or the e-mail's numbers isn't the
+# parcel's ("O sorteio realiza-se a 30 de novembro"). A carrier's name
+# doesn't count: its shops' notices name it too ("A Loja CTT estará
+# fechada a 30 de novembro").
+_PARCEL_RE = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"parcels?|packages?|shipments?|(?<!in\s)orders?|deliver\w*|arriv\w*"
+    r"|couriers?|drivers?"
+    r"|encomendas?|obje(?:c)?tos?|envios?|pacotes?|remessas?|pedidos?|entreg\w*"
+    r"|cheg\w*|estafetas?|carteiros?"
+    r"|paquetes?|lleg\w*|reparto|repartidor(?:es)?|mensajeros?|carteros?"
+    r"|paket(?:en?)?|packchen|sendung(?:en)?|bestellung(?:en)?|\w*liefer\w*"
+    r"|\w*zustell\w*|paketboten?|fahrer(?:in(?:nen)?)?"
+    r"|colis|commandes?|envois?|livraisons?|livr(?:er|ons|era|eront)|livreurs?"
+    r"|facteurs?"
+    r"|pacc(?:o|hi)|ordin[ei]|spedizion[ei]|consegn\w*|corrier[ei]"
+    r"|pakket\w*|bestelling(?:en)?|zending(?:en)?|bezorg\w*|levering(?:en)?"
+    r"|koeriers?"
+    r")(?![a-z0-9])"
+)
+# Numbers shorter than this don't tell a sentence is about the parcel: an
+# order "2026" would be any date's year.
+_MIN_NUMBER_CHARS = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +140,7 @@ class _Sentence:
     done: bool
     ready: bool
     future: bool
+    parcel: bool
 
 
 def news(result: ParseResult, message: MailMessage, tz: tzinfo) -> str | None:
@@ -123,10 +149,12 @@ def news(result: ParseResult, message: MailMessage, tz: tzinfo) -> str | None:
     ``NEWS_LIVE`` for a status other than delivered or waiting at its point
     (one a parser fell back to doesn't count), a pickup code or a last day
     to collect; ``NEWS_DATE`` for only a day to come, within
-    ``MAX_NEWS_DAYS``, outside the survey's own sentences (in a sentence
-    saying the parcel was delivered, the day must be written with its date
-    or come with words that put it ahead, "will be delivered"); None when
-    the e-mail only names the delivery.
+    ``MAX_NEWS_DAYS``, outside the survey's own sentences, in a sentence
+    about the parcel (a parcel or delivery word, a courier, or one of the
+    e-mail's numbers; in a sentence saying the parcel was delivered, the
+    day must be written with its date or come with words that put it
+    ahead, "will be delivered"); None when the e-mail only names the
+    delivery.
     """
     if any(shipment.pickup_code for shipment in result.shipments):
         return NEWS_LIVE
@@ -142,8 +170,11 @@ def news(result: ParseResult, message: MailMessage, tz: tzinfo) -> str | None:
         return NEWS_LIVE
     day = local_date(message.date, tz)
     last = day + timedelta(days=MAX_NEWS_DAYS)
+    numbers = _numbers(result)
     for sentence in _sentences(text, message, tz, lang):
-        if sentence.survey:
+        if sentence.survey or not (
+            sentence.parcel or any(number.search(sentence.folded) for number in numbers)
+        ):
             continue
         for found in sentence.dates:
             if found.deadline or found.other or not day < found.start <= last:
@@ -210,6 +241,20 @@ def old_delivery(result: ParseResult, message: MailMessage, tz: tzinfo) -> bool:
     return old
 
 
+def _numbers(result: ParseResult) -> list[re.Pattern[str]]:
+    """Return patterns for the e-mail's tracking and order numbers."""
+    found = set(result.order_numbers)
+    for shipment in result.shipments:
+        found.update(shipment.order_numbers)
+        if shipment.tracking_number:
+            found.add(shipment.tracking_number)
+    return [
+        re.compile(rf"(?<![a-z0-9]){re.escape(fold_text(number))}(?![a-z0-9])")
+        for number in sorted(found)
+        if len(number) >= _MIN_NUMBER_CHARS
+    ]
+
+
 def _includes(found: eta.DateExpression, day: date) -> bool:
     return found.start <= day <= found.end
 
@@ -239,18 +284,19 @@ def _sentences(
         if not text[start:end].strip():
             continue
         part = folded[start:end]
+        done = bool(
+            _DONE_RE.search(part) or (lang in ("fr", None) and _LIVRE_RE.search(part))
+        )
         yield _Sentence(
             text=text[start:end],
             folded=part,
             dates=tuple(found for found, at, _ in located if start <= at < end),
             survey=prefilter.survey_sentence(text[start:end]),
-            done=bool(
-                _DONE_RE.search(part)
-                or (lang in ("fr", None) and _LIVRE_RE.search(part))
-            ),
+            done=done,
             ready=_READY_RE.search(part) is not None,
             future=bool(
                 _FUTURE_RE.search(part)
                 or (lang == "nl" and _DUTCH_FUTURE_RE.search(part))
             ),
+            parcel=done or _PARCEL_RE.search(part) is not None,
         )

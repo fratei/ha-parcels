@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .const import CONFIDENCE_APPLY, KIND_TO_STATUS, MailKind, ParcelStatus
 from .dedup import Contribution
@@ -97,6 +97,17 @@ def result_contributions(
         if shipment.event_time and shipment.event_time.tzinfo is not None:
             # A parcel can't have moved after the e-mail about it was sent.
             event_time = min(shipment.event_time, time)
+        undated = shipment.undated
+        by = event_time if undated else None
+        timeless = bool(shipment.timeless and event_time == shipment.event_time)
+        if timeless:
+            # Only its day is known: it happened by that day's end, at the
+            # latest when the e-mail was sent.
+            undated = True
+            day_end = event_time.replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ) + timedelta(days=1, microseconds=-1)
+            by = min(day_end, time)
         items = shipment.items or (result.items if single else ())
         origin = Origin(
             id=message_origin_id(message_hash, index),
@@ -129,8 +140,9 @@ def result_contributions(
                     kind=kind,
                     eta=shipment.eta,
                     # Placed on the parcel's last known day when applied.
-                    undated=shipment.undated,
-                    by=event_time if shipment.undated else None,
+                    undated=undated,
+                    by=by,
+                    timeless=timeless,
                     collect_by=shipment.collect_by,
                     next_attempt=shipment.next_attempt,
                     left_at=shipment.left_at,

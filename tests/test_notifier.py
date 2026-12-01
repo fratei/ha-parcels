@@ -48,6 +48,7 @@ from custom_components.parcels.const import (
 from custom_components.parcels.customer_returns import mark_return_picked_up
 from custom_components.parcels.dedup import (
     mark_delivered,
+    merge_parcels,
     repair_store,
     undo_delivery,
 )
@@ -214,6 +215,40 @@ def end(tag: str) -> dict[str, Any]:
     return {"message": END, "data": {"tag": tag}}
 
 
+def note(
+    kind: str,
+    tag: str,
+    title: str,
+    message: str,
+    link: str,
+    icon: str,
+    *,
+    quiet: bool = False,
+) -> dict[str, Any]:
+    """Return the payload of an iPad's or an Android phone's notification."""
+    data: dict[str, Any]
+    if kind == "android":
+        data = {
+            "tag": tag,
+            "clickAction": link,
+            "notification_icon": icon,
+            "color": COLOURS[icon],
+        }
+        if quiet:
+            data["alert_once"] = True
+    else:
+        data = {"tag": tag, "url": link}
+        if quiet:
+            data["push"] = {"interruption-level": "passive"}
+    return {"title": title, "message": message, "data": data}
+
+
+def opening(payload: dict[str, Any], parcel: Parcel) -> dict[str, Any]:
+    """Return an activity's payload that opens a parcel other than its tag's."""
+    payload["data"]["url"] = link_of(parcel)
+    return payload
+
+
 def summary(payloads: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """Return the tag and the message of every payload."""
     return [(payload["data"]["tag"], payload["message"]) for payload in payloads]
@@ -305,6 +340,8 @@ class FakeHost:
         """Start with an empty store."""
         self.data = ParcelsData()
         self.saves = 0
+        # What the start of a new release changed: parcel and status.
+        self.placed: dict[str, str] = {}
 
     def visible_parcels(self) -> list[Parcel]:
         """Return the parcels that aren't archived."""
@@ -313,6 +350,11 @@ class FakeHost:
     def async_schedule_save(self) -> None:
         """Count the saves."""
         self.saves += 1
+
+    def placed_again(self) -> dict[str, str]:
+        """Return what the start of a new release changed, once."""
+        placed, self.placed = self.placed, {}
+        return placed
 
 
 class Env:
@@ -1398,6 +1440,828 @@ async def test_undoing_a_delivery_back_to_transit_replaces_it_quietly(
     env.changed()
     await env.settle()
     assert device.take() == []
+
+
+def placed_again(env: Env, parcel: Parcel) -> None:
+    """Take back a parcel's delivery as the first start of a new release may.
+
+    Placing an earlier release's guess again, it changes the parcel without
+    telling the notifier, and notes the status the parcel got then.
+    """
+    parcel.events = [event for event in parcel.events if event.status != S.DELIVERED]
+    parcel.touch(dt_util.utcnow())
+    env.host.placed = {parcel.id: parcel.state.news_status.value}
+
+
+@pytest.mark.parametrize("kind", ["iphone", "ipad", "android"])
+async def test_a_delivery_the_first_start_takes_back_is_replaced_quietly(
+    env: Env, kind: str
+) -> None:
+    """The first start of a new release may take back a delivery that an
+    earlier release's guess gave a package. That isn't news: what holds now
+    replaces the delivery without an alert on every device, a running Live
+    Activity included. The package's own delivery, read later, alerts."""
+    device = env.phone("Alex Device", ALEX, kind)
+    parcel = env.parcel(eta=on())
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    await env.goto(at(10, 42))
+    env.change(parcel, S.DELIVERED)
+    await env.settle()
+    assert [payload["message"] for payload in device.take()][-1] == (
+        f"Delivered {CHECK} 10:42{SEP}DPD"
+    )
+    quiet = {
+        "iphone": ("silent", True),
+        "ipad": ("push", {"interruption-level": "passive"}),
+        "android": ("alert_once", True),
+    }[kind]
+
+    await env.goto(at(10, 50))
+    placed_again(env, parcel)
+    await env.restart()
+    (back,) = device.take()
+    assert back["data"]["tag"] == tag_of(parcel)
+    assert back["message"] == f"Out for delivery{SEP}DPD"
+    assert back["data"][quiet[0]] == quiet[1]
+    env.changed()
+    await env.settle()
+    assert device.take() == []
+
+    await env.goto(at(11, 30))
+    env.change(parcel, S.DELIVERED)
+    await env.settle()
+    (delivered,) = device.take()
+    assert delivered["message"] == f"Delivered {CHECK} 11:30{SEP}DPD"
+    assert quiet[0] not in delivered["data"]
+
+
+async def test_news_read_after_the_first_start_placed_a_parcel_alerts(
+    env: Env,
+) -> None:
+    """News read between the first start and the notifier's first look
+    alerts: the parcel then holds other than what the start placed."""
+    phone = env.phone("Alex iPhone", ALEX)
+    parcel = env.parcel(eta=on())
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    await env.goto(at(10, 42))
+    env.change(parcel, S.DELIVERED)
+    await env.settle()
+    phone.take()
+
+    await env.goto(at(10, 50))
+    placed_again(env, parcel)
+    env.change(parcel, S.ATTEMPTED)
+    await env.restart()
+    (missed,) = phone.take()
+    assert missed["data"]["tag"] == tag_of(parcel)
+    assert missed["message"].startswith("Missed")
+    assert "silent" not in missed["data"]
+
+
+async def test_a_delivery_the_first_start_takes_back_updates_a_shared_activity_quietly(
+    env: Env,
+) -> None:
+    """A shared activity counts a delivery the first start of a new release
+    took back no more, without an alert. A delivery read later alerts."""
+    phone = env.phone("Alex iPhone", ALEX)
+    env.hub(**{CONF_COLLAPSE_THRESHOLD: 1})
+    parcel = env.parcel(eta=on())
+    env.parcel(eta=on(), merchant="Moda", carrier="ctt")
+    env.parcel(eta=on(), merchant="Casa", carrier="ctt")
+    await env.start()
+    await env.goto(at(8))
+    assert [payload["data"]["tag"] for payload in phone.take()] == [COMBINED]
+    await env.goto(at(10, 42))
+    env.change(parcel, S.DELIVERED)
+    await env.settle()
+    (delivered,) = phone.take()
+    assert delivered["message"].startswith("1 of 3 delivered")
+
+    await env.goto(at(10, 50))
+    placed_again(env, parcel)
+    await env.restart()
+    (back,) = phone.take()
+    assert back["data"]["tag"] == COMBINED
+    assert back["message"].startswith("0 of 3 delivered")
+    assert back["data"]["silent"] is True
+
+    await env.goto(at(11, 30))
+    env.change(parcel, S.DELIVERED)
+    await env.settle()
+    (again,) = phone.take()
+    assert again["message"].startswith("1 of 3 delivered")
+    assert "silent" not in again["data"]
+
+
+def relay_phones(env: Env) -> tuple[Phone, Phone, Phone]:
+    """Add Alex's iPhone and iPad and Sam's Android phone."""
+    return (
+        env.phone("Alex iPhone", ALEX),
+        env.phone("Alex iPad", ALEX, "ipad"),
+        env.phone("Sam Pixel", SAM, "android"),
+    )
+
+
+def relay_join(env: Env, package: Parcel, shop: Parcel) -> None:
+    """Merge a shop's parcel into the carrier's package, as a relay join does."""
+    merge_parcels(env.host.data, package.id, [shop.id], dt_util.utcnow())
+    env.changed()
+
+
+def ctt_package(
+    env: Env,
+    when: datetime | None = None,
+    *,
+    status: ParcelStatus = S.OUT_FOR_DELIVERY,
+    shop: str | None = None,
+) -> Parcel:
+    """Add a CTT Expresso package out for delivery, which names no shop.
+
+    A package that names a shop doesn't carry another shop's order along.
+    """
+    return env.parcel(status, on(), merchant=shop, carrier="ctt_expresso", when=when)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["soon", "late"])
+async def test_a_relay_join_after_the_shops_delivery_is_quiet(
+    env: Env, late: bool
+) -> None:
+    """A delivery told before its relay join isn't told again.
+
+    The carrier's package, out for delivery apart until then, takes the
+    shop's parcel. Each notification of the shop's delivery is replaced
+    quietly by the joined parcel's, which opens it. An iPhone shows it
+    silently in the shop's activity, and once that ended in the carrier's,
+    which then names the shop.
+    """
+    iphone, ipad, android = relay_phones(env)
+    phones = {"iphone": iphone, "ipad": ipad, "android": android}
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    for phone in phones.values():
+        assert summary(phone.take()) == [(tag_of(shop), "Out for delivery")]
+
+    await env.goto(at(10))
+    env.change(shop, S.DELIVERED)
+    await env.settle()
+    for phone in phones.values():
+        [told] = phone.take()
+        assert summary([told]) == [(tag_of(shop), f"Delivered {CHECK} 10:00")]
+        assert not {"silent", "push", "alert_once"} & told["data"].keys()
+
+    # Read before the join, the carrier's news shows apart for a while.
+    await env.goto(at(10, 5))
+    package = ctt_package(env, at(7, 45))
+    env.changed()
+    await env.settle()
+    for phone in phones.values():
+        assert summary(phone.take()) == [(tag_of(package), "Out for delivery")]
+
+    await env.goto(at(11) if late else at(10, 10))
+    if late:
+        assert iphone.take() == [end(tag_of(shop))]
+    env.change(package, S.DELIVERED, when=at(9, 55))
+    relay_join(env, package, shop)
+    await env.settle()
+    message = f"Delivered {CHECK} 09:55{SEP}CTT Expresso"
+    if late:
+        assert iphone.take() == [
+            activity(
+                tag_of(package),
+                "CTT Expresso",
+                f"Delivered {CHECK} 09:55{SEP}Loja",
+                f"{CHECK} 09:55",
+                4,
+                DONE,
+                0.2,
+                silent=True,
+            )
+        ]
+    else:
+        assert iphone.take() == [
+            end(tag_of(package)),
+            opening(
+                activity(
+                    tag_of(shop),
+                    "Loja",
+                    message,
+                    f"{CHECK} 09:55",
+                    4,
+                    DONE,
+                    0.2,
+                    silent=True,
+                ),
+                package,
+            ),
+        ]
+    for kind in ("ipad", "android"):
+        assert phones[kind].take() == [
+            end(tag_of(shop)),
+            note(
+                kind,
+                tag_of(package),
+                "Loja",
+                message,
+                link_of(package),
+                DONE,
+                quiet=True,
+            ),
+        ]
+
+    env.changed()
+    await env.settle()
+    for phone in phones.values():
+        assert phone.take() == []
+    await env.goto(at(12))
+    assert iphone.take() == [end(tag_of(package) if late else tag_of(shop))]
+    assert ipad.take() == android.take() == []
+
+
+async def test_a_relay_join_in_the_combined_activity(env: Env) -> None:
+    """The combined activity counts a relay-joined parcel once, silently."""
+    iphone = env.phone("Alex iPhone", ALEX)
+    env.hub(**{CONF_COLLAPSE_THRESHOLD: 1})
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    assert summary(iphone.take()) == [(tag_of(shop), "Out for delivery")]
+    await env.goto(at(10))
+    env.change(shop, S.DELIVERED)
+    await env.settle()
+    assert summary(iphone.take()) == [(tag_of(shop), f"Delivered {CHECK} 10:00")]
+
+    await env.goto(at(10, 5))
+    package = ctt_package(env, at(7, 45))
+    env.changed()
+    await env.settle()
+    assert summary(iphone.take()) == [
+        (tag_of(shop), END),
+        (COMBINED, f"1 of 2 delivered{SEP}CTT Expresso out for delivery"),
+    ]
+
+    await env.goto(at(10, 10))
+    env.change(package, S.DELIVERED, when=at(9, 55))
+    relay_join(env, package, shop)
+    await env.settle()
+    assert iphone.take() == [
+        activity(
+            COMBINED,
+            "Parcels today",
+            f"1 of 1 delivered {CHECK}",
+            "1/1",
+            1,
+            DONE,
+            0.2,
+            progress_max=1,
+            silent=True,
+        )
+    ]
+    await env.goto(at(12))
+    assert iphone.take() == [end(COMBINED)]
+
+
+async def test_a_parcel_merged_in_keeps_its_notification(env: Env) -> None:
+    """A parcel merged into one never notified takes over its notification.
+
+    The survivor's news then replaces it, quietly when told before the merge,
+    and alerting when new, also after a restart.
+    """
+    iphone, ipad, android = relay_phones(env)
+    phones = {"iphone": iphone, "ipad": ipad, "android": android}
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    for phone in phones.values():
+        assert summary(phone.take()) == [(tag_of(shop), "Out for delivery")]
+
+    await env.goto(at(9))
+    package = ctt_package(env, at(8, 45))
+    relay_join(env, package, shop)
+    await env.settle()
+    message = f"Out for delivery{SEP}CTT Expresso"
+    assert iphone.take() == [
+        opening(
+            activity(tag_of(shop), "Loja", message, "Today", 3, OUT, 0.9, silent=True),
+            package,
+        )
+    ]
+    for kind in ("ipad", "android"):
+        assert phones[kind].take() == [
+            note(kind, tag_of(shop), "Loja", message, link_of(package), OUT, quiet=True)
+        ]
+
+    await env.restart()
+    await env.goto(at(10))
+    env.change(package, S.DELIVERED)
+    await env.settle()
+    message = f"Delivered {CHECK} 10:00{SEP}CTT Expresso"
+    assert iphone.take() == [
+        opening(
+            activity(tag_of(shop), "Loja", message, f"{CHECK} 10:00", 4, DONE, 0.2),
+            package,
+        )
+    ]
+    for kind in ("ipad", "android"):
+        assert phones[kind].take() == [
+            note(kind, tag_of(shop), "Loja", message, link_of(package), DONE)
+        ]
+
+
+async def test_a_relay_join_in_one_check_after_the_shops_delivery(env: Env) -> None:
+    """A join read with the carrier's news replaces the shop's delivery quietly."""
+    iphone, ipad, android = relay_phones(env)
+    phones = {"iphone": iphone, "ipad": ipad, "android": android}
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    await env.goto(at(10))
+    env.change(shop, S.DELIVERED)
+    await env.settle()
+    for phone in phones.values():
+        assert len(phone.take()) == 2
+
+    await env.goto(at(10, 10))
+    package = ctt_package(env, at(7, 45))
+    env.change(package, S.DELIVERED, when=at(9, 55))
+    relay_join(env, package, shop)
+    await env.settle()
+    message = f"Delivered {CHECK} 09:55{SEP}CTT Expresso"
+    assert iphone.take() == [
+        opening(
+            activity(
+                tag_of(shop),
+                "Loja",
+                message,
+                f"{CHECK} 09:55",
+                4,
+                DONE,
+                0.2,
+                silent=True,
+            ),
+            package,
+        )
+    ]
+    for kind in ("ipad", "android"):
+        assert phones[kind].take() == [
+            note(
+                kind, tag_of(shop), "Loja", message, link_of(package), DONE, quiet=True
+            )
+        ]
+
+
+async def test_a_relay_join_tells_a_delivery_told_of_neither_parcel(
+    env: Env,
+) -> None:
+    """A delivery no device was told of before its relay join alerts once."""
+    iphone, ipad, android = relay_phones(env)
+    phones = {"iphone": iphone, "ipad": ipad, "android": android}
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    for phone in phones.values():
+        assert len(phone.take()) == 1
+
+    await env.goto(at(10, 10))
+    package = ctt_package(env, at(7, 45))
+    env.change(package, S.DELIVERED, when=at(9, 55))
+    env.change(shop, S.DELIVERED, when=at(10))
+    relay_join(env, package, shop)
+    await env.settle()
+    message = f"Delivered {CHECK} 09:55{SEP}CTT Expresso"
+    assert iphone.take() == [
+        opening(
+            activity(tag_of(shop), "Loja", message, f"{CHECK} 09:55", 4, DONE, 0.2),
+            package,
+        )
+    ]
+    for kind in ("ipad", "android"):
+        assert phones[kind].take() == [
+            note(kind, tag_of(shop), "Loja", message, link_of(package), DONE)
+        ]
+
+
+async def test_a_relay_join_into_a_package_told_delivered(env: Env) -> None:
+    """A shop's parcel riding in a delivered package only adds the shop's name."""
+    iphone, ipad, android = relay_phones(env)
+    phones = {"iphone": iphone, "ipad": ipad, "android": android}
+    package = ctt_package(env)
+    await env.start()
+    await env.goto(at(8))
+    for phone in phones.values():
+        assert summary(phone.take()) == [(tag_of(package), "Out for delivery")]
+
+    await env.goto(at(9))
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    env.changed()
+    await env.settle()
+    rides = f"{SEP}may hold 1 Loja order"
+    assert summary(iphone.take()) == [(tag_of(package), f"Out for delivery{rides}")]
+    assert ipad.take() == android.take() == []
+
+    await env.goto(at(10))
+    env.change(package, S.DELIVERED)
+    await env.settle()
+    for phone in phones.values():
+        assert summary(phone.take()) == [
+            (tag_of(package), f"Delivered {CHECK} 10:00{rides}")
+        ]
+
+    await env.goto(at(10, 10))
+    env.change(shop, S.DELIVERED)
+    relay_join(env, package, shop)
+    await env.settle()
+    assert iphone.take() == [
+        activity(
+            tag_of(package),
+            "CTT Expresso",
+            f"Delivered {CHECK} 10:00{SEP}Loja",
+            f"{CHECK} 10:00",
+            4,
+            DONE,
+            0.2,
+            silent=True,
+        )
+    ]
+    assert ipad.take() == android.take() == []
+
+
+async def test_a_merge_of_two_running_activities(env: Env) -> None:
+    """Of two activities showing the same news, the merged-into parcel's stays.
+
+    The merged parcel's activity ends, as does its notification.
+    """
+    iphone, ipad, android = relay_phones(env)
+    phones = {"iphone": iphone, "ipad": ipad, "android": android}
+    first = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja")
+    second = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja")
+    await env.start()
+    await env.goto(at(8))
+    for phone in phones.values():
+        assert summary(phone.take()) == [
+            (tag_of(first), f"Out for delivery{SEP}DPD"),
+            (tag_of(second), f"Out for delivery{SEP}DPD"),
+        ]
+
+    await env.goto(at(8, 10))
+    relay_join(env, second, first)
+    await env.settle()
+    for phone in phones.values():
+        assert phone.take() == [end(tag_of(first))]
+    await env.goto(at(8, 20))
+    for phone in phones.values():
+        assert phone.take() == []
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["running", "restarted"])
+async def test_a_clear_that_fails_is_retried(
+    env: Env, hass: HomeAssistant, restart: bool
+) -> None:
+    """A merged parcel's notification that can't be cleared is, 5 minutes later.
+
+    Also after a restart.
+    """
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(10))
+    env.change(shop, S.DELIVERED)
+    await env.settle()
+    await env.goto(at(10, 5))
+    package = ctt_package(env, at(7, 45))
+    env.changed()
+    await env.settle()
+    assert len(ipad.take()) == 3
+
+    calls: list[ServiceCall] = []
+
+    async def clear_fails(call: ServiceCall) -> None:
+        calls.append(call)
+        if call.data["message"] == END:
+            raise HomeAssistantError("down")
+
+    hass.services.async_register("notify", ipad.service, clear_fails)
+    ipad.calls = calls
+    await env.goto(at(10, 10))
+    env.change(package, S.DELIVERED, when=at(9, 55))
+    relay_join(env, package, shop)
+    await env.settle()
+    message = f"Delivered {CHECK} 09:55{SEP}CTT Expresso"
+    joined = note(
+        "ipad", tag_of(package), "Loja", message, link_of(package), DONE, quiet=True
+    )
+    assert ipad.take() == [end(tag_of(shop)), joined]
+
+    ipad.calls = async_mock_service(hass, "notify", ipad.service)
+    if restart:
+        await env.restart()
+    await env.goto(dt_util.utcnow() + timedelta(minutes=5))
+    assert ipad.take() == [end(tag_of(shop))]
+    await env.goto(dt_util.utcnow() + timedelta(minutes=5))
+    assert ipad.take() == []
+
+
+@pytest.mark.parametrize("combined", [False, True], ids=["apart", "combined"])
+async def test_news_after_a_merge_alerts_again(env: Env, combined: bool) -> None:
+    """News told before a merge is quiet only until the survivor shows it.
+
+    The joined package's out for delivery replaces the shop's quietly. Once
+    an exception took it back, too long ago to be a flip, out for delivery
+    alerts again.
+    """
+    iphone, ipad, android = relay_phones(env)
+    phones = (iphone, ipad, android)
+    if combined:
+        env.hub(**{CONF_COLLAPSE_THRESHOLD: 1})
+        env.parcel(S.IN_TRANSIT, on())
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    for phone in phones:
+        assert len(phone.take()) == 1
+
+    await env.goto(at(9))
+    package = ctt_package(env, at(8, 45))
+    relay_join(env, package, shop)
+    await env.settle()
+    for phone in phones:
+        [payload] = phone.take()
+        assert {"silent", "push", "alert_once"} & payload["data"].keys()
+
+    for moment, status in ((at(9, 10), S.EXCEPTION), (at(9, 30), S.OUT_FOR_DELIVERY)):
+        await env.goto(moment)
+        env.change(package, status)
+        await env.settle()
+        for phone in phones:
+            [payload] = phone.take()
+            assert not {"silent", "push", "alert_once"} & payload["data"].keys()
+
+
+async def test_two_parcels_merged_at_once_keep_one_notification(env: Env) -> None:
+    """Of two parcels merged at once into a new one, the first's tag carries on.
+
+    The other's notification is cleared.
+    """
+    android = env.phone("Sam Pixel", SAM, "android")
+    first = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    second = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    assert summary(android.take()) == [
+        (tag_of(first), "Out for delivery"),
+        (tag_of(second), "Out for delivery"),
+    ]
+
+    await env.goto(at(9))
+    package = ctt_package(env, at(8, 45))
+    merge_parcels(env.host.data, package.id, [first.id, second.id], dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert android.take() == [
+        end(tag_of(second)),
+        note(
+            "android",
+            tag_of(first),
+            "Loja",
+            f"Out for delivery{SEP}CTT Expresso",
+            link_of(package),
+            OUT,
+            quiet=True,
+        ),
+    ]
+
+
+async def test_a_merged_parcel_merged_again_clears_the_tag_it_took(env: Env) -> None:
+    """A parcel showing another's notification, merged into a third, clears it."""
+    android = env.phone("Sam Pixel", SAM, "android")
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    other = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Casa", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    assert len(android.take()) == 2
+
+    await env.goto(at(9))
+    package = ctt_package(env, at(8, 45))
+    relay_join(env, package, shop)
+    await env.settle()
+    assert summary(android.take()) == [
+        (tag_of(shop), f"Out for delivery{SEP}CTT Expresso")
+    ]
+
+    await env.goto(at(9, 10))
+    merge_parcels(env.host.data, other.id, [package.id], dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert android.take() == [end(tag_of(shop))]
+
+
+async def test_a_merged_parcels_news_notification_is_cleared(env: Env) -> None:
+    """An iPhone clears a merged parcel's notification under its news tag.
+
+    That's the notification sent once the user dismissed its activity.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    package = ctt_package(env, shop="Casa")
+    await env.start()
+    await env.goto(at(8))
+    started = iphone.take()
+    assert len(started) == 2
+    await env.goto(at(8, 10))
+    for payload in started:
+        env.untoken(iphone, payload["data"]["tag"])
+
+    await env.goto(at(9))
+    env.change(shop, S.DELIVERED)
+    env.change(package, S.DELIVERED)
+    await env.settle()
+    assert summary(iphone.take()) == [
+        (news_tag(shop), f"Delivered {CHECK} 09:00"),
+        (news_tag(package), f"Delivered {CHECK} 09:00{SEP}CTT Expresso"),
+    ]
+
+    await env.goto(at(9, 10))
+    relay_join(env, package, shop)
+    await env.settle()
+    assert iphone.take() == [end(news_tag(shop))]
+
+
+async def test_a_flip_back_stays_quiet_across_a_merge(env: Env) -> None:
+    """A status the merged parcel left a moment ago comes back quietly."""
+    android = env.phone("Sam Pixel", SAM, "android")
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    await env.start()
+    await env.goto(at(8))
+    assert len(android.take()) == 1
+
+    quiet = {"push", "alert_once"}
+    await env.goto(at(9))
+    env.change(shop, S.EXCEPTION)
+    await env.settle()
+    [payload] = android.take()
+    assert not quiet & payload["data"].keys()
+    await env.goto(at(9, 5))
+    env.change(shop, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    [payload] = android.take()
+    assert quiet & payload["data"].keys()
+
+    await env.goto(at(9, 8))
+    package = ctt_package(env, at(9, 7))
+    relay_join(env, package, shop)
+    await env.settle()
+    [payload] = android.take()
+    assert quiet & payload["data"].keys()
+    await env.goto(at(9, 12))
+    env.change(package, S.EXCEPTION)
+    await env.settle()
+    [payload] = android.take()
+    assert payload["data"]["tag"] == tag_of(shop)
+    assert quiet & payload["data"].keys()
+
+
+@pytest.mark.parametrize("shape", ["new", "news", "kept"])
+async def test_what_a_dismissed_activity_showed_isnt_sent_after_a_merge(
+    env: Env, shape: str
+) -> None:
+    """News a dismissed activity showed isn't sent again once its parcel merges.
+
+    The survivor keeps what showed its news: the merged parcel's, when the
+    survivor showed nothing or other news (new, news), and its own when the
+    merged parcel's showed other news (kept). The other activity just ends.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    shop = env.parcel(
+        S.IN_TRANSIT if shape == "kept" else S.OUT_FOR_DELIVERY,
+        on(),
+        merchant="Loja",
+        carrier=None,
+    )
+    package = (
+        None
+        if shape == "new"
+        else ctt_package(
+            env,
+            status=S.IN_TRANSIT if shape == "news" else S.OUT_FOR_DELIVERY,
+            shop="Casa",
+        )
+    )
+    await env.start()
+    await env.goto(at(8))
+    started = iphone.take()
+    await env.goto(at(8, 10))
+    for payload in started:
+        env.untoken(iphone, payload["data"]["tag"])
+
+    await env.goto(at(9))
+    if package is None:
+        package = ctt_package(env, at(8, 45))
+    elif shape == "news":
+        env.change(package, S.OUT_FOR_DELIVERY)
+    relay_join(env, package, shop)
+    await env.settle()
+    ended = {"new": [], "news": [end(tag_of(package))], "kept": [end(tag_of(shop))]}
+    assert iphone.take() == ended[shape]
+
+
+async def test_a_merge_restarts_an_activity_under_a_new_tag(env: Env) -> None:
+    """An activity a parcel took over in a merge restarts under a tag neither had."""
+    iphone = env.phone("Alex iPhone", ALEX)
+    shop = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier=None)
+    package = ctt_package(env, shop="Casa")
+    await env.start()
+    await env.goto(at(8))
+    assert len(iphone.take()) == 2
+
+    await env.goto(at(8, 10))
+    env.change(package, S.DELIVERED)
+    await env.settle()
+    await env.goto(at(8, 50))
+    env.change(package, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    await env.goto(at(9))
+    env.change(package, S.DELIVERED)
+    await env.settle()
+    await env.goto(at(9, 40))
+    assert [payload["data"]["tag"] for payload in iphone.take()] == [
+        tag_of(package),
+        tag_of(package),
+        tag_of(package, 2),
+        tag_of(package, 2),
+        tag_of(package, 2),
+    ]
+
+    relay_join(env, package, shop)
+    await env.settle()
+    await env.goto(at(10, 20))
+    assert summary(iphone.take()) == [
+        (tag_of(shop), f"Delivered {CHECK} 08:10{SEP}CTT Expresso"),
+        (tag_of(shop), END),
+    ]
+    env.change(package, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    assert summary(iphone.take()) == [
+        (tag_of(package, 3), f"Out for delivery{SEP}CTT Expresso")
+    ]
+
+
+@pytest.mark.parametrize("pin", [True, False], ids=["pin", "moved"])
+async def test_a_package_that_took_a_shops_name_says_so_in_each_update(
+    env: Env, pin: bool
+) -> None:
+    """A running activity whose package took a shop's name in a join names it.
+
+    The title stays the carrier's it started with, so the message names the
+    shop: in the update that shows the PIN (pin), and in the one that says
+    the package moved to a later day (moved).
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    env.hub(**{CONF_PIN_ON_LOCK_SCREEN: True})
+    status = S.OUT_FOR_DELIVERY if pin else S.IN_TRANSIT
+    package = env.parcel(
+        status,
+        window(13, 14) if pin else on(),
+        merchant=None,
+        carrier="ctt_expresso",
+        pickup_code="4826" if pin else None,
+    )
+    tag = tag_of(package)
+    await env.start()
+    await env.goto(at(8))
+    [started] = iphone.take()
+    assert started["title"] == "CTT Expresso"
+    env.token(iphone, tag)
+    await env.goto(at(8) + timedelta(seconds=5))
+    assert len(iphone.take()) == (1 if pin else 0)
+
+    await env.goto(at(9))
+    shop = env.parcel(status, on(), merchant="Loja", carrier=None)
+    relay_join(env, package, shop)
+    await env.settle()
+    if pin:
+        shown = f"Out for delivery\nPIN 4826{SEP}13:00{DASH}14:00{SEP}Loja"
+        short = f"13{DASH}14h"
+        assert iphone.take() == [
+            pinned(
+                activity(tag, "CTT Expresso", shown, short, 3, OUT, 0.9, silent=True),
+                iphone,
+            )
+        ]
+    else:
+        assert summary(iphone.take()) == [(tag, f"Expected today{SEP}Loja")]
+        await env.goto(at(9, 10))
+        env.change(package, eta=on(NEXT_DAY))
+        await env.settle()
+        moved = f"Expected tomorrow{SEP}Loja"
+        assert iphone.take() == [
+            activity(tag, "CTT Expresso", moved, "Tomorrow", 2, TRUCK, 0.1, silent=True)
+        ]
 
 
 async def test_probably_delivered_in_the_combined_activity(env: Env) -> None:
@@ -5904,6 +6768,8 @@ async def test_damaged_state_is_dropped(env: Env) -> None:
                 "board": "p_1",
                 "activities": {"x": {"tag": 1}},
                 "returns": 5,
+                "alias": {"x": 5, "y": {"p_1": 7}},
+                "clear": {"x": "p_1", "y": [3]},
             },
         },
         "test": {"device": 5},
@@ -5911,6 +6777,8 @@ async def test_damaged_state_is_dropped(env: Env) -> None:
     notifier = await env.start()
     assert notifier.live_activities_enabled
     assert "test" not in env.host.data.engine[STATE_KEY]
+    day = env.host.data.engine[STATE_KEY]["days"][DAY.isoformat()]
+    assert day["alias"] == day["clear"] == {}
     await env.goto(at(8))
     assert summary(phone.take()) == [(tag_of(parcel), f"Expected today{SEP}DPD")]
 

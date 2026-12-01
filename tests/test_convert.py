@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -29,6 +30,7 @@ from custom_components.parcels.convert import (
 from custom_components.parcels.dedup import Contribution, apply_contribution
 from custom_components.parcels.models import (
     MAX_ITEMS,
+    Parcel,
     ParcelsData,
     ParcelState,
     Source,
@@ -266,6 +268,123 @@ def test_event_time_clamped(event_time: datetime, expected: datetime) -> None:
 
     assert contribution.events[0].time == expected
     assert contribution.origin.time == SENT
+
+
+LISBON = ZoneInfo("Europe/Lisbon")
+# The start of a day before SENT: the day a carrier says it delivered.
+DAY = datetime(2026, 11, 4, tzinfo=LISBON)
+
+
+def _delivered_on(day: datetime) -> list[Contribution]:
+    """Convert a carrier's "delivered on <day>", which gives no time."""
+    result = _result(
+        MailKind.DELIVERED,
+        ParsedShipment(tracking_number=NUMBER, event_time=day, timeless=True),
+    )
+    return result_contributions(
+        result, message_hash="day", time=SENT, source=Source.PARSER
+    )
+
+
+@pytest.mark.parametrize(
+    ("day", "by"),
+    [
+        (DAY, datetime(2026, 11, 4, 23, 59, 59, 999999, tzinfo=LISBON)),
+        (datetime(2026, 11, 16, tzinfo=LISBON), SENT),
+    ],
+    ids=["earlier_day", "mails_day"],
+)
+def test_event_day_without_its_time(day: datetime, by: datetime) -> None:
+    """News that gives only its day happened by that day's end, and no later
+    than the e-mail."""
+    [contribution] = _delivered_on(day)
+
+    [event] = contribution.events
+    assert event.status is ParcelStatus.DELIVERED
+    assert (event.time, event.by) == (day, by)
+    assert event.undated
+    assert event.timeless
+    assert not event.dayless
+
+
+def test_event_day_after_the_mail_takes_its_time() -> None:
+    """A day after the e-mail can't be the news's: its time is the e-mail's."""
+    [contribution] = _delivered_on(datetime(2026, 11, 17, tzinfo=LISBON))
+
+    [event] = contribution.events
+    assert (event.time, event.by) == (SENT, None)
+    assert not event.undated
+    assert not event.timeless
+
+
+def _carrier_mail(origin_id: str, kind: MailKind, when: datetime) -> Contribution:
+    return contribution(origin_id, kind=kind, time=when, carrier="ctt", number=NUMBER)
+
+
+def test_event_day_is_placed_after_that_days_news() -> None:
+    """The delivery on the day the parcel was out comes after that.
+
+    Until a carrier's e-mail tells when it was.
+    """
+    out_at = datetime(2026, 11, 4, 9, 0, tzinfo=UTC)
+    state = _state(
+        _carrier_mail("msg:out#0", MailKind.OUT_FOR_DELIVERY, out_at),
+        *_delivered_on(DAY),
+    )
+
+    assert state.status is ParcelStatus.DELIVERED
+    assert state.delivered_at == out_at + timedelta(microseconds=1)
+    assert state.delivered_undated
+    assert state.delivered_timeless
+
+    delivered_at = datetime(2026, 11, 4, 15, 30, tzinfo=UTC)
+    state = _state(
+        _carrier_mail("msg:out#0", MailKind.OUT_FOR_DELIVERY, out_at),
+        *_delivered_on(DAY),
+        _carrier_mail("msg:dated#0", MailKind.DELIVERED, delivered_at),
+    )
+    assert state.delivered_at == delivered_at
+    assert not state.delivered_undated
+    assert not state.delivered_timeless
+
+
+@pytest.mark.parametrize("shipped", [True, False])
+def test_event_day_alone_starts_that_day(shipped: bool) -> None:
+    """With no news that day, the delivery starts it: its day stays known.
+
+    News from the days before doesn't move it.
+    """
+    before = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)
+    earlier = [_carrier_mail("msg:shipped#0", MailKind.SHIPPED, before)]
+    state = _state(*(earlier if shipped else []), *_delivered_on(DAY))
+
+    assert state.status is ParcelStatus.DELIVERED
+    assert state.delivered_at == DAY
+    assert state.delivered_timeless
+
+
+def test_event_day_is_not_moved_towards_later_news() -> None:
+    """News from the days after, read first, doesn't take the delivery to its
+    day's end."""
+    later = datetime(2026, 11, 6, 10, 0, tzinfo=UTC)
+    parcel = _parcel(
+        _carrier_mail("msg:later#0", MailKind.RETURN, later), *_delivered_on(DAY)
+    )
+
+    [event] = [event for event in parcel.events if event.timeless]
+    assert event.time == DAY
+
+
+def test_event_day_is_never_placed_after_the_mail() -> None:
+    """On the e-mail's own day, the delivery goes no later than the e-mail,
+    even after news from that very moment."""
+    state = _state(
+        _carrier_mail("msg:out#0", MailKind.OUT_FOR_DELIVERY, SENT),
+        *_delivered_on(datetime(2026, 11, 16, tzinfo=LISBON)),
+    )
+
+    assert state.status is ParcelStatus.DELIVERED
+    assert state.delivered_at == SENT
 
 
 @pytest.mark.parametrize(
@@ -580,13 +699,17 @@ def test_results_agree_without_parser_eta() -> None:
     assert results_agree(parser, _shadow(MailKind.IN_TRANSIT, NUMBER, None))
 
 
-def _state(*contributions: Contribution) -> ParcelState:
+def _parcel(*contributions: Contribution) -> Parcel:
     data = ParcelsData()
     parcel_id = None
     for item in contributions:
         parcel_id = apply_contribution(data, item, T0).parcel_id
     assert parcel_id is not None
-    return data.parcels[parcel_id].state
+    return data.parcels[parcel_id]
+
+
+def _state(*contributions: Contribution) -> ParcelState:
+    return _parcel(*contributions).state
 
 
 def _parsed(kind: MailKind, **shipment: Any) -> ParseResult:

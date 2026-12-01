@@ -31,7 +31,8 @@ Device kinds
     a parcel held less than ``FLIP_QUIET`` ago comes quietly (passive on iOS,
     ``alert_once`` on Android), except a delivery and a device's first news of
     the parcel that day; so does news taking back a delivery the device was
-    told of, as when the user undoes one marked by hand.
+    told of, as when the user undoes one marked by hand, and news it was told
+    of a parcel merged into this one (see Joined parcels).
     Macs, watches and unknown systems get nothing; they mirror the iPhone.
     The Live Activities switch covers these notifications too.
 
@@ -55,9 +56,10 @@ Live Activities
     day. Updates are sent only when the payload changes, and quietly when the
     status didn't change or the news brings back what the parcel held less than
     ``FLIP_QUIET`` ago; a shared activity's, when every package that changed
-    did that and the iPhone was told of each before. A start, a delivery and
-    its undo always alert on an activity that shows. A delivered parcel shows
-    its delivery time at 4/4
+    did that and the iPhone was told of each before. A start always alerts,
+    and so do a delivery and its undo on an activity that shows, unless the
+    start of a new release made them (see Joined parcels). A delivered parcel
+    shows its delivery time at 4/4
     and ends 30 minutes later; a parcel moved to a later day says so and ends
     30 minutes later. Apple ends activities after 8 hours, so an undelivered
     parcel's activity is ended and restarted with a ``-2`` (``-3`` ...) tag
@@ -137,6 +139,25 @@ Packages
     change in that alone is a quiet update. An order that no package may hold
     counts on its own. When an order stops riding along, its activity starts
     again.
+
+Joined parcels
+    A parcel merged into another today, as a relay join merges a shop's
+    parcel into the carrier's package, hands what devices hold of it to the
+    survivor (see :meth:`Notifier._handover`): its place on the board, its
+    activity when that runs or shows the survivor's news best (the other
+    ends as removed), and its notification's tag, which the survivor's
+    notifications take over, or which is cleared when the survivor has its
+    own. News a device was told of either parcel isn't news again: the
+    survivor's next update or notification of it is quiet. A running
+    activity keeps the title it started with, and its message names the
+    shop and the carrier the title doesn't.
+
+    What the start of a new release changed (see
+    :meth:`~.engine.ParcelsEngine.placed_again`), as e-mails placed in
+    other parcels than an earlier release did, is quiet on devices told of
+    the parcel that day, as a flip back is, a delivery or its undo
+    included. A device's first news of a parcel and every start still
+    alert.
 
 Return pickups
     A return whose carrier collects it today (see
@@ -397,6 +418,9 @@ class NotifierHost(Protocol):
 
     def async_schedule_save(self) -> None:
         """Save the store after a short delay."""
+
+    def placed_again(self) -> dict[str, str]:
+        """Return, once, the parcels the start changed and the status each got."""
 
 
 class DeviceKind(StrEnum):
@@ -1047,6 +1071,7 @@ def _parcel_content(
     pin: str | None = None,
     *,
     holds: str | None = None,
+    title: str | None = None,
 ) -> _Content:
     """Return what a parcel's activity or notification shows.
 
@@ -1054,19 +1079,21 @@ def _parcel_content(
     ``holds`` says how many they are (see :func:`_holds`): last, so the
     Lock Screen cuts it first. With a ``pin``, the status takes the first
     line and the PIN leads the second; no timer replaces them.
+
+    The message names the shop and the carrier the ``title`` doesn't: by
+    default that is the parcel's own, else the one a running activity started
+    with, so a package that took a shop's name since says so.
     """
     state = parcel.state
     text, critical = _status_texts(state, ctx.today)
-    title = _title(state)
+    title = title or _title(state)
     first: str | None = None
     if pin is not None:
         first, rest = _pin_lines(state, ctx.today)
         parts = [f"PIN {pin}", *rest]
     else:
         parts = [text]
-    carrier = _clean(state.carrier_name)
-    if carrier and carrier.casefold() != title.casefold():
-        parts.append(carrier)
+    parts += [name for name in _names(state) if name.casefold() != title.casefold()]
     if ctx.options.item_names and not parcel.private:
         if state.items:
             item = _clean(state.items[0], 30)
@@ -1661,6 +1688,12 @@ def _new_day() -> dict[str, Any]:
         # status changes: with "notified", what the device was told of, so
         # its first news of a parcel alerts.
         "told": {},
+        # The parcel whose notification tag a device's notifications of a
+        # parcel replace: one merged into it today (see Notifier._handover).
+        "alias": {},
+        # The parcels merged into another today whose notifications a device
+        # still has to clear.
+        "clear": {},
         # Each parcel's news status (":later" once it moved to a later day),
         # when it left the statuses it held, and whether news is now quiet.
         "held": {},
@@ -1750,6 +1783,17 @@ def _statuses_by_device(raw: Any) -> dict[str, dict[str, str]]:
     return clean
 
 
+def _ids_by_device(raw: Any) -> dict[str, list[str]]:
+    """Return a stored map of device to parcels."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        device_id: parcel_ids
+        for device_id, value in raw.items()
+        if isinstance(device_id, str) and (parcel_ids := _strings(value))
+    }
+
+
 def _sanitize_held(raw: Any) -> dict[str, dict[str, Any]]:
     """Return the stored statuses parcels held today."""
     clean: dict[str, dict[str, Any]] = {}
@@ -1814,6 +1858,8 @@ def _sanitize_day(raw: Mapping[str, Any]) -> dict[str, Any]:
             for record in records.values():
                 if record["shown"]:
                     day["told"].setdefault(device_id, {}).update(record["shown"])
+    day["alias"] = _statuses_by_device(raw.get("alias"))
+    day["clear"] = _ids_by_device(raw.get("clear"))
     day["held"] = _sanitize_held(raw.get("held"))
     return day
 
@@ -1967,6 +2013,43 @@ def _flips_only(
     )
 
 
+def _tag_owner(day: dict[str, Any], device_id: str, parcel_id: str) -> str:
+    """Return the parcel whose tag a device's notifications of a parcel carry.
+
+    That is the parcel itself, or one merged into it today whose notification
+    the parcel's replaces.
+    """
+    return day["alias"].get(device_id, {}).get(parcel_id, parcel_id)
+
+
+def _hand_over_activity(
+    records: dict[str, Any], gone_id: str, heir_id: str, news: str
+) -> None:
+    """Give a parcel the activity of one merged into it, when that shows it best.
+
+    The activity that runs wins, then one that already shows the parcel's
+    news, then the parcel's own. The loser stays under the merged parcel's
+    key, where a running one ends as removed.
+    """
+    gone = records.pop(gone_id, None)
+    if gone is None:
+        return
+    kept = records.get(heir_id)
+    if kept is not None and (
+        gone["running"],
+        gone["shown"].get(gone_id) == news,
+    ) <= (kept["running"], kept["shown"].get(heir_id) == news):
+        records[gone_id] = gone
+        return
+    shown = gone["shown"].get(gone_id)
+    gone["shown"] = {} if shown is None else {heir_id: shown}
+    records[heir_id] = gone
+    if kept is not None:
+        # A restart of the activity gets a tag neither had.
+        gone["gen"] = max(gone["gen"], kept["gen"])
+        records[gone_id] = kept
+
+
 class Notifier:
     """Send the day's parcels to phones and keep a persistent notification."""
 
@@ -2002,6 +2085,16 @@ class Notifier:
         # The parcels whose news brings back what they held within
         # FLIP_QUIET, which updates and notifications give without an alert.
         self._flipping: set[str] = set()
+        # What the day's board parcels were made of at the last evaluation:
+        # a parcel since merged into another is found by its origins. Kept
+        # in memory only.
+        self._origins: dict[str, frozenset[str]] = {}
+        # For the parcels that absorbed others today: the news each device
+        # was told of them or of the parcels absorbed, which isn't news again,
+        # until the device is up to date. The day they are for.
+        self._merged: dict[str, dict[str, set[str]]] = {}
+        self._absorbed: dict[str, set[str]] = {}
+        self._merged_day: str | None = None
         self._saved = json.dumps(self._data, sort_keys=True)
 
     @property
@@ -2315,10 +2408,17 @@ class Notifier:
         ]
         days: dict[str, Any] = self._data["days"]
         returns = _day_returns(self._host.data, ctx.today)
+        placed = self._host.placed_again()
         if ctx.in_window:
             day = days.setdefault(ctx.key, _new_day())
+            self._handover(ctx, day, parcels)
             self._update_board(ctx, day, parcels, returns)
-            self._update_held(ctx, day, parcels)
+            self._origins = {
+                parcel_id: frozenset(parcel.origins)
+                for parcel_id in day["board"]
+                if (parcel := parcels.get(parcel_id)) is not None
+            }
+            self._update_held(ctx, day, parcels, placed)
         else:
             day = days.get(ctx.key)
             self._flipping = set()
@@ -2463,6 +2563,95 @@ class Notifier:
             for moment in (entry.pickup_set, entry.reopened)
         )
 
+    def _handover(
+        self, ctx: _Context, day: dict[str, Any], parcels: Mapping[str, Parcel]
+    ) -> None:
+        """Hand what devices hold of parcels merged into others to the survivors.
+
+        A parcel of the board that is gone, with its origins now in exactly one
+        visible parcel, was merged into it, as a relay join merges a shop's
+        parcel into the carrier's package. The survivor takes its place on the
+        board, and its activity when that shows the survivor's news best. Its
+        notification's tag goes to the survivor when that has none of its own,
+        and is cleared otherwise. News a device was told of either parcel is
+        then not news again: the survivor's next update or notification of it
+        is quiet.
+        """
+        if self._merged_day != ctx.key:
+            self._merged_day = ctx.key
+            self._merged = {}
+            self._absorbed = {}
+            self._origins = {}
+        known = self._host.data.parcels
+        for gone_id, origins in list(self._origins.items()):
+            if gone_id in known:
+                continue
+            del self._origins[gone_id]
+            heirs = [
+                parcel
+                for parcel in parcels.values()
+                if not origins.isdisjoint(parcel.origins)
+            ]
+            if len(heirs) == 1:
+                self._hand_over(ctx, day, gone_id, heirs[0])
+
+    def _hand_over(
+        self, ctx: _Context, day: dict[str, Any], gone_id: str, heir: Parcel
+    ) -> None:
+        """Hand what devices hold of a parcel merged today to its survivor."""
+        heir_id = heir.id
+        news = heir.state.news_status.value
+        devices = {
+            device_id
+            for section in ("told", "shown", "notified", "alias", "activities")
+            for device_id in day[section]
+        }
+        for device_id in devices:
+            told = day["told"].get(device_id, {})
+            notified = day["notified"].get(device_id, {})
+            if gone_id in told or gone_id in notified:
+                heard = {
+                    status
+                    for statuses in (told, notified)
+                    for parcel_id in (gone_id, heir_id)
+                    if (status := statuses.get(parcel_id)) is not None
+                }
+                self._merged.setdefault(heir_id, {}).setdefault(
+                    device_id, set()
+                ).update(heard)
+            for section in ("told", "shown"):
+                statuses = day[section].get(device_id, {})
+                status = statuses.pop(gone_id, None)
+                if status is not None and (heir_id not in statuses or status == news):
+                    statuses[heir_id] = status
+            aliases = day["alias"].get(device_id, {})
+            owner = aliases.pop(gone_id, gone_id)
+            if notified.pop(gone_id, None) is not None:
+                if heir_id in notified or heir_id in aliases:
+                    clear = day["clear"].setdefault(device_id, [])
+                    if owner not in clear:
+                        clear.append(owner)
+                else:
+                    day["alias"].setdefault(device_id, {})[heir_id] = owner
+            records = day["activities"].get(device_id)
+            if records is not None:
+                _hand_over_activity(records, gone_id, heir_id, news)
+        self._absorbed.setdefault(heir_id, set()).add(gone_id)
+        board: list[str] = day["board"]
+        if gone_id in board:
+            if heir_id in board:
+                board.remove(gone_id)
+            else:
+                board[board.index(gone_id)] = heir_id
+        held: dict[str, dict[str, Any]] = day["held"]
+        entry = held.pop(gone_id, None)
+        if entry is not None:
+            mine = held.get(heir_id)
+            key = news + LATER if _moved(heir.state, ctx.today) else news
+            if mine is None or (mine["key"] != key and entry["key"] == key):
+                # Holding what the survivor shows now, it doesn't change.
+                held[heir_id] = entry
+
     def _update_board(
         self,
         ctx: _Context,
@@ -2504,7 +2693,11 @@ class Notifier:
         ]
 
     def _update_held(
-        self, ctx: _Context, day: dict[str, Any], parcels: Mapping[str, Parcel]
+        self,
+        ctx: _Context,
+        day: dict[str, Any],
+        parcels: Mapping[str, Parcel],
+        placed: Mapping[str, str],
     ) -> None:
         """Note what each parcel of the day holds, and which ones flip back.
 
@@ -2513,9 +2706,11 @@ class Notifier:
         told of the parcel before: carriers and 17TRACK that disagree then
         don't alert every device at each flip. A delivery still alerts, as
         does its undo on an activity that shows; a notification of the
-        delivery is replaced quietly (see _undone). A new status also clears
-        what the device's activities showed of the parcel, so a dismissal
-        doesn't take it for news already shown.
+        delivery is replaced quietly (see _undone). So is what the start of a
+        new release changed (``placed``, with the status each parcel got
+        then), a delivery or its undo included: placing e-mails again isn't
+        news. A new status also clears what the device's activities showed of
+        the parcel, so a dismissal doesn't take it for news already shown.
         """
         held: dict[str, dict[str, Any]] = day["held"]
         since = ctx.now - FLIP_QUIET
@@ -2542,9 +2737,8 @@ class Notifier:
                     for shown in day["shown"].values():
                         shown.pop(parcel_id, None)
                 entry["key"] = key
-                entry["quiet"] = key in left and S.DELIVERED.value not in (
-                    before,
-                    news,
+                entry["quiet"] = placed.get(parcel_id) == news or (
+                    key in left and S.DELIVERED.value not in (before, news)
                 )
             if entry["quiet"]:
                 self._flipping.add(parcel_id)
@@ -2576,12 +2770,50 @@ class Notifier:
         if device is None:
             await self._async_end_all(ctx, day, device_id, REASON_REMOVED)
             return
+        if day["clear"].get(device_id):
+            await self._async_clear(ctx, day, device)
         pickups = self._device_returns(day, returns, device)
         if device.kind is DeviceKind.IPHONE:
             await self._async_live_device(ctx, day, device, parcels, pickups)
         else:
             await self._async_end_all(ctx, day, device_id, REASON_REMOVED)
             await self._async_key_notifications(ctx, day, device, parcels, pickups)
+
+    async def _async_clear(
+        self, ctx: _Context, day: dict[str, Any], device: _Device
+    ) -> None:
+        """Clear the notifications of parcels merged into one with its own."""
+        pending: list[str] = day["clear"][device.device_id]
+        for parcel_id in list(pending):
+            tag = (
+                _news_tag(parcel_id)
+                if device.kind is DeviceKind.IPHONE
+                else _parcel_tag(parcel_id)
+            )
+            result = await self._async_send(
+                device.service, device.kind, _end_payload(tag)
+            )
+            if result is _Result.SENT:
+                pending.remove(parcel_id)
+            elif result is _Result.FAILED:
+                self._retry(ctx.now)
+        if not pending:
+            del day["clear"][device.device_id]
+
+    def _merged_news(self, parcel: Parcel, device_id: str) -> bool:
+        """Return whether a device was told of a parcel's news before a merge.
+
+        That is news of the parcel, or of one it absorbed today, before the
+        merge; the device isn't up to date with the survivor yet.
+        """
+        heard = self._merged.get(parcel.id, {}).get(device_id)
+        return heard is not None and parcel.state.news_status.value in heard
+
+    def _up_to_date(self, parcel_id: str, device_id: str) -> None:
+        """Note that a device shows a parcel that absorbed others as it is."""
+        heard = self._merged.get(parcel_id)
+        if heard is not None:
+            heard.pop(device_id, None)
 
     async def _async_end_all(
         self, ctx: _Context, day: dict[str, Any], device_id: str, reason: str
@@ -2681,9 +2913,10 @@ class Notifier:
                     day,
                     device,
                     record,
-                    content,
+                    _parcel_content(parcel, ctx, title=record["title"]),
                     REASON_MOVED,
-                    quiet=parcel.id in self._flipping,
+                    quiet=parcel.id in self._flipping
+                    or self._merged_news(parcel, device_id),
                 )
             await self._async_notify_instead(
                 ctx,
@@ -2694,6 +2927,8 @@ class Notifier:
                 lambda member: _parcel_content(member, ctx),
                 content.status,
             )
+            if record["status"] == content.status:
+                self._up_to_date(parcel.id, device_id)
         for item in pickups:
             await self._async_return(ctx, day, device, item)
 
@@ -2748,19 +2983,42 @@ class Notifier:
                     ctx, day, device, parcel.id, gen, content, pin_later=pin_later
                 )
             return
-        quiet = parcel.id in self._flipping
+        quiet = parcel.id in self._flipping or self._merged_news(
+            parcel, device.device_id
+        )
+        # A running activity keeps the title it started with; its message
+        # names what that title doesn't (see _parcel_content).
+        shown = _parcel_content(
+            parcel, ctx, possibly, holds=holds, title=record["title"]
+        )
         if status is S.DELIVERED:
             await self._async_linger(
-                ctx, day, device, record, content, REASON_DELIVERED, quiet=quiet
+                ctx, day, device, record, shown, REASON_DELIVERED, quiet=quiet
             )
         else:
             record["linger"] = record["end_at"] = None
             await self._async_keep_alive(
-                ctx, day, device, parcel.id, record, content, pinned, quiet=quiet
+                ctx,
+                day,
+                device,
+                parcel.id,
+                record,
+                shown,
+                None
+                if pin is None
+                else (
+                    _parcel_content(
+                        parcel, ctx, possibly, pin, holds=holds, title=record["title"]
+                    ),
+                    pin,
+                ),
+                quiet=quiet,
             )
         await self._async_notify_instead(
             ctx, day, device, record, [parcel], lambda _: content, content.status
         )
+        if record["status"] == content.status:
+            self._up_to_date(parcel.id, device.device_id)
 
     async def _async_return(
         self, ctx: _Context, day: dict[str, Any], device: _Device, item: _DayReturn
@@ -2883,6 +3141,9 @@ class Notifier:
             for parcel_id in self._flipping
             if _told(day, device.device_id, parcel_id)
         }
+        for member in members:
+            if self._merged_news(member, device.device_id):
+                flipping |= {member.id, *self._absorbed.get(member.id, ())}
         quiet = _flips_only(record, content, flipping)
         if not pending and not probable:
             await self._async_linger(
@@ -2910,6 +3171,9 @@ class Notifier:
             member_content,
             content.status,
         )
+        if record["status"] == content.status:
+            for member in members:
+                self._up_to_date(member.id, device.device_id)
 
     async def _async_keep_alive(
         self,
@@ -3312,17 +3576,21 @@ class Notifier:
         News that brings back what the parcel held a moment ago comes quietly,
         unless it's the first the device hears of the parcel today, and so
         does news taking back a delivery the device was told of: it replaces
-        that notification (see _undone).
+        that notification (see _undone). So does news the device was told of
+        a parcel merged into this one today (see _handover).
         """
         quiet = (
-            parcel.id in self._flipping and _told(day, device.device_id, parcel.id)
-        ) or _undone(day, device.device_id, parcel)
+            (parcel.id in self._flipping and _told(day, device.device_id, parcel.id))
+            or _undone(day, device.device_id, parcel)
+            or self._merged_news(parcel, device.device_id)
+        )
         payload = _key_payload(content, tag, device.kind, quiet=quiet)
         result = await self._async_send(device.service, device.kind, payload)
         if result is _Result.SENT:
             day["notified"].setdefault(device.device_id, {})[parcel.id] = (
                 parcel.state.status.value
             )
+            self._up_to_date(parcel.id, device.device_id)
             return True
         if result is _Result.FAILED:
             self._retry(ctx.now)
@@ -3367,7 +3635,12 @@ class Notifier:
             ):
                 continue
             if await self._async_notify_key(
-                ctx, day, device, parcel, content_of(parcel), _news_tag(parcel.id)
+                ctx,
+                day,
+                device,
+                parcel,
+                content_of(parcel),
+                _news_tag(_tag_owner(day, device.device_id, parcel.id)),
             ):
                 sent = True
             else:
@@ -3411,7 +3684,12 @@ class Notifier:
                 holds=_holds(riding.get(parcel.id, ())),
             )
             await self._async_notify_key(
-                ctx, day, device, parcel, content, _parcel_tag(parcel.id)
+                ctx,
+                day,
+                device,
+                parcel,
+                content,
+                _parcel_tag(_tag_owner(day, device.device_id, parcel.id)),
             )
         for item in pickups:
             entry = item.entry

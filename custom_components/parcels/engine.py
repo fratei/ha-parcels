@@ -125,6 +125,7 @@ from .dedup import (
     message_shells,
     number_key_text,
     reconcile,
+    relay_tie_count,
     remove_message,
     remove_origins,
     remove_owner_from,
@@ -163,8 +164,8 @@ from .models import (
 )
 from .parcelapp.sync import DATES_REPAIR_KEY, repair_parcel_dates
 from .parsers import (
+    HELD_NOTES,
     NOTE_KNOWN_SENDER_UNPARSED,
-    NOTE_SURVEY,
     is_refund,
     parse_message,
 )
@@ -374,6 +375,10 @@ SURVEY_CHECK_MAX = 50
 # The release that last started, and how many parcels reconciling changed as
 # it first started: what a new release's rules change then isn't news.
 RELEASE_KEY = "release"
+# The reports of the deliveries automations were told of lately, with when
+# they happened: kept in the store, so that after a restart a delivery told
+# isn't told again, and one that wasn't still can be.
+TOLD_KEY = "told"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -550,6 +555,12 @@ def get_engine(hass: HomeAssistant) -> ParcelsEngine | None:
     return None
 
 
+def _held(parcel: Parcel) -> tuple[Any, ...]:
+    """Return what a parcel shows devices: its statuses and when it's due."""
+    state = parcel.state
+    return (state.status, state.news_status, state.eta)
+
+
 class ParcelsEngine:
     """Owns the Parcels data and every change to it."""
 
@@ -577,12 +588,19 @@ class ParcelsEngine:
         # E-mails of senders no longer ignored are being read again.
         self._rereading = False
         self._reconciling = False
+        # How reconciling failed since the start, for diagnostics.
+        self._reconcile_failed: dict[str, Any] | None = None
         self._suggestions: dict[str, MergeSuggestion] = {}
-        # Parcels whose delivery the user is taking back.
+        # Parcels whose delivery the user took back since events were fired.
         self._taken_back: set[str] = set()
-        # The reports of the deliveries automations were told of lately, with
-        # when they happened (see _delivery_keys()).
-        self._told: dict[str, datetime] = {}
+        # The reports of the deliveries automations were told of lately: when
+        # each happened, and the parcel it was told with (see _delivery_keys()).
+        self._told: dict[str, tuple[datetime, str]] = {}
+        # Changes wait for the mailboxes being read, as reconciling does.
+        self._events_waiting = False
+        # The parcels the start changed, as a release repairs or places e-mails
+        # again, with the status each was left with (see placed_again()).
+        self._placed_again: dict[str, str] = {}
 
     # -- Properties -------------------------------------------------------
 
@@ -639,6 +657,16 @@ class ParcelsEngine:
         if self._started:
             self.store.async_schedule_save()
 
+    def placed_again(self) -> dict[str, str]:
+        """Return, once, the parcels the start changed and the status each got.
+
+        That is what a new release repairs, or the e-mails it places in other
+        parcels than an earlier release did: not news, so it fires no events,
+        and devices get it quietly.
+        """
+        placed, self._placed_again = self._placed_again, {}
+        return placed
+
     # -- Lifecycle --------------------------------------------------------
 
     async def async_start(self) -> None:
@@ -648,6 +676,7 @@ class ParcelsEngine:
         data = self.data
         data.engine.setdefault("synced", {})
         now = dt_util.utcnow()
+        before = {pid: _held(parcel) for pid, parcel in data.parcels.items()}
         if int(data.engine.get(REPAIR_KEY) or 0) < REPAIR_VERSION:
             self._repair(now)
         if DATES_REPAIR_KEY not in data.engine:
@@ -712,9 +741,13 @@ class ParcelsEngine:
             self._plan_survey_recheck(now)
             self.store.async_schedule_save()
         self._reconcile_new_release(now)
+        self._placed_again = {
+            pid: parcel.state.news_status.value
+            for pid, parcel in data.parcels.items()
+            if before.get(pid) != _held(parcel)
+        }
         self._statuses = {pid: p.state.news_status for pid, p in data.parcels.items()}
-        self._told = {}
-        self._note_told(data.parcels.values(), now)
+        self._load_told(now)
         self._started = True
         self._run_retention(now)
         self._unsubs.append(
@@ -730,10 +763,17 @@ class ParcelsEngine:
         self.ai.async_start()
 
     async def async_stop(self) -> None:
-        """Stop the jobs and the AI worker, and save."""
+        """Stop the jobs and the AI worker, and save.
+
+        Changes waiting for a mail check to end are told first: after the
+        next start, they aren't news.
+        """
         while self._unsubs:
             self._unsubs.pop()()
         await self.ai.async_stop()
+        if self._started and self._events_waiting:
+            with one_day():
+                self._fire_events(dt_util.utcnow())
         self._started = False
         await self.store.async_save()
 
@@ -781,14 +821,28 @@ class ParcelsEngine:
         Its rules may put e-mails in other parcels than an earlier release
         did, and take back its guesses they don't make: that isn't news, so
         it fires no events. A new store has nothing to reconcile.
+
+        A failure doesn't keep the hub from starting. It's noted for the
+        diagnostics, the next reconcile tries again, and so does the next
+        start.
         """
         data = self.data
         release = data.engine.get(RELEASE_KEY)
-        if isinstance(release, dict) and release.get("version") == VERSION:
+        if (
+            isinstance(release, dict)
+            and release.get("version") == VERSION
+            and "error" not in release
+        ):
             return
         changed = 0
         if data.parcels:
-            result = reconcile(data, now, release=True)
+            try:
+                result = reconcile(data, now)
+            except Exception as err:
+                location = self._reconcile_failure(err, now)
+                data.engine[RELEASE_KEY] = {"version": VERSION, "error": location}
+                self.store.async_schedule_save()
+                return
             changed = len(result.changed | result.removed)
             if changed:
                 _LOGGER.info("Parcels placed again the e-mails of %d parcels", changed)
@@ -806,15 +860,16 @@ class ParcelsEngine:
     def end_sync(self, entry_id: str, *, more: bool, ok: bool = True) -> None:
         """Note that a mailbox was read; ``more`` when it continues soon.
 
-        Once no mailbox is being read, parcels are reconciled. After the first
-        sync that worked, what an earlier release stored is checked once.
+        Once no mailbox is being read, parcels are reconciled, and then
+        automations are told what changed meanwhile. After the first sync
+        that worked, what an earlier release stored is checked once.
         """
         self._syncing.discard(entry_id)
         if more:
             self._more.add(entry_id)
         else:
             self._more.discard(entry_id)
-        if self._reconcile(dt_util.utcnow()):
+        if self._reconcile(dt_util.utcnow()) or self._events_due():
             self.async_changed(reconcile=False)
         if self.data.engine.get(RELIST_KEY) and not self._syncing:
             # After the sync stores its cursor and notes the mailbox as read.
@@ -1045,7 +1100,8 @@ class ParcelsEngine:
 
         Waits while mailboxes are read, so that a first sync, which can arrive
         in any order, is looked at as a whole. Returns True when parcels
-        changed.
+        changed, or may have: a failure is noted for the diagnostics, and the
+        next reconcile tries again.
         """
         if not self._started or self._reconciling or self._syncing or self._more:
             return False
@@ -1060,6 +1116,10 @@ class ParcelsEngine:
             inferred |= infer_shipment_deliveries(data, now)
             inferred |= infer_deliveries(data, now)
             inferred |= infer_quiet_deliveries(data, now)
+        except Exception as err:
+            # What it changed before it failed still counts.
+            self._reconcile_failure(err, now)
+            return True
         finally:
             self._reconciling = False
         self._suggestions = {item.id: item for item in result.suggestions}
@@ -1071,6 +1131,29 @@ class ParcelsEngine:
             )
             return True
         return False
+
+    def _reconcile_failure(self, err: Exception, now: datetime) -> str:
+        """Note that reconciling failed; return where, without the message.
+
+        Only where it failed is logged, as an error the first time and again
+        when that changes: its message could name a parcel.
+        """
+        location = error_location(err)
+        failed = self._reconcile_failed
+        if failed is None or failed["error"] != location:
+            _LOGGER.error(
+                "Parcels couldn't reconcile its parcels (%s); the next "
+                "reconcile tries again",
+                location,
+            )
+        else:
+            _LOGGER.debug("Reconciling failed again (%s)", location)
+        self._reconcile_failed = {
+            "error": location,
+            "at": dt_to_str(now),
+            "count": (failed or {}).get("count", 0) + 1,
+        }
+        return location
 
     @callback
     def _run_retention(self, now: datetime) -> None:
@@ -1102,23 +1185,34 @@ class ParcelsEngine:
     def async_changed(self, *, reconcile: bool = True) -> None:
         """Fire events, save, and tell entities, subscribers and the notifier.
 
-        Parcels are reconciled first, unless the caller just did.
+        Parcels are reconciled first, unless the caller just did. While
+        mailboxes are read, events wait with reconciling: a package read
+        before the parcel it joins isn't news of its own.
         """
         with one_day():
             if self._started:
                 now = dt_util.utcnow()
                 if reconcile:
                     self._reconcile(now)
-                self._fire_events(now)
+                if self._syncing or self._more:
+                    self._events_waiting = True
+                else:
+                    self._fire_events(now)
             self.async_schedule_save()
             async_dispatcher_send(self.hass, SIGNAL_DATA_UPDATED)
             if self.notifier is not None:
                 self.notifier.async_parcels_changed()
 
+    def _events_due(self) -> bool:
+        """Return whether events wait for mailboxes no longer being read."""
+        return (
+            self._started and self._events_waiting and not (self._syncing or self._more)
+        )
+
     @callback
     def _fire_events(self, now: datetime) -> None:
         statuses: dict[str, ParcelStatus] = {}
-        delivered: list[Parcel] = []
+        told: list[Parcel] = []
         for parcel in self.data.parcels.values():
             state = parcel.state
             previous = self._statuses.get(parcel.id)
@@ -1130,8 +1224,6 @@ class ParcelsEngine:
                     statuses[parcel.id] = previous
                 continue
             statuses[parcel.id] = state.status
-            if state.status is ParcelStatus.DELIVERED:
-                delivered.append(parcel)
             if previous == state.status or parcel.archived is not None:
                 continue
             # A delivery taken back was news: so is what it goes back to.
@@ -1165,28 +1257,48 @@ class ParcelsEngine:
                     EVENT_STATUS_CHANGED,
                     {**payload, "previous_status": previous.value},
                 )
-            if state.status is ParcelStatus.DELIVERED and not self._told_before(parcel):
-                self.hass.bus.async_fire(EVENT_DELIVERED, payload)
+            if state.status is ParcelStatus.DELIVERED:
+                if not self._told_before(parcel):
+                    self.hass.bus.async_fire(EVENT_DELIVERED, payload)
+                told.append(parcel)
         self._statuses = statuses
-        self._note_told(delivered, now)
+        self._events_waiting = False
+        self._taken_back.clear()
+        self._note_told(told, now)
 
     def _told_before(self, parcel: Parcel) -> bool:
         """Return whether automations were told of a parcel's delivery.
 
         As when Parcels placed its report again, from another parcel or with
         another parcel's: then the parcels' new statuses are news, but the
-        delivery isn't.
+        delivery isn't. A report told with a parcel that stays delivered
+        without it tells another delivery, though: as the order's delivery,
+        told with its first package's own, moves to the order's other package.
         """
-        return any(key in self._told for key, _when in _delivery_keys(parcel))
+        parcels = self.data.parcels
+        for key, _when in _delivery_keys(parcel):
+            if (told := self._told.get(key)) is None:
+                continue
+            holder = parcels.get(told[1])
+            if (
+                holder is None
+                or holder is parcel
+                or holder.state.status is not ParcelStatus.DELIVERED
+                or holder.state.inferred
+            ):
+                return True
+        return False
 
     def _note_told(self, parcels: Iterable[Parcel], now: datetime) -> None:
-        """Remember the reports of the deliveries automations know of.
+        """Remember the reports of the deliveries automations were told of.
 
-        Those of the parcels they know delivered, lately: older deliveries
-        can't be news again, and are forgotten.
+        Those of the parcels just told delivered, with the parcel: not a report
+        that joins a parcel told delivered before, which is news should it
+        deliver another parcel. Older deliveries can't be news again, and are
+        forgotten.
         """
         since = now - TOLD_FOR
-        told = {key: when for key, when in self._told.items() if when >= since}
+        told = {key: value for key, value in self._told.items() if value[0] >= since}
         for parcel in parcels:
             state = parcel.state
             if (
@@ -1194,12 +1306,51 @@ class ParcelsEngine:
                 or state.inferred
                 or state.status_time is None
                 or state.status_time < since
-                or self._statuses.get(parcel.id) is not ParcelStatus.DELIVERED
             ):
                 continue
             for key, when in _delivery_keys(parcel):
-                told[key] = max(when, told.get(key, when))
+                before = told.get(key)
+                told[key] = (max(when, before[0]) if before else when, parcel.id)
+        engine = self.data.engine
+        if told != self._told or TOLD_KEY not in engine:
+            engine[TOLD_KEY] = {
+                key: [dt_to_str(when), parcel_id]
+                for key, (when, parcel_id) in told.items()
+            }
         self._told = told
+
+    @callback
+    def _load_told(self, now: datetime) -> None:
+        """Load the deliveries automations were told of before the start.
+
+        The store of a release before 0.1.30 doesn't hold them: then every
+        recent delivery counts as told with its parcel, as those releases
+        counted them.
+        """
+        data = self.data
+        stored = data.engine.get(TOLD_KEY)
+        self._told = {}
+        if isinstance(stored, dict):
+            for key, value in stored.items():
+                if (
+                    isinstance(key, str)
+                    and isinstance(value, list)
+                    and len(value) == 2
+                    and isinstance(value[1], str)
+                    and (when := dt_from_str(value[0])) is not None
+                ):
+                    self._told[key] = (when, value[1])
+            self._note_told((), now)
+            return
+        self._note_told(
+            (
+                parcel
+                for parcel in data.parcels.values()
+                if self._statuses.get(parcel.id) is ParcelStatus.DELIVERED
+            ),
+            now,
+        )
+        self.store.async_schedule_save()
 
     # -- Mailboxes --------------------------------------------------------
 
@@ -1216,8 +1367,16 @@ class ParcelsEngine:
                 del self.mailboxes[mailbox.entry_id]
                 self._syncing.discard(mailbox.entry_id)
                 self._more.discard(mailbox.entry_id)
+                if self._events_due():
+                    self.hass.loop.call_soon(self._tell_waiting)
 
         return remove
+
+    @callback
+    def _tell_waiting(self) -> None:
+        """Reconcile and tell what waited for a mailbox that was removed."""
+        if self._events_due():
+            self.async_changed()
 
     @callback
     def _apply_owner(self, mailbox: MailboxRuntime) -> None:
@@ -2035,8 +2194,9 @@ class ParcelsEngine:
         reading replaces them: under review, or while the local AI reads it,
         they stay as they were. ``use_ai`` False keeps the local AI out: it
         doesn't read the e-mail or fill in or check what the parsers read;
-        what they can't read goes to review. A survey's reading held back
-        (``NOTE_SURVEY``) goes to review too. With ``keep_closed``, a parcel
+        what they can't read goes to review. A reading held back
+        (``HELD_NOTES``: a survey's, or a carrier's receipt whose subject
+        gives a status) goes to review too. With ``keep_closed``, a parcel
         put away or closed stays so.
         """
         org = organizational_domain(message.sender_domain)
@@ -2127,7 +2287,7 @@ class ParcelsEngine:
             use_ai
             and self.ai_active
             and verdict.authenticated
-            and NOTE_SURVEY not in result.notes
+            and HELD_NOTES.isdisjoint(result.notes)
             and (not first_sync or now - received <= timedelta(days=AI_FIRST_SYNC_DAYS))
         ):
             self.ai.enqueue(
@@ -4374,8 +4534,9 @@ class ParcelsEngine:
         self._taken_back.add(parcel_id)
         try:
             self._run(undo_delivery, parcel_id, dt_util.utcnow())
-        finally:
+        except Exception:
             self._taken_back.discard(parcel_id)
+            raise
 
     # -- Merge suggestions ------------------------------------------------
 
@@ -4520,7 +4681,10 @@ class ParcelsEngine:
             "order_fold": data.engine.get(ORDER_FOLD_KEY),
             "typed_join": data.engine.get(TYPED_JOIN_KEY),
             "relay_links": data.engine.get(RELAY_LINKS_KEY),
+            "relay_ties": relay_tie_count(data),
             "release": data.engine.get(RELEASE_KEY),
+            # Where reconciling last failed since the start, and how often.
+            "reconcile_failed": self._reconcile_failed,
             "repair": data.engine.get(REPAIR_KEY),
             "amazon_carrier_repaired": data.engine.get(AMAZON_REPAIR_KEY),
             "placeholder_items_repaired": data.engine.get(PLACEHOLDER_REPAIR_KEY),
@@ -4530,6 +4694,7 @@ class ParcelsEngine:
             "seventeentrack_pickups_reread": data.engine.get(PICKUPS_REREAD_KEY),
             "seventeentrack_timeless_repaired": data.engine.get(TIMELESS_REPAIR_KEY),
             "reconcile_waiting": len(self._syncing | self._more),
+            "deliveries_told": len(self._told),
             # How the sender checks went for the newest e-mails under review:
             # the shop's domain and the servers that wrote the headers only.
             "sender_checks": [

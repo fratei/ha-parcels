@@ -45,10 +45,12 @@ review carries the ``survey`` note (``NOTE_SURVEY``), so the local AI
 isn't asked about it. A carrier's receipt for a parcel handed in and a
 marketplace's notices of a seller's message or prompts to complain bring
 no news, so they become ``NOT_PARCEL``; carriers' own messages are left
-to their parsers. An invoice whose body brings news keeps its reading,
-at a confidence too low to apply unchecked. A survey or a seller's
-message that no parser could read becomes ``NOT_PARCEL`` too, so the
-local AI isn't asked about it.
+to their parsers. A receipt whose subject also gives a status ("Recibo
+do seu envio: em trânsito") waits in Needs review with the ``receipt``
+note (``NOTE_RECEIPT``), which keeps the local AI out too. An invoice
+whose body brings news keeps its reading, at a confidence too low to
+apply unchecked. A survey or a seller's message that no parser could
+read becomes ``NOT_PARCEL`` too, so the local AI isn't asked about it.
 
 Last, ``add_details`` (``parsers.details``) adds what the e-mail says
 besides the status: the last day to collect a parcel at its pickup point,
@@ -85,8 +87,11 @@ from .lang import fold
 _LOGGER = logging.getLogger(__name__)
 
 NOTE_KNOWN_SENDER_UNPARSED = "known_sender_unparsed"
-# A survey's reading held for Needs review; the local AI isn't asked about it.
+# A reading held for Needs review, which the local AI isn't asked about: a
+# survey's, or a carrier's receipt whose subject also gives a status.
 NOTE_SURVEY = "survey"
+NOTE_RECEIPT = "receipt"
+HELD_NOTES = frozenset({NOTE_SURVEY, NOTE_RECEIPT})
 NOT_PARCEL_CONFIDENCE = 0.9
 # Below CONFIDENCE_APPLY: an invoice's news goes to the AI or Needs review.
 INVOICE_CONFIDENCE = 0.6
@@ -192,13 +197,16 @@ def _gate(result: ParseResult, message: MailMessage, tz: tzinfo) -> ParseResult:
     A carrier's receipt for a parcel handed in, and a marketplace's notices
     of a seller's message or prompts to complain ("Recebeu uma mensagem
     referente à encomenda nº ..."), except a carrier's, become
-    ``NOT_PARCEL``: what a seller writes isn't the carrier's news. An
-    invoice whose body brings news keeps its reading, capped below
-    ``CONFIDENCE_APPLY``. A parser's undated, attach-only confirmation, such
-    as Leroy Merlin's survey after a delivery, stands. When nothing was
-    read, a seller's message, or a survey without news, becomes
-    ``NOT_PARCEL`` too, so the local AI isn't asked about it. Never raises:
-    when the check fails, the reading stands.
+    ``NOT_PARCEL``: what a seller writes isn't the carrier's news. A
+    receipt whose subject also gives a status ("Recibo do seu envio: em
+    trânsito") is still about a parcel the user sends: its reading waits in
+    Needs review (``_to_review``, ``NOTE_RECEIPT``), so it can't add one
+    the user waits for. An invoice whose body brings news keeps its
+    reading, capped below ``CONFIDENCE_APPLY``. A parser's undated,
+    attach-only confirmation, such as Leroy Merlin's survey after a
+    delivery, stands. When nothing was read, a seller's message, or a
+    survey without news, becomes ``NOT_PARCEL`` too, so the local AI isn't
+    asked about it. Never raises: when the check fails, the reading stands.
     """
     if result.kind is MailKind.NOT_PARCEL:
         return result
@@ -215,10 +223,13 @@ def _gate(result: ParseResult, message: MailMessage, tz: tzinfo) -> ParseResult:
             shipment.attach_only and shipment.undated for shipment in result.shipments
         ):
             return result
-        if (
-            result.parser in carriers.CARRIER_PARSERS
-            and prefilter.sent_receipt(subject)
-        ) or _seller_message(message):
+        if result.parser in carriers.CARRIER_PARSERS and prefilter.receipt_topic(
+            subject
+        ):
+            if prefilter.sent_receipt(subject):
+                return _not_parcel(result.parser)
+            return _to_review(result, NOTE_RECEIPT)
+        if _seller_message(message):
             return _not_parcel(result.parser)
         if prefilter.feedback_topic(subject):
             found = survey.news(result, message, tz)
@@ -257,16 +268,17 @@ def _survey(result: ParseResult, message: MailMessage) -> bool:
     )
 
 
-def _to_review(result: ParseResult) -> ParseResult:
-    """Hold a survey's reading for Needs review, below ``CONFIDENCE_APPLY``.
+def _to_review(result: ParseResult, note: str = NOTE_SURVEY) -> ParseResult:
+    """Hold a reading for Needs review, below ``CONFIDENCE_APPLY``.
 
-    ``NOTE_SURVEY`` keeps the local AI out: the parsers read all there is,
-    and the AI would take the delivery the survey names for news.
+    ``note`` (``HELD_NOTES``) keeps the local AI out: the parsers read all
+    there is, and the AI would take the delivery a survey names, or a
+    parcel the user sends, for news.
     """
     return replace(
         result,
         confidence=min(result.confidence, SURVEY_CONFIDENCE),
-        notes=(*result.notes, NOTE_SURVEY),
+        notes=(*result.notes, note),
     )
 
 
@@ -378,8 +390,12 @@ def _unparsed(name: str, message: MailMessage) -> ParseResult:
         return _not_parcel(name)
     if _seller_message(message):
         return _not_parcel(name)
-    if name in carriers.CARRIER_PARSERS and _sent_receipt(subject):
-        return _not_parcel(name)
+    if name in carriers.CARRIER_PARSERS and _receipt_topic(subject):
+        if _sent_receipt(subject):
+            return _not_parcel(name)
+        # A status in the receipt's subject: Needs review, without the AI.
+        result = _asks_for_update(name)
+        return replace(result, notes=(*result.notes, NOTE_RECEIPT))
     if (
         _looks_like_shipping(subject)
         or _numbered_shipping(message)
@@ -478,6 +494,15 @@ def _seller_message(message: MailMessage) -> bool:
         _LOGGER.debug("Topic check failed: %s", type(exc).__name__)
         return False
     return info is None or info.kind != "carrier"
+
+
+def _receipt_topic(subject: str) -> bool:
+    """Return True when the subject names a receipt, with a status or not."""
+    try:
+        return prefilter.receipt_topic(subject)
+    except Exception as exc:
+        _LOGGER.debug("Topic check failed: %s", type(exc).__name__)
+        return False
 
 
 def _sent_receipt(subject: str) -> bool:

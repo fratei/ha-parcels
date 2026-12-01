@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -17,6 +17,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, get_scheduled_timer_handles
 
@@ -33,6 +34,7 @@ from custom_components.parcels.const import (
     MailKind,
     ParcelStatus,
 )
+from custom_components.parcels.convert import result_contributions
 from custom_components.parcels.dedup import (
     ORDER_FOLD_KEY,
     REASON_RELAY,
@@ -47,6 +49,7 @@ from custom_components.parcels.dedup import (
 from custom_components.parcels.engine import (
     RELEASE_KEY,
     RELIST_KEY,
+    TOLD_KEY,
     UNIGNORE_REREAD_KEY,
     ParcelsEngine,
     get_engine,
@@ -63,8 +66,14 @@ from custom_components.parcels.models import (
     Source,
 )
 from custom_components.parcels.notifier import Notifier
-from custom_components.parcels.parsers.base import Eta, MailMessage
+from custom_components.parcels.parsers.base import (
+    Eta,
+    MailMessage,
+    ParsedShipment,
+    ParseResult,
+)
 from custom_components.parcels.store import ParcelsStore
+from custom_components.parcels.summary import delivered_today
 
 from .common import (
     OTHER_ADDRESS,
@@ -1192,12 +1201,16 @@ async def test_start_joins_an_old_delivery_to_the_package_open_then(
 
 
 @pytest.mark.parametrize(
-    ("release", "events"),
+    ("release", "events", "placed"),
     [
-        (None, set()),
+        (
+            None,
+            set(),
+            {"first": ParcelStatus.SHIPPED, "delivery": ParcelStatus.DELIVERED},
+        ),
         # The delivery was told of before the restart: its parcel is new, and
         # the package goes back, but the delivery isn't news again.
-        ({"version": VERSION}, {EVENT_STATUS_CHANGED, EVENT_PARCEL_ADDED}),
+        ({"version": VERSION}, {EVENT_STATUS_CHANGED, EVENT_PARCEL_ADDED}, {}),
     ],
     ids=["after-an-update", "same-release"],
 )
@@ -1206,9 +1219,11 @@ async def test_start_reconciles_quietly_once_after_an_update(
     hass_storage: dict[str, Any],
     release: dict[str, Any] | None,
     events: set[str],
+    placed: dict[str, ParcelStatus],
 ) -> None:
     """A new release reconciles once as it starts, before it tells statuses
-    apart: what its rules change then fires no events.
+    apart: what its rules change then fires no events, and devices hear of
+    it quietly. The next start changes nothing.
 
     0.1.27 put the shop's "delivered" e-mail, which names only the order, in
     one of two packages on their way an hour ago. Now it gets a parcel of
@@ -1255,27 +1270,106 @@ async def test_start_reconciles_quietly_once_after_an_update(
         "key": "parcels",
         "data": data.as_dict(),
     }
-    add_hub(hass)
+    hub = add_hub(hass)
     fired: list[str] = []
     for event_type in (EVENT_PARCEL_ADDED, EVENT_STATUS_CHANGED, EVENT_DELIVERED):
         hass.bus.async_listen(event_type, lambda event: fired.append(event.event_type))
+    # What each start placed again, as the notifier gets it.
+    told: list[dict[str, str]] = []
+    placed_again = ParcelsEngine.placed_again
 
-    engine = await async_setup_parcels(hass)
-    await hass.async_block_till_done()
+    def spy(engine: ParcelsEngine) -> dict[str, str]:
+        if result := placed_again(engine):
+            told.append(result)
+        return result
 
-    parcels = engine.data.parcels
-    delivery = next(p for p in parcels.values() if "msg:done#0" in p.origins)
-    assert delivery.id not in (first, second)
-    assert delivery.state.status is ParcelStatus.DELIVERED
-    assert parcels[first].state.status is ParcelStatus.SHIPPED
-    assert parcels[second].state.status is ParcelStatus.SHIPPED
-    assert {(s.parcel_id, s.candidates) for s in engine.suggestions} == {
-        (first, (delivery.id,)),
-        (second, (delivery.id,)),
+    with patch.object(ParcelsEngine, "placed_again", spy):
+        engine = await async_setup_parcels(hass)
+        await hass.async_block_till_done()
+        engine.placed_again()
+
+        parcels = engine.data.parcels
+        delivery = next(p for p in parcels.values() if "msg:done#0" in p.origins)
+        assert delivery.id not in (first, second)
+        assert delivery.state.status is ParcelStatus.DELIVERED
+        assert parcels[first].state.status is ParcelStatus.SHIPPED
+        assert parcels[second].state.status is ParcelStatus.SHIPPED
+        assert {(s.parcel_id, s.candidates) for s in engine.suggestions} == {
+            (first, (delivery.id,)),
+            (second, (delivery.id,)),
+        }
+        assert set(fired) == events
+        assert engine.data.engine[RELEASE_KEY]["version"] == VERSION
+        assert engine.diagnostics()["release"]["version"] == VERSION
+        ids = {"first": first, "delivery": delivery.id}
+        expected = {ids[name]: status.value for name, status in placed.items()}
+        assert told == ([expected] if expected else [])
+
+        told.clear()
+        engine = await _restart(hass, hub, upgrade=False)
+        engine.placed_again()
+        assert told == []
+
+
+async def test_start_survives_a_failing_reconcile(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Reconciling that fails as a new release starts doesn't keep the hub
+    from starting. Only where it failed is logged, once, and shown in the
+    diagnostics; the next reconcile tries again, and so does the next start.
+    """
+    now = datetime.fromisoformat(NOW)
+    data = ParcelsData()
+    data.engine[REPAIR_KEY] = REPAIR_VERSION
+    data.engine[RELEASE_KEY] = {"version": "0.1.27", "changed": 0}
+    mail = contribution(
+        "msg:one#0",
+        time=now - timedelta(hours=5),
+        carrier="ctt",
+        number="RR482915732PT",
+    )
+    parcel_id = apply_contribution(data, mail, mail.origin.time).parcel_id
+    hass_storage["parcels"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": "parcels",
+        "data": data.as_dict(),
     }
-    assert set(fired) == events
-    assert engine.data.engine[RELEASE_KEY]["version"] == VERSION
-    assert engine.diagnostics()["release"]["version"] == VERSION
+    hub = add_hub(hass)
+
+    with patch(
+        "custom_components.parcels.engine.reconcile",
+        side_effect=KeyError(parcel_id),
+    ) as failing:
+        engine = await async_setup_parcels(hass)
+        await hass.async_block_till_done()
+        assert failing.call_count >= 2
+        calls = failing.call_count
+        # Reconciling after a change fails the same way, quietly.
+        engine.async_changed()
+
+    assert hub.state is ConfigEntryState.LOADED
+    assert get_engine(hass) is engine
+    assert set(engine.data.parcels) == {parcel_id}
+    release = engine.data.engine[RELEASE_KEY]
+    assert release == {"version": VERSION, "error": release["error"]}
+    assert release["error"].startswith("KeyError in ")
+    failed = engine.diagnostics()["reconcile_failed"]
+    assert failed is not None
+    assert failed["error"] == release["error"]
+    assert failed["count"] == calls + 1
+    assert parcel_id not in caplog.text
+    assert caplog.text.count("couldn't reconcile") == 1
+
+    # The next reconcile works again.
+    engine.async_changed()
+    assert engine.diagnostics()["reconcile_failed"]["count"] == calls + 1
+    # The next start places the e-mails again quietly, and notes the release.
+    engine = await _restart(hass, hub, upgrade=False)
+    assert engine.data.engine[RELEASE_KEY] == {"version": VERSION, "changed": 0}
+    assert engine.diagnostics()["reconcile_failed"] is None
 
 
 # What automations hear: an event's type, parcel and status.
@@ -1485,6 +1579,265 @@ async def test_marking_again_after_an_undo_is_news(hass: HomeAssistant) -> None:
     assert fired == [*told, (EVENT_STATUS_CHANGED, parcel, "shipped"), *told]
 
 
+def _check(engine: ParcelsEngine, *reads: tuple[Any, ...], **details: Any) -> None:
+    """Read e-mails in one mail check, as a mailbox does."""
+    engine.begin_sync("mbx")
+    for read in reads:
+        _read(engine, *read, **details)
+    engine.end_sync("mbx", more=False)
+
+
+async def _restart(
+    hass: HomeAssistant, hub: MockConfigEntry, *, upgrade: bool
+) -> ParcelsEngine:
+    """Restart Home Assistant: as after an upgrade from 0.1.29, whose store
+    doesn't hold the deliveries told, or not."""
+    if upgrade:
+        engine = get_engine(hass)
+        assert engine is not None
+        del engine.data.engine[TOLD_KEY]
+    assert await hass.config_entries.async_reload(hub.entry_id)
+    await hass.async_block_till_done()
+    engine = get_engine(hass)
+    assert engine is not None
+    return engine
+
+
+@pytest.mark.parametrize(
+    "how", ["read", "in-a-check", "after-a-restart", "after-an-upgrade"]
+)
+async def test_a_delivery_told_of_nothing_is_news_for_its_package(
+    hass: HomeAssistant, how: str
+) -> None:
+    """The shop's delivery, which names only the order, first joins the
+    order's only package, delivered the day before: nothing is told. Once the
+    order's other package is read, the delivery moves to it, and that
+    package's delivery is news, whether Home Assistant restarted meanwhile or
+    not."""
+    hub = add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen(hass)
+    one = {"carrier": "ctt", "number": "RR482915732PT"}
+    _read(engine, "msg:one#0", 72, **one)
+    _read(engine, "msg:one-done#0", 26, MailKind.DELIVERED, **one)
+    _read(engine, "msg:done#0", 1, MailKind.DELIVERED)
+    first = _holder(engine, "msg:one#0").id
+    assert _holder(engine, "msg:done#0").id == first
+    assert fired == []
+    if how in ("after-a-restart", "after-an-upgrade"):
+        engine = await _restart(hass, hub, upgrade=how == "after-an-upgrade")
+
+    two = ("msg:two#0", 48)
+    if how == "in-a-check":
+        _check(engine, two, carrier="ctt", number="RR123456785PT")
+    else:
+        _read(engine, *two, carrier="ctt", number="RR123456785PT")
+    await hass.async_block_till_done()
+
+    second = _holder(engine, "msg:two#0")
+    assert _holder(engine, "msg:done#0") is second
+    assert second.auto_merged is not None
+    assert second.auto_merged.reason == REASON_SAME_ORDER
+    assert fired == [
+        (EVENT_PARCEL_ADDED, second.id, "delivered"),
+        (EVENT_DELIVERED, second.id, "delivered"),
+    ]
+
+
+@pytest.mark.parametrize("how", ["read", "after-a-restart", "after-an-upgrade"])
+async def test_a_delivery_told_with_another_is_news_for_its_package(
+    hass: HomeAssistant, how: str
+) -> None:
+    """The order's only package, its delivery and the shop's delivery, which
+    names only the order, are read in one mail check: automations hear the
+    package was delivered. Once the order's other package is read, the shop's
+    delivery moves to it. The first package stays delivered without it, so
+    the other package's delivery is news."""
+    hub = add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen(hass)
+    one = {"carrier": "ctt", "number": "RR482915732PT"}
+    engine.begin_sync("mbx")
+    _read(engine, "msg:one#0", 72, **one)
+    _read(engine, "msg:one-done#0", 3, MailKind.DELIVERED, **one)
+    _read(engine, "msg:done#0", 1, MailKind.DELIVERED)
+    engine.end_sync("mbx", more=False)
+    await hass.async_block_till_done()
+    first = _holder(engine, "msg:one#0").id
+    assert _holder(engine, "msg:done#0").id == first
+    assert fired == [
+        (EVENT_PARCEL_ADDED, first, "delivered"),
+        (EVENT_DELIVERED, first, "delivered"),
+    ]
+    if how != "read":
+        engine = await _restart(hass, hub, upgrade=how == "after-an-upgrade")
+
+    _read(engine, "msg:two#0", 48, carrier="ctt", number="RR123456785PT")
+    await hass.async_block_till_done()
+
+    second = _holder(engine, "msg:two#0")
+    assert _holder(engine, "msg:done#0") is second
+    assert _holder(engine, "msg:one-done#0").id == first
+    assert fired[2:] == [
+        (EVENT_PARCEL_ADDED, second.id, "delivered"),
+        (EVENT_DELIVERED, second.id, "delivered"),
+    ]
+
+
+async def test_a_delivery_placed_again_after_an_upgrade_is_told_once(
+    hass: HomeAssistant,
+) -> None:
+    """After an upgrade from 0.1.29, a delivery told before isn't news when
+    Parcels places it again."""
+    hub = add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    _read(engine, "msg:one#0", 5, carrier="ctt", number="RR482915732PT")
+    _read(engine, "msg:done#0", 1, MailKind.DELIVERED)
+    first = _holder(engine, "msg:one#0").id
+    assert _holder(engine, "msg:done#0").id == first
+    engine = await _restart(hass, hub, upgrade=True)
+    fired = _listen(hass)
+
+    _read(engine, "msg:two#0", 4, carrier="ctt", number="RR123456785PT")
+    await hass.async_block_till_done()
+
+    second = _holder(engine, "msg:two#0").id
+    delivery = _holder(engine, "msg:done#0").id
+    assert delivery not in (first, second)
+    assert sorted(fired) == sorted(
+        [
+            (EVENT_STATUS_CHANGED, first, "shipped"),
+            (EVENT_PARCEL_ADDED, second, "shipped"),
+            (EVENT_PARCEL_ADDED, delivery, "delivered"),
+        ]
+    )
+
+
+async def test_a_relayed_delivery_read_in_one_check_is_told_once(
+    hass: HomeAssistant,
+) -> None:
+    """The shop's delivery was told. The carrier's e-mails, read later in one
+    mail check, make a package that the shop's parcel joins as its relay:
+    automations hear of the package, but not of the delivery again."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    tie = await _tie_agent(hass, engine)
+    fired = _listen(hass)
+    for origin_id in ("msg:s1#0", "msg:s2#0", "msg:s3#0"):
+        hours, kind = RELAY_MAILS[origin_id]
+        _read(engine, origin_id, hours, kind, **_relay_details(origin_id))
+    shop = _holder(engine, "msg:s1#0").id
+
+    engine.begin_sync("mbx")
+    for origin_id in ("msg:c1#0", "msg:c2#0"):
+        hours, kind = RELAY_MAILS[origin_id]
+        _read(engine, origin_id, hours, kind, **_relay_details(origin_id))
+    assert len(fired) == 4
+    engine.end_sync("mbx", more=False)
+    await hass.async_block_till_done()
+
+    [parcel] = _besides(engine, tie)
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.reason == REASON_RELAY
+    assert parcel.id != shop
+    assert fired == [
+        (EVENT_PARCEL_ADDED, shop, "shipped"),
+        (EVENT_STATUS_CHANGED, shop, "out_for_delivery"),
+        (EVENT_STATUS_CHANGED, shop, "delivered"),
+        (EVENT_DELIVERED, shop, "delivered"),
+        (EVENT_PARCEL_ADDED, parcel.id, "delivered"),
+    ]
+
+
+async def test_an_undo_during_a_check_is_told_after_it(hass: HomeAssistant) -> None:
+    """Events wait while a mailbox is read. What an Undo of a delivery goes
+    back to is told once it's read, however old that news is."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    _read(engine, "msg:one#0", 50, carrier="ctt", number="RR482915732PT")
+    parcel = _holder(engine, "msg:one#0").id
+    engine.mark_delivered(parcel)
+    fired = _listen(hass)
+
+    engine.begin_sync("mbx")
+    engine.undo_delivery(parcel)
+    assert fired == []
+    engine.end_sync("mbx", more=False)
+    await hass.async_block_till_done()
+
+    assert fired == [(EVENT_STATUS_CHANGED, parcel, "shipped")]
+
+
+async def test_news_read_when_stopping_is_told(hass: HomeAssistant) -> None:
+    """News read in a mail check that stops with Home Assistant is told as
+    Parcels stops: it isn't news after the start."""
+    hub = add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen(hass)
+
+    engine.begin_sync("mbx")
+    _read(engine, "msg:one#0", 1, carrier="ctt", number="RR482915732PT")
+    parcel = _holder(engine, "msg:one#0").id
+    assert fired == []
+    assert await hass.config_entries.async_unload(hub.entry_id)
+    await hass.async_block_till_done()
+
+    assert fired == [(EVENT_PARCEL_ADDED, parcel, "shipped")]
+
+
+@pytest.mark.parametrize(
+    ("day", "news"),
+    [(date(2026, 11, 4), False), (date(2026, 11, 16), True)],
+    ids=["earlier", "yesterday"],
+)
+async def test_a_delivery_on_an_earlier_day_is_news_until_that_day_is_old(
+    hass: HomeAssistant, day: date, news: bool
+) -> None:
+    """A carrier's "delivered on 4 November", read on the 17th, is old news.
+
+    Its time isn't known: "delivered yesterday" may have been late yesterday,
+    which is news. Neither delivered today.
+    """
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen(hass)
+    now = datetime.fromisoformat(NOW)
+    result = ParseResult(
+        parser="test",
+        kind=MailKind.DELIVERED,
+        shipments=[
+            ParsedShipment(
+                tracking_number="RR123456785PT",
+                event_time=datetime.combine(
+                    day, time(0), dt_util.get_default_time_zone()
+                ),
+                timeless=True,
+            )
+        ],
+        confidence=0.9,
+    )
+    for item in result_contributions(
+        result,
+        message_hash="day",
+        time=now - timedelta(hours=1),
+        source=Source.PARSER,
+        owner=OWNER,
+    ):
+        apply_contribution(engine.data, item, now)
+    engine.async_changed()
+    await hass.async_block_till_done()
+
+    parcel = _holder(engine, "msg:day#0")
+    assert parcel.state.status is ParcelStatus.DELIVERED
+    assert parcel.state.delivered_timeless
+    assert not delivered_today(parcel.state, now.date())
+    expected = [
+        (EVENT_PARCEL_ADDED, parcel.id, "delivered"),
+        (EVENT_DELIVERED, parcel.id, "delivered"),
+    ]
+    assert fired == (expected if news else [])
+
+
 # The shop's own e-mails tell its carrier's news two hours after the carrier,
 # without its number; the carrier's name only the shop's agent. By the hours
 # ago each was sent.
@@ -1508,6 +1861,59 @@ def _relay_details(origin_id: str) -> dict[str, Any]:
         "label": "cttexpress.com",
         "orders": (),
     }
+
+
+# An earlier package of the shop's, whose number its e-mail gave, and whose
+# carrier's e-mail names the agent: the agent sends the shop's parcels.
+RELAY_TIE = {
+    "msg:t1#0": (
+        15 * 24,
+        MailKind.SHIPPED,
+        {
+            "label": "lojaexemplo.example",
+            "carrier": "ctt_expresso",
+            "number": "DS100000003PT",
+            "orders": ["000000000001"],
+        },
+    ),
+    "msg:t2#0": (
+        13 * 24,
+        MailKind.DELIVERED,
+        {
+            "carrier": "ctt_expresso",
+            "number": "DS100000003PT",
+            "merchant": "Envios Exemplo",
+            "label": "cttexpress.com",
+            "orders": (),
+        },
+    ),
+}
+
+
+def _tie_contributions() -> list[Contribution]:
+    """Return :data:`RELAY_TIE`'s e-mails."""
+    now = datetime.fromisoformat(NOW)
+    mails = []
+    for origin_id, (hours, kind, details) in RELAY_TIE.items():
+        details = {"merchant": "Loja Exemplo", **details}
+        when = now - timedelta(hours=hours)
+        mails.append(contribution(origin_id, kind=kind, time=when, **details))
+    return mails
+
+
+async def _tie_agent(hass: HomeAssistant, engine: ParcelsEngine) -> str:
+    """Read :data:`RELAY_TIE`'s e-mails, and return their parcel's id."""
+    for origin_id, (hours, kind, details) in RELAY_TIE.items():
+        _read(engine, origin_id, hours, kind, **details)
+    await hass.async_block_till_done()
+    tie = _holder(engine, "msg:t1#0")
+    assert tie.origins.keys() == RELAY_TIE.keys()
+    return tie.id
+
+
+def _besides(engine: ParcelsEngine, tie: str) -> list[Parcel]:
+    """Return the parcels other than the one :func:`_tie_agent` added."""
+    return [parcel for parcel in engine.data.parcels.values() if parcel.id != tie]
 
 
 @pytest.mark.parametrize(
@@ -1548,6 +1954,7 @@ async def test_a_relayed_delivery_is_told_once(
     now = datetime.fromisoformat(NOW)
     add_hub(hass)
     engine = await async_setup_parcels(hass)
+    tie = await _tie_agent(hass, engine)
     fired = _listen(hass)
     ids: dict[str, str] = {}
 
@@ -1558,7 +1965,7 @@ async def test_a_relayed_delivery_is_told_once(
         ids.setdefault(side, _holder(engine, origin_id).id)
     await hass.async_block_till_done()
 
-    [parcel] = engine.data.parcels.values()
+    [parcel] = _besides(engine, tie)
     assert parcel.id == ids["package"]
     assert parcel.auto_merged is not None
     assert parcel.auto_merged.reason == REASON_RELAY
@@ -1570,6 +1977,152 @@ async def test_a_relayed_delivery_is_told_once(
     )
     assert state.status is ParcelStatus.DELIVERED
     assert state.status_time == now - timedelta(hours=3)
+    names = {pid: side for side, pid in ids.items()}
+    assert [(event, names[pid], status) for event, pid, status in fired] == expected
+
+
+# The package's delivery, told once, when no check ends between the shop's
+# news and the carrier's.
+PACKAGE_DELIVERED = [
+    (EVENT_PARCEL_ADDED, "package", "delivered"),
+    (EVENT_DELIVERED, "package", "delivered"),
+]
+# Each side's delivery read in a check of its own before the second
+# out-for-delivery: in between, one status matches, and the two parcels are
+# only suggested, so each delivery is told. The join tells nothing more.
+SHOP_THEN_PACKAGE = [
+    (EVENT_PARCEL_ADDED, "shop", "shipped"),
+    (EVENT_STATUS_CHANGED, "shop", "out_for_delivery"),
+    (EVENT_STATUS_CHANGED, "shop", "delivered"),
+    (EVENT_DELIVERED, "shop", "delivered"),
+    (EVENT_PARCEL_ADDED, "package", "delivered"),
+    (EVENT_DELIVERED, "package", "delivered"),
+]
+
+
+@pytest.mark.parametrize(
+    ("checks", "expected"),
+    [
+        pytest.param("s1 c1 s2 c2 s3", PACKAGE_DELIVERED, id="one-check"),
+        pytest.param("c1 c2 s1 s2 s3", PACKAGE_DELIVERED, id="one-check-carrier-first"),
+        pytest.param("s1 s2 s3 c1 c2", PACKAGE_DELIVERED, id="one-check-shop-first"),
+        pytest.param("c1 c2 | s1 s2 s3", PACKAGE_DELIVERED, id="carrier-check-first"),
+        pytest.param(
+            "s1 s2 s3 | c1 c2",
+            [
+                (EVENT_PARCEL_ADDED, "shop", "delivered"),
+                (EVENT_DELIVERED, "shop", "delivered"),
+                (EVENT_PARCEL_ADDED, "package", "delivered"),
+            ],
+            id="shop-check-first",
+        ),
+        pytest.param("c1 c2 & s1 s2 s3", PACKAGE_DELIVERED, id="two-mailboxes"),
+        pytest.param(
+            "s1 s2 s3 & c1 c2", PACKAGE_DELIVERED, id="two-mailboxes-shop-first"
+        ),
+        pytest.param(
+            "s1 | c1 | s2 | c2 | s3",
+            [
+                (EVENT_PARCEL_ADDED, "shop", "shipped"),
+                (EVENT_PARCEL_ADDED, "package", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "shop", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "package", "delivered"),
+                (EVENT_DELIVERED, "package", "delivered"),
+            ],
+            id="a-check-each",
+        ),
+        pytest.param(
+            "c1 | c2 | s1 | s2 | s3",
+            [
+                (EVENT_PARCEL_ADDED, "package", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "package", "delivered"),
+                (EVENT_DELIVERED, "package", "delivered"),
+                (EVENT_PARCEL_ADDED, "shop", "shipped"),
+                (EVENT_STATUS_CHANGED, "shop", "out_for_delivery"),
+            ],
+            id="a-check-each-carrier-first",
+        ),
+        pytest.param(
+            "s1 | s2 | s3 | c1 | c2",
+            [
+                (EVENT_PARCEL_ADDED, "shop", "shipped"),
+                (EVENT_STATUS_CHANGED, "shop", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "shop", "delivered"),
+                (EVENT_DELIVERED, "shop", "delivered"),
+                (EVENT_PARCEL_ADDED, "package", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "package", "delivered"),
+            ],
+            id="a-check-each-shop-first",
+        ),
+        pytest.param(
+            "s1 | c1 | s2 | s3 | c2",
+            [
+                (EVENT_PARCEL_ADDED, "shop", "shipped"),
+                (EVENT_PARCEL_ADDED, "package", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "shop", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "shop", "delivered"),
+                (EVENT_DELIVERED, "shop", "delivered"),
+                (EVENT_STATUS_CHANGED, "package", "delivered"),
+            ],
+            id="a-check-each-interleaved",
+        ),
+        pytest.param("s1 c1 c2 s3 s2", PACKAGE_DELIVERED, id="one-check-ofd-last"),
+        pytest.param(
+            "s1 | c1 | c2 | s3 | s2",
+            [
+                (EVENT_PARCEL_ADDED, "shop", "shipped"),
+                (EVENT_PARCEL_ADDED, "package", "out_for_delivery"),
+                (EVENT_STATUS_CHANGED, "package", "delivered"),
+                (EVENT_DELIVERED, "package", "delivered"),
+                (EVENT_STATUS_CHANGED, "shop", "delivered"),
+                (EVENT_DELIVERED, "shop", "delivered"),
+            ],
+            id="a-check-each-shop-ofd-last",
+        ),
+        pytest.param(
+            "s1 | s2 | s3 | c2 | c1",
+            SHOP_THEN_PACKAGE,
+            id="a-check-each-carrier-ofd-last",
+        ),
+    ],
+)
+async def test_a_relayed_delivery_read_in_checks(
+    hass: HomeAssistant, checks: str, expected: Fired
+) -> None:
+    """Mailboxes read the shop's e-mails and the carrier's in any order, in
+    one mail check or several, or at once. Automations hear of the
+    delivery once whenever the parcels join before a check ends with both
+    deliveries read: the shop's parcel joins the package as the check ends,
+    before what changed in it is told. Only a delivery read while the two
+    are still apart, in a check of its own, is told on its own parcel.
+
+    In ``checks``, ``|`` separates mail checks, and ``&`` mailboxes read
+    at once, the first to end first.
+    """
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    tie = await _tie_agent(hass, engine)
+    fired = _listen(hass)
+    ids: dict[str, str] = {}
+
+    for check in checks.split("|"):
+        mailboxes = [f"mbx{n}" for n, _ in enumerate(check.split("&"))]
+        for mailbox in mailboxes:
+            engine.begin_sync(mailbox)
+        for mailbox, names in zip(mailboxes, check.split("&"), strict=True):
+            for name in names.split():
+                origin_id = f"msg:{name}#0"
+                hours, kind = RELAY_MAILS[origin_id]
+                _read(engine, origin_id, hours, kind, **_relay_details(origin_id))
+                side = "shop" if name.startswith("s") else "package"
+                ids.setdefault(side, _holder(engine, origin_id).id)
+            engine.end_sync(mailbox, more=False)
+        await hass.async_block_till_done()
+
+    [parcel] = _besides(engine, tie)
+    assert parcel.id == ids["package"]
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.reason == REASON_RELAY
     names = {pid: side for side, pid in ids.items()}
     assert [(event, names[pid], status) for event, pid, status in fired] == expected
 
@@ -1591,7 +2144,10 @@ async def test_start_joins_a_relayed_parcel_quietly(
         apply_contribution(
             data, contribution(origin_id, kind=kind, time=when, **details), when
         )
-    assert len(data.parcels) == 2
+    for mail in _tie_contributions():
+        apply_contribution(data, mail, mail.origin.time)
+    tie = next(p.id for p in data.parcels.values() if "msg:t1#0" in p.origins)
+    assert len(data.parcels) == 3
     hass_storage["parcels"] = {
         "version": 1,
         "minor_version": 1,
@@ -1604,11 +2160,186 @@ async def test_start_joins_a_relayed_parcel_quietly(
     engine = await async_setup_parcels(hass)
     await hass.async_block_till_done()
 
-    [parcel] = engine.data.parcels.values()
+    [parcel] = _besides(engine, tie)
     assert parcel.auto_merged is not None
     assert parcel.auto_merged.reason == REASON_RELAY
     assert fired == []
     assert engine.diagnostics()["relay_links"] == {"made": 1, "suggested": 0}
+    assert engine.diagnostics()["relay_ties"] == 1
+
+
+# Casa Exemplo's parcel and package, the day of RELAY_MAILS' and half an hour
+# on: either shop's news follows either package as well.
+CASA_MAILS = {
+    "msg:s4#0": (19, MailKind.SHIPPED),
+    "msg:c4#0": (5.5, MailKind.OUT_FOR_DELIVERY),
+    "msg:s5#0": (3.5, MailKind.OUT_FOR_DELIVERY),
+    "msg:c5#0": (2.5, MailKind.DELIVERED),
+    "msg:s6#0": (0.5, MailKind.DELIVERED),
+}
+CASA_SHOP = {"merchant": "Casa Exemplo", "label": "casaexemplo.example"}
+
+# What an e-mail says besides its news, and when it was sent, by origin.
+Mails = dict[str, tuple[float, MailKind, dict[str, Any]]]
+
+
+def _two_shops(agent: str = "Envios Exemplo", owner: str = "person.one") -> Mails:
+    """Return Loja Exemplo's e-mails and Casa Exemplo's, each shop's after an
+    earlier package its agent sent. Casa Exemplo's are ``owner``'s, and its
+    agent is ``agent``."""
+    loja = {"merchant": "Loja Exemplo", "orders": ["001234567890"]}
+    casa = {"owner": owner, "number": "DS271828189PT", "merchant": agent}
+    tie = {"owner": owner, "number": "DS200000006PT"}
+    mails: Mails = {
+        origin_id: (hours, kind, {**loja, **details})
+        for origin_id, (hours, kind, details) in RELAY_TIE.items()
+    }
+    for origin_id, (hours, kind) in RELAY_MAILS.items():
+        mails[origin_id] = (hours, kind, loja | _relay_details(origin_id))
+    shop = {**_relay_details("msg:s1#0"), **CASA_SHOP, "owner": owner}
+    carrier = _relay_details("msg:c1#0")
+    mails["msg:t3#0"] = (
+        14 * 24,
+        MailKind.SHIPPED,
+        {**CASA_SHOP, **tie, "carrier": "ctt_expresso", "orders": ["000000000002"]},
+    )
+    mails["msg:t4#0"] = (
+        12 * 24,
+        MailKind.DELIVERED,
+        {**carrier, **tie, "merchant": agent},
+    )
+    for origin_id, (hours, kind) in CASA_MAILS.items():
+        details = shop | {"orders": ["000000000777"]}
+        if origin_id.startswith("msg:c"):
+            details = carrier | casa
+        mails[origin_id] = (hours, kind, details)
+    return mails
+
+
+def _joined(engine: ParcelsEngine, shop: str, package: str) -> Parcel:
+    """Return the package that a shop's parcel joined as its relay."""
+    parcel = _holder(engine, package)
+    assert shop in parcel.origins
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.reason == REASON_RELAY
+    return parcel
+
+
+async def test_start_joins_two_peoples_relayed_parcels(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """The first start after the update from 0.1.27 joins two people's
+    parcels of the same day to their packages. Either shop's news follows
+    either package, but each package is of other people than one of them:
+    each joins its own, quietly, and the hub starts."""
+    now = datetime.fromisoformat(NOW)
+    data = ParcelsData()
+    data.engine[REPAIR_KEY] = REPAIR_VERSION
+    data.engine[RELEASE_KEY] = {"version": "0.1.27", "changed": 0}
+    for origin_id, (hours, kind, details) in _two_shops(owner="person.two").items():
+        when = now - timedelta(hours=hours)
+        apply_contribution(
+            data, contribution(origin_id, kind=kind, time=when, **details), when
+        )
+    assert len(data.parcels) == 6
+    hass_storage["parcels"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": "parcels",
+        "data": data.as_dict(),
+    }
+    hub = add_hub(hass)
+    fired = _listen(hass)
+
+    engine = await async_setup_parcels(hass)
+    await hass.async_block_till_done()
+
+    assert hub.state is ConfigEntryState.LOADED
+    _joined(engine, "msg:s1#0", "msg:c1#0")
+    _joined(engine, "msg:s4#0", "msg:c4#0")
+    assert len(engine.data.parcels) == 4
+    assert fired == []
+    diagnostics = engine.diagnostics()
+    assert diagnostics["reconcile_failed"] is None
+    assert diagnostics["relay_links"] == {"made": 2, "suggested": 0}
+    assert diagnostics["relay_ties"] == 1
+
+
+async def test_a_check_after_a_restart_joins_two_peoples_relayed_parcels(
+    hass: HomeAssistant,
+) -> None:
+    """Two people's shops tell their deliveries while Home Assistant is
+    stopped. The first mail check after the start joins each shop's parcel
+    to its own package, and automations aren't told of either delivery
+    again."""
+    hub = add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    mails = _two_shops(owner="person.two")
+    later = ("msg:s3#0", "msg:s6#0")
+    fired = _listen(hass)
+    for origin_id, (hours, kind, details) in mails.items():
+        if origin_id not in later:
+            _read(engine, origin_id, hours, kind, **details)
+    await hass.async_block_till_done()
+    packages = [_holder(engine, origin_id).id for origin_id in ("msg:c1#0", "msg:c4#0")]
+    assert [pid for event, pid, _ in fired if event == EVENT_DELIVERED] == packages
+    engine = await _restart(hass, hub, upgrade=False)
+    fired.clear()
+
+    engine.begin_sync("mbx")
+    for origin_id in later:
+        hours, kind, details = mails[origin_id]
+        _read(engine, origin_id, hours, kind, **details)
+    engine.end_sync("mbx", more=False)
+    await hass.async_block_till_done()
+
+    assert _joined(engine, "msg:s1#0", "msg:c1#0").id == packages[0]
+    assert _joined(engine, "msg:s4#0", "msg:c4#0").id == packages[1]
+    assert fired == []
+    assert engine.diagnostics()["reconcile_failed"] is None
+
+
+@pytest.mark.parametrize(
+    ("agent", "offered"),
+    [
+        pytest.param("Agente Exemplo", False, id="an-agent-each"),
+        pytest.param("Envios Exemplo", True, id="one-agent-for-both"),
+    ],
+)
+async def test_relay_joins_undone_apart_swap_nothing(
+    hass: HomeAssistant, agent: str, offered: bool
+) -> None:
+    """Two shops' parcels joined their packages the same day, and either
+    shop's news follows either package. The user undoes one join, Home
+    Assistant restarts, and the user undoes the other. Neither shop's
+    parcel joins the other's package then, or in the next mail check: the
+    day's times fitted a package that wasn't the shop's. With one agent for
+    both shops, each is suggested."""
+    hub = add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    for origin_id, (hours, kind, details) in _two_shops(agent).items():
+        _read(engine, origin_id, hours, kind, **details)
+    await hass.async_block_till_done()
+    loja = _joined(engine, "msg:s1#0", "msg:c1#0").id
+    casa = _joined(engine, "msg:s4#0", "msg:c4#0").id
+
+    assert engine.undo_merge(loja) is not None
+    assert engine.suggestions == []
+    engine = await _restart(hass, hub, upgrade=False)
+    assert engine.undo_merge(casa) is not None
+    await hass.async_block_till_done()
+    fired = _listen(hass)
+    _check(engine)
+    await hass.async_block_till_done()
+
+    assert engine.diagnostics()["reconcile_failed"] is None
+    assert fired == []
+    assert not any(parcel.auto_merged for parcel in engine.data.parcels.values())
+    loja_shop, casa_shop = _holder(engine, "msg:s1#0"), _holder(engine, "msg:s4#0")
+    assert {loja_shop.id, casa_shop.id}.isdisjoint({loja, casa})
+    offers = sorted((item.parcel_id, item.candidates) for item in engine.suggestions)
+    expected = sorted([(casa, (loja_shop.id,)), (loja, (casa_shop.id,))])
+    assert offers == (expected if offered else [])
 
 
 async def test_stop_ignoring_survives_a_restart(hass: HomeAssistant) -> None:

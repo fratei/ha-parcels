@@ -62,6 +62,7 @@ from custom_components.parcels.dedup import (
     merge_parcels,
     order_parcels,
     reconcile,
+    relay_tie_count,
     remove_message,
     repair_store,
     split_parcel,
@@ -2749,8 +2750,12 @@ def _in_any_order(mails: list[Mail]) -> list[tuple[int, ...]]:
     return list(permutations(range(len(mails))))
 
 
-def _read_into(mails: list[Mail], order: tuple[int, ...]) -> ParcelsData:
-    """Read the e-mails in ``order``, then look at the parcels again."""
+def _read_into(
+    mails: list[Mail], order: tuple[int, ...], *, live: bool = False
+) -> ParcelsData:
+    """Read the e-mails in ``order``, then look at the parcels again. With
+    ``live``, look after each e-mail too, as mail checks reading them one
+    at a time do."""
     data = ParcelsData()
     for step, index in enumerate(order):
         kind, hour, details = mails[index]
@@ -2760,13 +2765,18 @@ def _read_into(mails: list[Mail], order: tuple[int, ...]) -> ParcelsData:
                 f"msg:t{index}#0",
                 kind=kind,
                 time=_nov(10, hour),
-                label=SELLER_SHOP,
-                **details,
+                **{"label": SELLER_SHOP, **details},
             ),
             _nov(13, 9, step),
         )
+        if live:
+            reconcile(data, _nov(13, 9, step))
     reconcile(data, _nov(13, 10))
     return data
+
+
+# Read in one mail check, or in one check each.
+CHECKS = pytest.mark.parametrize("live", [False, True], ids=["one-check", "checks"])
 
 
 def _outcome(data: ParcelsData) -> dict[frozenset[int], str]:
@@ -3081,20 +3091,21 @@ def _two_packages(out_hour: int, delivered_hour: int) -> list[Mail]:
     ]
 
 
+@CHECKS
 @pytest.mark.parametrize(
     ("out_hour", "delivered_hour"),
     [(11, 12), (12, 11)],
     ids=["out-first", "delivered-first"],
 )
 def test_a_delivery_without_a_number_closes_the_open_package_in_any_reading_order(
-    out_hour: int, delivered_hour: int
+    out_hour: int, delivered_hour: int, live: bool
 ) -> None:
     """A shop's "delivered" e-mail naming only the order ends with the
     package still on its way when it was sent, not with one delivered
     before, and looking again doesn't move it."""
     mails = _two_packages(out_hour, delivered_hour)
     for order in _in_any_order(mails):
-        data = _read_into(mails, order)
+        data = _read_into(mails, order, live=live)
         outcome = _outcome(data)
         holder = next(origins for origins in outcome if 5 in origins)
         assert len(outcome) == 2, order
@@ -3107,20 +3118,21 @@ def test_a_delivery_without_a_number_closes_the_open_package_in_any_reading_orde
 SHOP_DELIVERED: Mail = (MailKind.DELIVERED, 13, {"orders": (ORDER_1,)})
 
 
+@CHECKS
 @pytest.mark.parametrize(
     "delivered",
     [_two_packages(11, 12)[5], SHOP_DELIVERED],
     ids=["ai-with-carrier", "shop"],
 )
 def test_a_delivery_without_a_number_closes_neither_of_two_open_packages(
-    delivered: Mail,
+    delivered: Mail, live: bool
 ) -> None:
     """With both packages on their way when it was sent, the shop's
     "delivered" e-mail naming only the order is suggested for each, in any
     reading order: it closes neither, and looking again doesn't move it."""
     mails = [*_two_packages(11, 12)[:3], delivered]
     for order in _in_any_order(mails):
-        data = _read_into(mails, order)
+        data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
         delivery = _holder(data, "msg:t3#0")
         packages = [_holder(data, f"msg:t{index}#0") for index in (1, 2)]
@@ -3263,14 +3275,17 @@ def _order_suggestions(
     } == {(package.id, (delivery.id,), REASON_SAME_ORDER) for package in packages}
 
 
-def test_a_delivery_left_apart_stays_apart_when_a_package_is_out_that_day() -> None:
+@CHECKS
+def test_a_delivery_left_apart_stays_apart_when_a_package_is_out_that_day(
+    live: bool,
+) -> None:
     """A shop's "delivered" e-mail naming only the order, left apart because
     both packages were on their way, isn't put on the one its carrier says
     is out for delivery that day: no guess by the day picks one of an
     order's packages, in any reading order or on looking again."""
     mails = _of_the_shop([*_two_packages(11, 12)[:3], SHOP_DELIVERED, LAMP_OUT])
     for order in _in_any_order(mails):
-        data = _read_into(mails, order)
+        data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
         delivery = _holder(data, "msg:t3#0")
         lamp, pot = (_holder(data, f"msg:t{index}#0") for index in (1, 2))
@@ -3427,9 +3442,10 @@ def _packages_of(first: str, second: str) -> list[Mail]:
     ]
 
 
+@CHECKS
 @pytest.mark.parametrize("named", [False, True], ids=["plain", "shop-named"])
 def test_a_delivery_naming_an_item_two_packages_hold_closes_neither(
-    named: bool,
+    named: bool, live: bool
 ) -> None:
     """A shop's "delivered" e-mail naming the order and an item that both
     packages on their way hold is suggested for each, as one naming no item:
@@ -3439,7 +3455,7 @@ def test_a_delivery_naming_an_item_two_packages_hold_closes_neither(
     if named:
         mails = _of_the_shop(mails)
     for order in _in_any_order(mails):
-        data = _read_into(mails, order)
+        data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
         delivery = _holder(data, "msg:t5#0")
         packages = [_holder(data, f"msg:t{index}#0") for index in (1, 2)]
@@ -3453,35 +3469,180 @@ def test_a_delivery_naming_an_item_two_packages_hold_closes_neither(
         _order_suggestions(again, delivery, packages)
 
 
-def test_a_delivery_naming_an_item_one_package_holds_joins_it() -> None:
+@CHECKS
+def test_a_delivery_naming_an_item_one_package_holds_joins_it(live: bool) -> None:
     """A shop's "delivered" e-mail naming the order and an item that only one
-    of the packages on their way holds closes that one: read before that
-    package's e-mail, as a guess the user can undo. Read with the order's
-    e-mail before either package's, it stays with the order and is suggested
-    for each package, as before, and closes neither."""
+    of the packages on their way holds closes that one, in any reading
+    order. Read in one check before that package's e-mail, it's a guess the
+    user can undo. That's so also when it's read with the order's e-mail
+    before either package's, which until 0.1.30 left it apart, suggested
+    for each, when read in one check. Checks after each e-mail may also
+    guess the order's e-mail onto either package's carrier e-mail by the
+    shop's name, as before."""
     mails = _packages_of(LAMP, POT)
     for order in _in_any_order(mails):
-        data = _read_into(mails, order)
+        data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
         delivery = _holder(data, "msg:t5#0")
         lamp, pot = (_holder(data, f"msg:t{index}#0") for index in (1, 2))
         assert not again.changed, order
         assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
-        if max(order.index(0), order.index(5)) < min(order.index(1), order.index(2)):
-            assert delivery is _holder(data, "msg:t0#0"), order
-            assert delivery.state.status is ParcelStatus.DELIVERED, order
-            assert lamp.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
-            _order_suggestions(again, delivery, [lamp, pot])
-            continue
+        early = max(order.index(0), order.index(5)) < min(
+            order.index(1), order.index(2)
+        )
+        if early and not live:
+            assert _holder(data, "msg:t0#0") is lamp, order
         assert not again.suggestions, order
         assert delivery is lamp, order
         assert lamp.state.status is ParcelStatus.DELIVERED, order
-        if order.index(1) < order.index(5):
-            assert lamp.auto_merged is None, order
-            continue
-        assert lamp.auto_merged is not None, order
-        assert lamp.auto_merged.reason == REASON_SAME_ORDER, order
-        assert "msg:t5#0" in lamp.auto_merged.all_origins, order
+        flag = lamp.auto_merged
+        guessed = flag is not None and "msg:t5#0" in flag.all_origins
+        if guessed:
+            assert flag.reason == REASON_SAME_ORDER, order
+        elif flag is not None:
+            assert live, order
+            assert flag.reason == REASON_SAME_MERCHANT_DOMAIN, order
+            assert flag.all_origins == {"msg:t0#0"}, order
+        if not live:
+            assert guessed == (order.index(5) < order.index(1)), order
+
+
+# The shop names itself in its e-mails, and the pot's carrier names the shop,
+# though not the order, when it says the pot is out for delivery; the lamp's
+# carrier, naming neither, says the lamp is delivered an hour before the shop.
+LAMP_CLOSED_FIRST: list[Mail] = [
+    *_of_the_shop(
+        [
+            (MailKind.ORDER, 8, {"orders": (ORDER_1,), "items": (LAMP, POT)}),
+            (
+                MailKind.SHIPPED,
+                9,
+                {
+                    "carrier": "ctt",
+                    "number": S10,
+                    "orders": (ORDER_1,),
+                    "items": (LAMP,),
+                },
+            ),
+            (
+                MailKind.SHIPPED,
+                10,
+                {
+                    "carrier": "ctt",
+                    "number": S10_OTHER,
+                    "orders": (ORDER_1,),
+                    "items": (POT,),
+                },
+            ),
+            (
+                MailKind.OUT_FOR_DELIVERY,
+                11,
+                {"carrier": "ctt", "number": S10_OTHER, "label": "ctt.pt"},
+            ),
+        ]
+    ),
+    (MailKind.DELIVERED, 12, {"carrier": "ctt", "number": S10, "label": "ctt.pt"}),
+    *_of_the_shop(
+        [
+            (
+                MailKind.DELIVERED,
+                13,
+                {"orders": (ORDER_1,), "items": (LAMP,), "label": "shop.app"},
+            )
+        ]
+    ),
+]
+
+
+@CHECKS
+def test_a_shops_delivery_never_closes_a_package_holding_other_items(
+    live: bool,
+) -> None:
+    """The shop's "delivered" e-mail naming the order and the lamp ends on
+    the lamp's package in any reading order, also when it's read before the
+    pot's package's shipping e-mail while the pot's carrier, naming the
+    shop, says it's out for delivery that day: the pot's package is never
+    left delivered, and looking again moves nothing."""
+    for order in _in_any_order(LAMP_CLOSED_FIRST):
+        data = _read_into(LAMP_CLOSED_FIRST, order, live=live)
+        again = reconcile(data, _nov(13, 11))
+        lamp, pot = (_holder(data, f"msg:t{index}#0") for index in (1, 2))
+        assert _holder(data, "msg:t5#0") is lamp, order
+        assert _holder(data, "msg:t3#0") is pot, order
+        assert lamp.state.status is ParcelStatus.DELIVERED, order
+        assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
+        assert not again.changed, order
+        assert not again.suggestions, order
+
+
+# Only the pot's package of the order is in Parcels, out for delivery, when
+# the shop says the lamp is delivered.
+POT_ONLY: list[Mail] = [
+    (MailKind.ORDER, 8, {"orders": (ORDER_1,), "items": (LAMP, POT)}),
+    (
+        MailKind.SHIPPED,
+        10,
+        {"carrier": "ctt", "number": S10_OTHER, "orders": (ORDER_1,), "items": (POT,)},
+    ),
+    (MailKind.OUT_FOR_DELIVERY, 12, {"carrier": "ctt", "number": S10_OTHER}),
+    (MailKind.DELIVERED, 13, {"orders": (ORDER_1,), "items": (LAMP,)}),
+]
+
+
+@CHECKS
+@pytest.mark.parametrize("named", [False, True], ids=["plain", "named"])
+def test_a_shops_delivery_of_an_item_no_known_package_holds_closes_none(
+    live: bool, named: bool
+) -> None:
+    """The shop's delivery of the lamp never ends on the pot's package, the
+    order's only known one, in any reading order: also when the order's
+    e-mail was guessed onto that package first. The pot stays out for
+    delivery, and looking again moves nothing."""
+    mails = _of_the_shop(POT_ONLY) if named else POT_ONLY
+    for order in _in_any_order(mails):
+        data = _read_into(mails, order, live=live)
+        again = reconcile(data, _nov(13, 11))
+        pot = _holder(data, "msg:t1#0")
+        delivery = _holder(data, "msg:t3#0")
+        assert delivery is not pot, order
+        assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
+        assert delivery.state.status is ParcelStatus.DELIVERED, order
+        assert not again.changed, order
+
+
+def test_a_guess_the_next_e_mail_shows_wrong_is_taken_back_at_the_next_check() -> None:
+    """Read before either package's shipping e-mail, the shop's delivery is
+    guessed onto the pot's package, whose carrier names the shop and says
+    it's out for delivery that day. The pot's shipping e-mail then shows the
+    package holds other items: the next mail check takes the guess back, as
+    the first start after an update does, and the pot is out for delivery
+    again."""
+    data = _read_into(LAMP_CLOSED_FIRST, (0, 3, 5), live=True)
+    pot = _holder(data, "msg:t3#0")
+    assert _holder(data, "msg:t5#0") is pot
+    assert pot.state.status is ParcelStatus.DELIVERED
+    assert pot.auto_merged is not None
+    assert pot.auto_merged.reason == REASON_SAME_MERCHANT_DAY
+
+    apply_contribution(
+        data,
+        contribution(
+            "msg:t2#0",
+            kind=MailKind.SHIPPED,
+            time=_nov(10, 10),
+            **{"label": SELLER_SHOP, **LAMP_CLOSED_FIRST[2][2]},
+        ),
+        _nov(13, 11),
+    )
+    result = reconcile(data, _nov(13, 11))
+
+    delivery = _holder(data, "msg:t5#0")
+    assert _holder(data, "msg:t2#0") is pot
+    assert delivery is not pot
+    assert pot.id in result.changed
+    assert pot.auto_merged is None
+    assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY
+    assert delivery.state.status is ParcelStatus.DELIVERED
 
 
 @pytest.mark.parametrize("way", ["dismissed", "moved"])
@@ -3548,7 +3709,7 @@ def test_the_first_start_takes_back_a_guess_of_an_orders_delivery(
         target, other = (lamp, delivery) if onto == "package" else (delivery, lamp)
         _guess(data, target, other, reason)
 
-        result = reconcile(data, _nov(13, 12), release=True)
+        result = reconcile(data, _nov(13, 12))
         again = reconcile(data, _nov(13, 13))
 
         delivery, pot = _holder(data, "msg:t3#0"), _holder(data, "msg:t2#0")
@@ -3572,7 +3733,7 @@ def test_the_first_start_leaves_an_archived_guess_alone() -> None:
     lamp.archived = _nov(13, 11)
     before = _partition(data)
 
-    reconcile(data, _nov(13, 12), release=True)
+    reconcile(data, _nov(13, 12))
 
     assert _partition(data) == before
     assert _holder(data, "msg:t3#0") is lamp
@@ -3647,7 +3808,7 @@ def test_the_first_start_keeps_an_earlier_guess_these_rules_make_too(
         )
         before = _partition(data)
 
-        reconcile(data, _nov(13, 12), release=True)
+        reconcile(data, _nov(13, 12))
 
         assert _partition(data) == before, order
         assert _holder(data, news) is holder, order
@@ -5773,6 +5934,46 @@ def _relay_offers(result: Reconciled) -> list[tuple[str, tuple[str, ...], str]]:
     return sorted((s.parcel_id, s.candidates, s.reason) for s in result.suggestions)
 
 
+TIE_NUMBER = "DS100000003PT"
+
+
+def _seed_tie(
+    data: ParcelsData,
+    *,
+    merchant: str = RELAY_SHOP,
+    label: str = "modaexemplo.example",
+    agent: str = RELAY_AGENT,
+    key: int = 9,
+    number: str = TIE_NUMBER,
+) -> str:
+    """Add an earlier package the agent sent for the shop, and return its id.
+
+    The shop's e-mail gave the package's number, which joined it to the
+    carrier's e-mail naming the agent: the agent sends the shop's parcels.
+    """
+    mails = [
+        contribution(
+            f"msg:t{key}#0",
+            time=_nov(2, 9),
+            carrier="ctt_expresso",
+            number=number,
+            merchant=merchant,
+            orders=[f"ME000000{key}"],
+            label=label,
+        ),
+        _agent(key, MailKind.DELIVERED, _nov(4, 12), number, merchant=agent),
+    ]
+    _read_all(data, mails, _nov(4, 13))
+    tie = _holder(data, f"msg:t{key}#0")
+    assert tie.origins.keys() == {f"msg:t{key}#0", f"msg:c{key}#0"}
+    return tie.id
+
+
+def _besides(data: ParcelsData, tie: str) -> list[Parcel]:
+    """Return the parcels other than the one :func:`_seed_tie` added."""
+    return [parcel for parcel in data.parcels.values() if parcel.id != tie]
+
+
 @pytest.mark.parametrize(
     "order",
     [
@@ -5785,14 +5986,16 @@ def _relay_offers(result: Reconciled) -> list[tuple[str, tuple[str, ...], str]]:
 def test_relay_joins_the_shop_parcel_to_the_carrier_package(
     order: tuple[int, ...],
 ) -> None:
-    """The shop told the van leaving and the delivery as long after the carrier."""
+    """The shop told the van leaving and the delivery as long after the
+    carrier, whose agent sent the shop's parcels before."""
     data = ParcelsData()
+    tie = _seed_tie(data)
     mails = _relay_case_1()
 
     result = _read_all(data, [mails[i] for i in order], _nov(13, 15))
 
     assert not result.suggestions
-    [parcel] = data.parcels.values()
+    [parcel] = _besides(data, tie)
     assert set(parcel.origins) == {
         f"msg:{key}#0" for key in ("s1", "s2", "s3", "c1", "c2", "c3")
     }
@@ -5812,6 +6015,7 @@ def test_relay_joins_the_shop_parcel_to_the_carrier_package(
 def test_relay_is_suggested_until_the_shop_tells_the_delivery() -> None:
     """Read as they come: one relayed status is a suggestion, two the join."""
     data = ParcelsData()
+    tie = _seed_tie(data)
 
     offered = []
     for mail in _relay_case_1():
@@ -5821,15 +6025,16 @@ def test_relay_is_suggested_until_the_shop_tells_the_delivery() -> None:
     package = _holder(data, "msg:c1#0").id
     assert [len(offers) for offers in offered] == [0, 0, 0, 1, 1, 0]
     assert offered[3] == [(package, (offered[3][0][1][0],), REASON_RELAY)]
-    assert set(data.parcels) == {package}
+    assert set(data.parcels) == {package, tie}
     assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
 
 
 def test_relay_undone_stays_apart() -> None:
     """Undo splits the shop's e-mails off, and nothing joins them again."""
     data = ParcelsData()
+    tie = _seed_tie(data)
     _read_all(data, _relay_case_1(), _nov(13, 15))
-    [parcel] = data.parcels.values()
+    [parcel] = _besides(data, tie)
 
     split = undo_auto_merge(data, parcel.id, _nov(13, 16))
 
@@ -5840,7 +6045,7 @@ def test_relay_undone_stays_apart() -> None:
     result = reconcile(data, _nov(13, 17))
     assert not result.removed
     assert not result.suggestions
-    assert set(data.parcels) == {parcel.id, split.id}
+    assert set(data.parcels) == {parcel.id, split.id, tie}
     assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
 
 
@@ -5903,6 +6108,7 @@ def test_relay_joins_only_when_both_lags_agree(van: datetime, outcome: str) -> N
     package, whatever it says of the delivery.
     """
     data = ParcelsData()
+    _seed_tie(data)
     mails = _relay_case_1()
     mails[3] = _relayed(2, MailKind.OUT_FOR_DELIVERY, van)
 
@@ -5944,13 +6150,14 @@ def test_relay_needs_the_same_day() -> None:
 def test_relay_counts_each_time_the_carrier_told_it(tracked: datetime) -> None:
     """17TRACK may tell of the van at another time than the carrier's e-mail."""
     data = ParcelsData()
+    tie = _seed_tie(data)
     mails = _relay_case_1()
     van = _tracked(RELAY_1, (tracked, OFD))
 
     result = _read_all(data, [*mails[:3], van, *mails[3:]], _nov(13, 15))
 
     assert not result.suggestions
-    [parcel] = data.parcels.values()
+    [parcel] = _besides(data, tie)
     assert parcel.auto_merged is not None
     assert parcel.auto_merged.reason == REASON_RELAY
 
@@ -6017,6 +6224,7 @@ def test_relay_leaves_other_carriers_and_shops_alone() -> None:
 def test_relay_with_two_packages_that_day_is_only_suggested(read: Reader) -> None:
     """Either of the owner's two CTT packages could be what the shop told of."""
     data = ParcelsData()
+    _seed_tie(data)
     mails = _by_time(
         [
             *_relay_case_1(),
@@ -6043,6 +6251,7 @@ def test_relay_with_two_packages_that_day_is_only_suggested(read: Reader) -> Non
 def test_relay_of_two_orders_that_day_is_only_suggested(read: Reader) -> None:
     """The package could be either of two orders the shop told of that day."""
     data = ParcelsData()
+    _seed_tie(data)
     other = ["ME7654321"]
     mails = _by_time(
         [
@@ -6065,12 +6274,12 @@ def test_relay_of_two_orders_that_day_is_only_suggested(read: Reader) -> None:
     assert data.engine[RELAY_LINKS_KEY] == {"made": 0, "suggested": 1}
 
 
-def test_relay_with_another_package_that_day_is_only_suggested() -> None:
-    """Another of the owner's CTT packages that day leaves a suggestion.
-
-    Even when its times don't fit: the shop may have told of it, not this one.
-    """
+def test_relay_isnt_contested_by_a_package_whose_times_dont_fit() -> None:
+    """Another of the owner's CTT packages that day whose van left, and
+    which was delivered, after the shop told of them can't be what the
+    shop told of: the shop's parcel still joins its package."""
     data = ParcelsData()
+    _seed_tie(data)
     mails = _by_time(
         [
             *_relay_case_1(),
@@ -6085,16 +6294,16 @@ def test_relay_with_another_package_that_day_is_only_suggested() -> None:
         _holder(data, origin_id).id
         for origin_id in ("msg:c1#0", "msg:c4#0", "msg:s1#0")
     )
-    assert len({one, two, shop}) == 3
-    assert _relay_offers(result) == [(one, (shop,), REASON_RELAY)]
+    assert one == shop != two
+    assert not result.suggestions
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
 
 
-def test_relay_with_another_order_that_day_is_only_suggested() -> None:
-    """Another order the shop told of that day leaves a suggestion.
-
-    Even when its times don't fit: the package may be that one.
-    """
+def test_relay_isnt_contested_by_an_order_whose_times_dont_fit() -> None:
+    """Another order the shop told of that day, before the carrier told of
+    the package, isn't the package's: the shop's parcel still joins it."""
     data = ParcelsData()
+    _seed_tie(data)
     other = ["ME7654321"]
     mails = _by_time(
         [
@@ -6111,14 +6320,20 @@ def test_relay_with_another_order_that_day_is_only_suggested() -> None:
         _holder(data, origin_id).id
         for origin_id in ("msg:c1#0", "msg:s1#0", "msg:s4#0")
     )
-    assert len({package, one, two}) == 3
-    assert _relay_offers(result) == [(package, (one,), REASON_RELAY)]
+    assert package == one != two
+    assert not result.suggestions
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
 
 
 @SHARING
 def test_relay_into_a_private_parcel_needs_its_owner(owner: str, merged: bool) -> None:
-    """A private shop parcel joins only its owner's package; others suggest."""
+    """A private shop parcel joins only its owner's package.
+
+    Nobody else's is even suggested: it would show the private parcel to
+    someone it isn't about.
+    """
     data = ParcelsData()
+    tie = _seed_tie(data)
     mails = [
         _private(mail) if mail.origin.id.startswith("msg:s") else _of(owner, mail)
         for mail in _relay_case_1()
@@ -6127,14 +6342,31 @@ def test_relay_into_a_private_parcel_needs_its_owner(owner: str, merged: bool) -
     result = _read_all(data, mails, _nov(13, 15))
 
     if merged:
-        [parcel] = data.parcels.values()
+        [parcel] = _besides(data, tie)
         assert parcel.private
         assert parcel.auto_merged is not None
         assert parcel.auto_merged.reason == REASON_RELAY
         return
-    package, shop = _holder(data, "msg:c1#0").id, _holder(data, "msg:s1#0").id
     assert not result.removed
-    assert _relay_offers(result) == [(package, (shop,), REASON_RELAY)]
+    assert not result.suggestions
+    assert len(_besides(data, tie)) == 2
+
+
+def test_relay_suggests_no_private_package_to_someone_else() -> None:
+    """Someone's private package isn't offered for another person's shop parcel."""
+    data = ParcelsData()
+    mails = [
+        _private(_of("person.two", mail))
+        if mail.origin.id.startswith("msg:c")
+        else mail
+        for mail in _relay_case_2()
+    ]
+
+    result = _read_all(data, mails, _nov(18, 17))
+
+    assert not result.suggestions
+    assert len(data.parcels) == 2
+    assert data.engine.get(RELAY_LINKS_KEY) in (None, {"made": 0, "suggested": 0})
 
 
 def test_relay_needs_the_same_people() -> None:
@@ -6155,6 +6387,7 @@ def test_relay_needs_the_same_people() -> None:
 def test_relay_joins_the_package_17track_and_the_parcel_app_follow() -> None:
     """The Parcel app's person follows the package too; the e-mails say whose."""
     data = ParcelsData()
+    tie = _seed_tie(data)
     mails = _relay_case_1()
     tracked = _tracked(RELAY_1, (_nov(13, 9, 24), OFD), (_nov(13, 12, 15), DONE))
     app = _parcel_app(
@@ -6172,7 +6405,7 @@ def test_relay_joins_the_package_17track_and_the_parcel_app_follow() -> None:
     result = _read_all(data, [*mails[:3], tracked, app, *mails[3:]], _nov(13, 15))
 
     assert not result.suggestions
-    [parcel] = data.parcels.values()
+    [parcel] = _besides(data, tie)
     assert parcel.auto_merged is not None
     assert parcel.auto_merged.reason == REASON_RELAY
     assert parcel.state.merchant == RELAY_SHOP
@@ -6310,12 +6543,13 @@ def test_relay_suggests_nothing_put_away(put_away: str) -> None:
 def test_relay_reads_the_shops_first_news_of_each(read: Reader) -> None:
     """A shop telling of the delivery again the next morning relays it once."""
     data = ParcelsData()
+    tie = _seed_tie(data)
     again = _relayed(4, MailKind.DELIVERED, _nov(14, 9))
 
     result = read(data, [*_relay_case_1(), again], _nov(14, 10))
 
     assert not result.suggestions
-    [parcel] = data.parcels.values()
+    [parcel] = _besides(data, tie)
     assert parcel.auto_merged is not None
     assert parcel.auto_merged.reason == REASON_RELAY
 
@@ -6369,8 +6603,9 @@ def test_relay_leaves_a_pair_another_rule_suggested() -> None:
 def test_relay_shows_the_agent_as_who_sent_it() -> None:
     """After the join, the shop is the merchant; the agent sent the package."""
     data = ParcelsData()
+    tie = _seed_tie(data)
     _read_all(data, _relay_case_1(), _nov(13, 15))
-    [parcel] = data.parcels.values()
+    [parcel] = _besides(data, tie)
     engine: Any = SimpleNamespace(data=data)
 
     shown = details(engine, parcel, SYSTEM_VIEWER)
@@ -6384,3 +6619,677 @@ def test_relay_shows_the_agent_as_who_sent_it() -> None:
         "msg:c2#0": RELAY_AGENT,
         "msg:c3#0": RELAY_AGENT,
     }
+
+
+# --- The relay's ties: who sent the shop's parcels before ----------------------
+# The carrier's e-mails name its client, the shop or the shop's agent, alike.
+# So a package naming no shop Parcels knows may be any shop's: the relay joins
+# it only when the user joined that name's packages with the shop's parcels
+# before, and suggests it otherwise. A name tied to another shop sends none of
+# this shop's parcels.
+
+RELAY_3 = "DS161803397PT"
+STRAY_1 = "DS141421354PT"
+CASA_NUMBER = "DS173205087PT"
+
+
+def _relay_case_3() -> list[Contribution]:
+    """Relay case 1 a week later, for another order: the carrier at 09:30 and
+    12:20, the shop 1 h 45 and 1 h 50 on."""
+    order = {"orders": ["ME7654321"]}
+    return [
+        _relayed(4, MailKind.SHIPPED, _nov(18, 9), **order),
+        _agent(4, MailKind.OUT_FOR_DELIVERY, _nov(20, 9, 30), RELAY_3),
+        _relayed(5, MailKind.OUT_FOR_DELIVERY, _nov(20, 11, 15), **order),
+        _agent(5, MailKind.DELIVERED, _nov(20, 12, 20), RELAY_3),
+        _relayed(6, MailKind.DELIVERED, _nov(20, 14, 10), **order),
+    ]
+
+
+def _sent_by(sender: str, mails: Iterable[Contribution]) -> list[Contribution]:
+    """Return the e-mails with the carrier's naming ``sender`` as its client."""
+    return [
+        replace(mail, origin=replace(mail.origin, merchant=sender))
+        if mail.origin.id.startswith("msg:c")
+        else mail
+        for mail in mails
+    ]
+
+
+@pytest.mark.parametrize(
+    "sender", [RELAY_AGENT, "Desporto Exemplo"], ids=["an-agent", "a-shop"]
+)
+def test_relay_of_a_package_not_tied_to_the_shop_is_only_suggested(
+    sender: str,
+) -> None:
+    """A package whose sender never sent the shop's parcels may be anyone's,
+    an agent's or another shop's the carrier names: both news as long after
+    it make only a suggestion."""
+    data = ParcelsData()
+
+    result = _read_all(data, _sent_by(sender, _relay_case_1()), _nov(13, 15))
+
+    package, shop = _holder(data, "msg:c1#0"), _holder(data, "msg:s1#0")
+    assert package is not shop
+    assert not package.auto_merged
+    assert not shop.auto_merged
+    assert _relay_offers(result) == [(package.id, (shop.id,), REASON_RELAY)]
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 0, "suggested": 1}
+
+
+def test_relay_of_a_package_more_people_follow_is_only_suggested() -> None:
+    """A package someone else's e-mails tell of too may be theirs: the shop's
+    parcel is only suggested for it, even when its agent is tied."""
+    data = ParcelsData()
+    _seed_tie(data)
+    mails = [
+        _of("person.two", mail) if mail.origin.id == "msg:c2#0" else mail
+        for mail in _relay_case_1()
+    ]
+
+    result = _read_all(data, mails, _nov(13, 15))
+
+    package, shop = _holder(data, "msg:c1#0"), _holder(data, "msg:s1#0")
+    assert package is _holder(data, "msg:c2#0")
+    assert package is not shop
+    assert _relay_offers(result) == [(package.id, (shop.id,), REASON_RELAY)]
+
+
+def test_relay_ties_no_shop_to_itself() -> None:
+    """A carrier's e-mail naming the shop itself names no agent: it ties
+    nothing. One naming the shop's agent ties that agent."""
+    data = ParcelsData()
+    _seed_tie(data, agent=RELAY_SHOP)
+    assert relay_tie_count(data) == 0
+
+    _seed_tie(data, key=8, number=CASA_NUMBER)
+
+    assert relay_tie_count(data) == 1
+
+
+@pytest.mark.parametrize("tied", [False, True], ids=["fresh", "tied"])
+def test_relay_of_two_fitting_packages_is_only_suggested(tied: bool) -> None:
+    """Another agent's package fits the shop's news as well as its own: the
+    shop's parcel is suggested for each, before its own package is read and
+    after, and joins neither."""
+    data = ParcelsData()
+    if tied:
+        _seed_tie(data)
+    stray = {"number": STRAY_1, "merchant": "Agente Exemplo"}
+    first = [
+        _relayed(1, MailKind.SHIPPED, _nov(11, 9)),
+        _agent(6, MailKind.OUT_FOR_DELIVERY, _nov(13, 9, 20), **stray),
+        _relayed(2, MailKind.OUT_FOR_DELIVERY, _nov(13, 10)),
+        _agent(7, MailKind.DELIVERED, _nov(13, 12, 5), **stray),
+        _relayed(3, MailKind.DELIVERED, _nov(13, 12, 40)),
+    ]
+    own = [
+        _agent(1, MailKind.OUT_FOR_DELIVERY, _nov(13, 9, 30)),
+        _agent(2, MailKind.DELIVERED, _nov(13, 12, 20)),
+    ]
+
+    result = _read_all(data, first, _nov(13, 15))
+
+    other, shop = _holder(data, "msg:c6#0").id, _holder(data, "msg:s1#0").id
+    assert _relay_offers(result) == [(other, (shop,), REASON_RELAY)]
+
+    result = _read_all(data, own, _nov(13, 16))
+
+    package = _holder(data, "msg:c1#0").id
+    assert len({other, shop, package}) == 3
+    assert _relay_offers(result) == sorted(
+        [(other, (shop,), REASON_RELAY), (package, (shop,), REASON_RELAY)]
+    )
+    assert not any(parcel.auto_merged for parcel in data.parcels.values())
+
+
+@READERS
+def test_relay_joins_two_peoples_relays_of_one_day(read: Reader) -> None:
+    """Two people's shops relayed their packages the same day: each package
+    takes its own shop's parcel, whichever pair is weighed first."""
+    data = ParcelsData()
+    _seed_tie(data)
+    two = {"owner": "person.two"}
+    mails = [
+        *_relay_case_1(),
+        _relayed(4, MailKind.SHIPPED, _nov(11, 10), orders=["ME7654321"], **two),
+        _agent(4, MailKind.OUT_FOR_DELIVERY, _nov(13, 10), RELAY_3, **two),
+        _relayed(
+            5, MailKind.OUT_FOR_DELIVERY, _nov(13, 11, 50), orders=["ME7654321"], **two
+        ),
+        _agent(5, MailKind.DELIVERED, _nov(13, 13), RELAY_3, **two),
+        _relayed(6, MailKind.DELIVERED, _nov(13, 14, 55), orders=["ME7654321"], **two),
+    ]
+
+    result = read(data, mails, _nov(13, 16))
+
+    ours, theirs = _holder(data, "msg:c1#0"), _holder(data, "msg:c4#0")
+    assert ours is not theirs
+    assert ours is _holder(data, "msg:s1#0")
+    assert theirs is _holder(data, "msg:s4#0")
+    assert ours.auto_merged
+    assert theirs.auto_merged
+    assert ours.auto_merged.reason == theirs.auto_merged.reason == REASON_RELAY
+    assert not _relay_offers(result)
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 2, "suggested": 0}
+
+
+CASA = {"merchant": "Casa Exemplo", "label": "casaexemplo.example"}
+
+
+def _casa_relay(
+    agent: str = RELAY_AGENT, owner: str = "person.one"
+) -> list[Contribution]:
+    """Casa Exemplo's package the day of relay case 1's: the carrier at 09:40
+    and 12:30, the shop 1 h 40 and 1 h 45 on. Either shop's news fits either
+    package."""
+    order = {"orders": ["CE7654321"], "owner": owner}
+    sent = {"merchant": agent, "owner": owner}
+    mails = [
+        _relayed(4, MailKind.SHIPPED, _nov(11, 10), **order),
+        _agent(4, MailKind.OUT_FOR_DELIVERY, _nov(13, 9, 40), RELAY_3, **sent),
+        _relayed(5, MailKind.OUT_FOR_DELIVERY, _nov(13, 11, 20), **order),
+        _agent(5, MailKind.DELIVERED, _nov(13, 12, 30), RELAY_3, **sent),
+        _relayed(6, MailKind.DELIVERED, _nov(13, 14, 15), **order),
+    ]
+    return [
+        replace(mail, origin=replace(mail.origin, **CASA))
+        if mail.origin.id.startswith("msg:s")
+        else mail
+        for mail in mails
+    ]
+
+
+@pytest.mark.parametrize(
+    ("casa_agent", "owner", "offered"),
+    [
+        pytest.param("Agente Exemplo", "person.one", False, id="an-agent-each"),
+        pytest.param(RELAY_AGENT, "person.one", True, id="one-agent-for-both"),
+        pytest.param(RELAY_AGENT, "person.two", False, id="two-peoples"),
+    ],
+)
+def test_relay_undone_twice_swaps_nothing(
+    casa_agent: str, owner: str, offered: bool
+) -> None:
+    """Two shops' relays of one day each joined their package. Once the user
+    undoes both, each shop's parcel may fit the other's package: the times
+    fitted a package that wasn't it, so that's no join, only a suggestion
+    when one agent sends both shops' parcels to the same people."""
+    data = ParcelsData()
+    _seed_tie(data)
+    _seed_tie(data, **CASA, agent=casa_agent, key=8, number=CASA_NUMBER)
+    _read_all(data, _relay_case_1(), _nov(13, 15))
+    _read_all(data, _casa_relay(casa_agent, owner), _nov(13, 15))
+    moda, casa = _holder(data, "msg:c1#0"), _holder(data, "msg:c4#0")
+    assert moda is _holder(data, "msg:s1#0")
+    assert casa is _holder(data, "msg:s4#0")
+    assert moda.auto_merged is not None
+    assert casa.auto_merged is not None
+
+    moda_shop = undo_auto_merge(data, moda.id, _nov(13, 16))
+    assert moda_shop is not None
+    result = reconcile(data, _nov(13, 16))
+    assert not result.removed
+    assert not result.suggestions
+    casa_shop = undo_auto_merge(data, casa.id, _nov(13, 17))
+    assert casa_shop is not None
+
+    for hour in (17, 18):
+        result = reconcile(data, _nov(13, hour))
+
+        assert not result.removed
+        assert {_holder(data, f"msg:{key}#0").id for key in ("s1", "s4")} == {
+            moda_shop.id,
+            casa_shop.id,
+        }
+        assert {_holder(data, f"msg:{key}#0").id for key in ("c1", "c4")} == {
+            moda.id,
+            casa.id,
+        }
+        assert not any(parcel.auto_merged for parcel in data.parcels.values())
+        expected = [
+            (casa.id, (moda_shop.id,), REASON_RELAY),
+            (moda.id, (casa_shop.id,), REASON_RELAY),
+        ]
+        assert _relay_offers(result) == (sorted(expected) if offered else [])
+
+
+@pytest.mark.parametrize("late", ["the-shops-package", "another-shops-parcel"])
+def test_relay_after_an_undo_is_only_suggested(late: str) -> None:
+    """The user undid a relay guess: the day's times fitted a package that
+    wasn't the shop's. A parcel read later that fits them as well, the
+    shop's own package or another shop's parcel, is only suggested."""
+    data = ParcelsData()
+    _seed_tie(data)
+    _seed_tie(data, **CASA, key=8, number=CASA_NUMBER)
+    mails = _relay_case_1()
+    if late == "the-shops-package":
+        stray = [
+            _agent(6, MailKind.OUT_FOR_DELIVERY, _nov(13, 9, 40), STRAY_1),
+            _agent(7, MailKind.DELIVERED, _nov(13, 12, 30), STRAY_1),
+        ]
+        first = [mail for mail in mails if mail.origin.id.startswith("msg:s")]
+        first += stray
+        later = [mail for mail in mails if mail.origin.id.startswith("msg:c")]
+        package_key, shop_key = "c1", "s1"
+    else:
+        first = mails
+        later = [mail for mail in _casa_relay() if mail.origin.id.startswith("msg:s")]
+        package_key, shop_key = "c1", "s4"
+    _read_all(data, first, _nov(13, 15))
+    guess = _holder(data, "msg:s1#0")
+    assert guess.auto_merged is not None
+    assert guess.auto_merged.reason == REASON_RELAY
+    assert undo_auto_merge(data, guess.id, _nov(13, 16)) is not None
+
+    result = _read_all(data, later, _nov(13, 17))
+
+    package, shop = (
+        _holder(data, f"msg:{package_key}#0"),
+        _holder(data, f"msg:{shop_key}#0"),
+    )
+    assert package is not shop
+    assert not any(parcel.auto_merged for parcel in data.parcels.values())
+    assert _relay_offers(result) == [(package.id, (shop.id,), REASON_RELAY)]
+
+
+@pytest.mark.parametrize("join", [accept_suggestion, merge_by_hand])
+def test_relay_joined_by_the_user_ties_the_agent(
+    join: Callable[..., Parcel],
+) -> None:
+    """Once the user joins a package with the shop's parcel it relays, the
+    package's agent is tied to the shop: its next relayed package joins by
+    itself."""
+    data = ParcelsData()
+    [(package, (shop,), _reason)] = _relay_offers(
+        _read_all(data, _relay_case_1(), _nov(13, 15))
+    )
+    assert relay_tie_count(data) == 0
+    if join is merge_by_hand:
+        merge_by_hand(data, package, [shop], _nov(13, 16))
+    else:
+        accept_suggestion(data, package, shop, _nov(13, 16))
+    assert relay_tie_count(data) == 1
+
+    result = _read_all(data, _relay_case_3(), _nov(20, 15))
+
+    assert not result.suggestions
+    joined = _holder(data, "msg:s4#0")
+    assert joined is _holder(data, "msg:c4#0")
+    assert joined.auto_merged is not None
+    assert joined.auto_merged.reason == REASON_RELAY
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
+
+
+def test_relay_guess_ties_the_agent_once_kept() -> None:
+    """A relay guess ties nothing until the user keeps it. Once the parcel
+    that tied the agent is gone, its next package is only suggested; keeping
+    the guess ties the agent again."""
+    data = ParcelsData()
+    tie = _seed_tie(data)
+    _read_all(data, _relay_case_1(), _nov(13, 15))
+    guess = _holder(data, "msg:s1#0")
+    assert guess is _holder(data, "msg:c1#0")
+    assert guess.auto_merged is not None
+    remove_message(data, "t9", _nov(13, 16))
+    remove_message(data, "c9", _nov(13, 16))
+    assert tie not in data.parcels
+    assert relay_tie_count(data) == 0
+
+    result = _read_all(data, _relay_case_3(), _nov(20, 15))
+
+    package, shop = _holder(data, "msg:c4#0").id, _holder(data, "msg:s4#0").id
+    assert _relay_offers(result) == [(package, (shop,), REASON_RELAY)]
+
+    update_parcel(data, guess.id, {"confirm_merge": True}, _nov(20, 16))
+    result = reconcile(data, _nov(20, 16))
+
+    assert not result.suggestions
+    assert relay_tie_count(data) == 1
+    joined = _holder(data, "msg:s4#0")
+    assert joined is _holder(data, "msg:c4#0")
+    assert joined.auto_merged is not None
+    assert joined.auto_merged.reason == REASON_RELAY
+
+
+@pytest.mark.parametrize(
+    ("shops", "joined"),
+    [
+        pytest.param(("casa",), False, id="another-shops"),
+        pytest.param(("casa", "moda"), True, id="both-shops"),
+    ],
+)
+def test_relay_leaves_a_package_whose_agent_sends_another_shops(
+    shops: tuple[str, ...], joined: bool
+) -> None:
+    """A package whose agent sent only another shop's parcels before is none
+    of this shop's: neither joined nor suggested. An agent the user tied to
+    both shops sends either's."""
+    data = ParcelsData()
+    _seed_tie(
+        data,
+        merchant="Casa Exemplo",
+        label="casaexemplo.example",
+        key=8,
+        number=CASA_NUMBER,
+    )
+    if "moda" in shops:
+        _seed_tie(data)
+
+    result = _read_all(data, _relay_case_1(), _nov(13, 15))
+
+    assert not result.suggestions
+    assert (_holder(data, "msg:s1#0") is _holder(data, "msg:c1#0")) is joined
+    assert data.engine[RELAY_LINKS_KEY] == {"made": int(joined), "suggested": 0}
+
+
+@pytest.mark.parametrize(
+    "put_away", ["msg:c1#0", "msg:s1#0"], ids=["the-package", "the-shops"]
+)
+def test_relay_joins_nothing_put_away(put_away: str) -> None:
+    """An archived parcel stays as it is: the relay neither shows the shop's
+    parcel again nor hides it in an archived package."""
+    data = ParcelsData()
+    tie = _seed_tie(data)
+    for mail in _relay_case_1():
+        apply_contribution(data, mail, _nov(13, 15))
+    archived = _holder(data, put_away)
+    archived.archived = _nov(13, 15)
+
+    result = reconcile(data, _nov(13, 15))
+
+    assert not result.suggestions
+    assert len(_besides(data, tie)) == 2
+    assert _holder(data, put_away) is archived
+    assert archived.archived == _nov(13, 15)
+    assert not any(parcel.auto_merged for parcel in data.parcels.values())
+
+
+@pytest.mark.parametrize("told", ["kept-apart", "suggested"])
+def test_relay_leaves_a_delivery_told_apart_from_its_order(told: str) -> None:
+    """A shop's delivery told apart from the rest of its order, which has no
+    number, may be that order's news: telling it as long after a package
+    naming the same carrier doesn't make it that package's."""
+    data = ParcelsData()
+    mails = [
+        _relayed(1, MailKind.SHIPPED, _nov(11, 9)),
+        _relayed(2, MailKind.OUT_FOR_DELIVERY, _nov(13, 8)),
+        _relayed(3, MailKind.DELIVERED, _nov(13, 14, 10)),
+        _agent(2, MailKind.OUT_FOR_DELIVERY, _nov(13, 9, 30)),
+        _agent(3, MailKind.DELIVERED, _nov(13, 12, 20)),
+    ]
+    _read_all(data, mails, _nov(13, 15))
+    order, package = _holder(data, "msg:s1#0"), _holder(data, "msg:c2#0")
+    assert order.origins.keys() == {"msg:s1#0", "msg:s2#0", "msg:s3#0"}
+    delivery = split_parcel(data, order.id, ["msg:s3#0"], _nov(13, 15))
+
+    if told == "kept-apart":
+        result = reconcile(data, _nov(13, 15, 30))
+    else:
+        data.engine.pop(KEPT_APART)
+        earlier = MergeSuggestion(
+            id="m-order",
+            parcel_id=order.id,
+            candidates=(delivery.id,),
+            merchant=RELAY_SHOP,
+            day=date(2026, 11, 13),
+            reason=REASON_SAME_ORDER,
+        )
+        result = Reconciled(suggestions=[earlier])
+        _pair_by_relay(
+            data,
+            list(data.parcels.values()),
+            lambda _a, _b: False,
+            _nov(13, 15, 30),
+            result,
+        )
+
+    assert set(data.parcels) == {order.id, delivery.id, package.id}
+    assert REASON_RELAY not in {suggestion.reason for suggestion in result.suggestions}
+
+
+# --- The relay leaves an order's news to its packages ----------------------------
+# A shop's delivery naming only its order, whose packages the shop's e-mails
+# gave with their numbers, is one of those packages: the order's rules decide
+# which, and the relay doesn't offer it for other packages delivered that day.
+
+GATE_1 = "RR555000128PT"
+LOCKER_1 = "RR555000131PT"
+ORDER_PACKAGE = "RR555000145PT"
+
+
+def _order_of_two(
+    day: int, carrier: str | None, items: tuple[str, ...]
+) -> list[Contribution]:
+    """Return :func:`_packages_of`'s e-mails on ``day``, both packages holding
+    the lamp; the shop's delivery (t5) names ``items`` and ``carrier``."""
+    mails = []
+    for index, (kind, hour, fields) in enumerate(_packages_of(LAMP, LAMP)):
+        if kind is MailKind.DELIVERED:
+            fields = {**fields, "items": items}
+            if carrier is not None:
+                fields["carrier"] = carrier
+        mails.append(
+            contribution(
+                f"msg:t{index}#0",
+                kind=kind,
+                time=_nov(day, hour),
+                label=SELLER_SHOP,
+                **fields,
+            )
+        )
+    return mails
+
+
+def _delivered_before(day: int) -> list[Contribution]:
+    """Return packages delivered on ``day`` before 13:00 that name no shop
+    Parcels knows: one naming an agent, one naming a shop, and one picked up
+    at a locker."""
+
+    def ctt(key: str, kind: MailKind, when: datetime, **fields: Any) -> Contribution:
+        return contribution(
+            f"msg:{key}#0",
+            kind=kind,
+            time=when,
+            carrier="ctt",
+            label="ctt.pt",
+            **fields,
+        )
+
+    gate = {"number": GATE_1, "merchant": "Loja Gate Exemplo"}
+    return [
+        _agent(1, MailKind.OUT_FOR_DELIVERY, _nov(day, 9, 30)),
+        _agent(2, MailKind.DELIVERED, _nov(day, 12, 20)),
+        ctt("g1", MailKind.OUT_FOR_DELIVERY, _nov(day, 8), **gate),
+        ctt("g2", MailKind.DELIVERED, _nov(day, 12), **gate),
+        ctt("l1", MailKind.READY_FOR_PICKUP, _nov(day, 8, 15), number=LOCKER_1),
+        ctt("l2", MailKind.DELIVERED, _nov(day, 11), number=LOCKER_1),
+    ]
+
+
+@READERS
+@pytest.mark.parametrize("items", [(LAMP,), ()], ids=["item-both-hold", "no-item"])
+@pytest.mark.parametrize("carrier", [None, "ctt"], ids=["no-carrier", "ctt"])
+@pytest.mark.parametrize("newest_first", [False, True], ids=["as-sent", "newest-first"])
+def test_relay_leaves_an_orders_delivery_to_its_packages(
+    read: Reader, items: tuple[str, ...], carrier: str | None, newest_first: bool
+) -> None:
+    """A shop's delivery that the order's rules gave a parcel of its own is
+    suggested for the order's packages on their way, and only for them:
+    not as a relay of other packages delivered earlier that day, whether
+    it names a carrier or not."""
+    mails = _by_time([*_order_of_two(10, carrier, items), *_delivered_before(10)])
+    if newest_first:
+        mails.reverse()
+    data = ParcelsData()
+
+    result = read(data, mails, _nov(10, 15))
+
+    delivery = _holder(data, "msg:t5#0")
+    assert delivery.origins.keys() == {"msg:t5#0"}
+    assert delivery.state.status is ParcelStatus.DELIVERED
+    _order_suggestions(
+        result, delivery, [_holder(data, "msg:t1#0"), _holder(data, "msg:t2#0")]
+    )
+    assert len(data.parcels) == 6
+    assert not any(parcel.auto_merged for parcel in data.parcels.values())
+    assert data.engine.get(RELAY_LINKS_KEY) in (None, {"made": 0, "suggested": 0})
+
+
+@READERS
+def test_relay_isnt_contested_by_an_orders_delivery(read: Reader) -> None:
+    """Another order's delivery, left to its packages, isn't a rival for
+    the carrier's package: the shop that relayed its news still joins it."""
+    data = ParcelsData()
+    _seed_tie(data)
+    mails = _by_time([*_relay_case_1(), *_order_of_two(13, "ctt", (LAMP,))])
+
+    result = read(data, mails, _nov(13, 15))
+
+    relayed = _holder(data, "msg:s1#0")
+    assert relayed.origins.keys() == {
+        f"msg:{key}#0" for key in ("s1", "s2", "s3", "c1", "c2", "c3")
+    }
+    assert relayed.auto_merged is not None
+    assert relayed.auto_merged.reason == REASON_RELAY
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
+    _order_suggestions(
+        result,
+        _holder(data, "msg:t5#0"),
+        [_holder(data, "msg:t1#0"), _holder(data, "msg:t2#0")],
+    )
+
+
+def _unnamed(mails: Iterable[Contribution]) -> list[Contribution]:
+    """Return the e-mails with the shop's own naming no carrier."""
+    return [
+        replace(mail, origin=replace(mail.origin, carrier=None))
+        if mail.origin.merchant == RELAY_SHOP
+        else mail
+        for mail in mails
+    ]
+
+
+def _van_sooner() -> list[Contribution]:
+    """Return relay case 1 with the shop telling of the van 21 min sooner
+    after the carrier than of the delivery."""
+    mails = _relay_case_1()
+    mails[3] = _relayed(2, MailKind.OUT_FOR_DELIVERY, _nov(13, 10, 59))
+    return mails
+
+
+@pytest.mark.parametrize(
+    ("mails", "now", "joined"),
+    [
+        pytest.param(_relay_case_1, _nov(13, 15), True, id="lags-agree"),
+        pytest.param(_van_sooner, _nov(13, 15), False, id="lags-differ"),
+        pytest.param(_relay_case_2, _nov(18, 17), False, id="delivery-alone"),
+    ],
+)
+def test_relay_of_a_shop_naming_no_carrier_needs_both_news(
+    mails: Callable[[], list[Contribution]], now: datetime, joined: bool
+) -> None:
+    """A shop's parcel naming no carrier may be any package delivered that
+    day, so it's paired by both news, as long after the carrier's: one, or
+    lags that differ, gives no suggestion either (see
+    :func:`test_relay_of_the_delivery_alone_is_suggested` and
+    :func:`test_relay_joins_only_when_both_lags_agree` for a shop naming
+    the carrier)."""
+    data = ParcelsData()
+    _seed_tie(data)
+
+    result = _read_all(data, _unnamed(mails()), now)
+
+    assert not result.suggestions
+    package, shop = _holder(data, "msg:c1#0"), _holder(data, "msg:s1#0")
+    assert (package is shop) is joined
+    if joined:
+        assert package.auto_merged is not None
+        assert package.auto_merged.reason == REASON_RELAY
+    assert data.engine[RELAY_LINKS_KEY] == {"made": int(joined), "suggested": 0}
+
+
+def _of_order(key: int, kind: MailKind, when: datetime) -> Contribution:
+    """The shop's own e-mail about another package of the order, with its number."""
+    return contribution(
+        f"msg:s{key}#0",
+        kind=kind,
+        time=when,
+        carrier="ctt",
+        number=ORDER_PACKAGE,
+        merchant=RELAY_SHOP,
+        orders=[RELAY_ORDER],
+        label="modaexemplo.example",
+    )
+
+
+@READERS
+@pytest.mark.parametrize(
+    ("other", "now", "moved"),
+    [
+        pytest.param(
+            [
+                _of_order(7, MailKind.SHIPPED, _nov(9, 9)),
+                contribution(
+                    "msg:k1#0",
+                    kind=MailKind.DELIVERED,
+                    time=_nov(10, 12),
+                    carrier="ctt",
+                    number=ORDER_PACKAGE,
+                    label="ctt.pt",
+                ),
+            ],
+            _nov(13, 15),
+            True,
+            id="delivered-days-before",
+        ),
+        pytest.param(
+            [
+                _of_order(7, MailKind.SHIPPED, _nov(12, 9)),
+                _of_order(8, MailKind.CANCELLED, _nov(13, 15)),
+            ],
+            _nov(13, 15, 10),
+            True,
+            id="cancelled",
+        ),
+        pytest.param(
+            [_of_order(7, MailKind.SHIPPED, _nov(14, 9))],
+            _nov(14, 10),
+            False,
+            id="first-heard-after",
+        ),
+    ],
+)
+def test_relay_pairs_a_shop_parcel_whose_order_has_no_package_for_it(
+    read: Reader, other: list[Contribution], now: datetime, moved: bool
+) -> None:
+    """An order's package that can't be what the shop's news is about
+    doesn't leave that news to the order's rules: one delivered days
+    before, cancelled, or first heard of after the news. The shop's parcel
+    joins the carrier's package it relays."""
+    data = ParcelsData()
+    _seed_tie(data)
+    read(data, _by_time([*_relay_case_1(), *other]), now)
+    if moved:
+        # The order's rules put the shop's news on its only package, and
+        # the user moved it to a parcel of its own.
+        held = _holder(data, "msg:s3#0")
+        assert held.state.tracking_number == ORDER_PACKAGE
+        split_parcel(
+            data,
+            held.id,
+            ["msg:s1#0", "msg:s2#0", "msg:s3#0"],
+            now + timedelta(minutes=20),
+        )
+
+    result = reconcile(data, now + timedelta(hours=1))
+
+    assert not result.suggestions
+    relayed = _holder(data, "msg:s3#0")
+    assert relayed.origins.keys() == {
+        f"msg:{key}#0" for key in ("s1", "s2", "s3", "c1", "c2", "c3")
+    }
+    assert relayed.auto_merged is not None
+    assert relayed.auto_merged.reason == REASON_RELAY
+    assert _holder(data, "msg:s7#0").state.tracking_number == ORDER_PACKAGE
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}

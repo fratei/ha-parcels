@@ -351,3 +351,30 @@ export function possibleHint(matches: readonly PossibleMatch[]): string {
   }
   return many ? STRINGS.possibleHintOrderMany : STRINGS.possibleHintOrderOne;
 }
+
+/** The reasons with a hint of their own; the others share the carrier's hint. */
+const OWN_HINT = new Set(["same_reference", "amazon_tracking", "same_order"]);
+
+export interface PossibleGroup {
+  hint: string;
+  matches: PossibleMatch[];
+}
+
+/**
+ * The possible matches by why they're possible, each group with its hint,
+ * e.g. the packages of the same order apart from the others. The groups and
+ * their matches keep the given order.
+ */
+export function possibleGroups(matches: readonly PossibleMatch[]): PossibleGroup[] {
+  const groups = new Map<string, PossibleMatch[]>();
+  for (const match of matches) {
+    const key = OWN_HINT.has(match.reason) ? match.reason : "";
+    const group = groups.get(key);
+    if (group) {
+      group.push(match);
+    } else {
+      groups.set(key, [match]);
+    }
+  }
+  return [...groups.values()].map((group) => ({ hint: possibleHint(group), matches: group }));
+}

@@ -44,11 +44,13 @@ def _result(
     *,
     lang: str = "pt",
     notes: tuple[str, ...] = (),
+    orders: tuple[str, ...] = (),
     **shipment: object,
 ) -> ParseResult:
     return ParseResult(
         parser="ctt",
         kind=kind,
+        order_numbers=orders,
         shipments=[
             ParsedShipment(
                 carrier="ctt", tracking_number="RR123456785PT", kind=kind, **shipment
@@ -104,6 +106,75 @@ def _result(
         # The survey's own dates, and days too far ahead.
         (_result(), "Responda ao inquérito até 25/11.", None),
         (_result(), "A entrega está prevista para 15/01/2027.", None),
+        # A day to come in a sentence that isn't about the parcel, even
+        # with a carrier's name.
+        (_result(), "O sorteio dos prémios realiza-se a 30 de novembro.", None),
+        (_result(), "A Loja CTT do Centro estará fechada a 30 de novembro.", None),
+        (_result(lang="en"), "The prize draw takes place on 30 November.", None),
+        (
+            _result(lang="en"),
+            "In order to thank you, the prize draw takes place on 30 November.",
+            None,
+        ),
+        (_result(lang="es"), "Los ganadores se anunciarán el 30 de noviembre.", None),
+        (
+            _result(lang="de"),
+            "Die Gewinner werden am 30. November benachrichtigt.",
+            None,
+        ),
+        (_result(lang="fr"), "Le tirage au sort aura lieu le 30 novembre.", None),
+        (_result(lang="it"), "L'estrazione dei premi si terrà il 30 novembre.", None),
+        (_result(lang="nl"), "De winnaars worden op 30 november bekendgemaakt.", None),
+        # A word or a number that only holds one isn't it.
+        (
+            _result(lang="en"),
+            "The screwdriver set draw takes place on 30 November.",
+            None,
+        ),
+        (_result(lang="fr"), "Le magasin du Colisée fermera le 30 novembre.", None),
+        (
+            _result(order_numbers=("765432",)),
+            "O bilhete 98765432 entra no sorteio de 30 de novembro.",
+            None,
+        ),
+        (
+            _result(order_numbers=("765432",)),
+            "O bilhete 7654329 entra no sorteio de 30 de novembro.",
+            None,
+        ),
+        # A number this short could be any date's year.
+        (
+            _result(order_numbers=("2026",)),
+            "O sorteio realiza-se a 30 de novembro de 2026.",
+            None,
+        ),
+        # A day to come with the parcel, its courier or one of its numbers.
+        (_result(lang="en"), "Your parcel arrives on 30 November.", NEWS_DATE),
+        (_result(lang="es"), "Tu paquete llegará el 30 de noviembre.", NEWS_DATE),
+        (_result(lang="de"), "Ihr Paket kommt am 30. November.", NEWS_DATE),
+        (_result(lang="fr"), "Votre colis est prévu pour le 30 novembre.", NEWS_DATE),
+        (_result(lang="it"), "Il tuo pacco è previsto per il 30 novembre.", NEWS_DATE),
+        (_result(lang="nl"), "Je pakket komt op 30 november.", NEWS_DATE),
+        (_result(), "O estafeta passa a 30 de novembro.", NEWS_DATE),
+        (_result(lang="en"), "Our drivers come by on 30 November.", NEWS_DATE),
+        (_result(), "Os estafetas passam a 30 de novembro.", NEWS_DATE),
+        (
+            _result(lang="de"),
+            "Mit Ihren Paketen sind wir am 30. November da.",
+            NEWS_DATE,
+        ),
+        (_result(lang="en"), "It will be picked up on 30 November.", NEWS_DATE),
+        (_result(), "Nova data para RR123456785PT: 30 de novembro.", NEWS_DATE),
+        (
+            _result(order_numbers=("ORD-202611",)),
+            "Nova data para ORD-202611: 30 de novembro.",
+            NEWS_DATE,
+        ),
+        (
+            _result(orders=("ORD-202611",)),
+            "Nova data para ORD-202611: 30 de novembro.",
+            NEWS_DATE,
+        ),
     ],
 )
 def test_news(

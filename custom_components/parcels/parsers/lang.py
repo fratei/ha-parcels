@@ -322,6 +322,25 @@ TOMORROW_BY_LANG: dict[str, tuple[str, ...]] = {
     "it": ("domani",),
     "nl": ("morgen",),
 }
+# "hier" is French only: in German and Dutch it means "here".
+YESTERDAY_BY_LANG: dict[str, tuple[str, ...]] = {
+    "pt": ("ontem",),
+    "es": ("ayer",),
+    "en": ("yesterday",),
+    "de": ("gestern",),
+    "fr": ("hier",),
+    "it": ("ieri",),
+    "nl": ("gisteren",),
+}
+DAY_BEFORE_YESTERDAY_BY_LANG: dict[str, tuple[str, ...]] = {
+    "pt": ("anteontem", "antes de ontem"),
+    "es": ("anteayer", "antes de ayer"),
+    "en": ("day before yesterday",),
+    "de": ("vorgestern",),
+    "fr": ("avant-hier", "avant hier"),
+    "it": ("altroieri", "altro ieri", "l'altroieri", "l'altro ieri"),
+    "nl": ("eergisteren",),
+}
 DAY_AFTER_TOMORROW_BY_LANG: dict[str, tuple[str, ...]] = {
     "pt": ("depois de amanha",),
     "es": ("pasado manana",),
@@ -352,6 +371,8 @@ WEEKDAYS: dict[str, int] = _merge(WEEKDAYS_BY_LANG)
 WEEKDAY_ABBREVIATIONS: dict[str, int] = _merge(WEEKDAY_ABBREVIATIONS_BY_LANG)
 TODAY: tuple[str, ...] = _union(TODAY_BY_LANG)
 TOMORROW: tuple[str, ...] = _union(TOMORROW_BY_LANG)
+YESTERDAY: tuple[str, ...] = _union(YESTERDAY_BY_LANG)
+DAY_BEFORE_YESTERDAY: tuple[str, ...] = _union(DAY_BEFORE_YESTERDAY_BY_LANG)
 DAY_AFTER_TOMORROW: tuple[str, ...] = _union(DAY_AFTER_TOMORROW_BY_LANG)
 
 # Frequent words per language, folded, used to guess the language.

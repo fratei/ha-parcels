@@ -8,7 +8,7 @@ import type { TemplateResult } from "lit";
 import { ParcelsDetailsDialog } from "../src/details-dialog.ts";
 import { normalizeDetails, normalizeSnapshot } from "../src/normalize.ts";
 import type { Parcel, ParcelDetails, Snapshot } from "../src/types.ts";
-import { makeParcel } from "./helpers.ts";
+import { flush, makeParcel } from "./helpers.ts";
 import { listener, renderText } from "./render.ts";
 
 interface DetailsHost {
@@ -20,7 +20,9 @@ interface DetailsHost {
   _details: ParcelDetails | null;
   _renderView(parcel: Parcel): TemplateResult;
   _renderActions(parcel: Parcel): TemplateResult;
+  _renderStatus(): TemplateResult;
   _undoDelivery(): void;
+  _undoMerge(): void;
   _keepInferred(): void;
 }
 
@@ -128,6 +130,81 @@ describe("an automatic merge", () => {
     const host = dialog(merged);
     host._details = loaded("p1", true);
     assert.doesNotMatch(renderText(host._renderView(merged)), /different items/);
+  });
+
+  test("says when its Undo worked, as the notice goes with the merge", async () => {
+    const host = dialog(merged);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    const undo = listener(host._renderView(merged), "Undo the automatic merge of Example Shop");
+    assert.equal(undo, host._undoMerge);
+    (undo as () => void).call(host);
+    assert.doesNotMatch(renderText(host._renderStatus()), /Merge undone/);
+    await flush();
+    assert.deepEqual(calls, [["parcels", "undo_merge", { parcel_id: "p2" }, undefined, false]]);
+    assert.match(renderText(host._renderStatus()), /role="status"> <div class="alert" data-origin-notice>.*Merge undone\./);
+  });
+
+  test("says nothing when its Undo fails", async () => {
+    const host = dialog(merged);
+    host.hass = {
+      callService: async () => {
+        throw new Error("Not merged");
+      },
+    };
+    host._open = true;
+    host._undoMerge();
+    await flush();
+    assert.doesNotMatch(renderText(host._renderStatus()), /Merge undone/);
+  });
+});
+
+describe("possible matches", () => {
+  test("give the order's packages and other deliveries a hint each", () => {
+    const delivery = makeParcel({
+      id: "d1",
+      merchant: "Example Shop",
+      order_numbers: ["A100"],
+      status: "delivered",
+      delivered_at: "2030-03-04T15:00:00+00:00",
+    });
+    const relayed = makeParcel({
+      id: "c1",
+      carrier: "dhl",
+      tracking_number: "JD000000000001",
+      status: "delivered",
+      delivered_at: "2030-03-04T13:00:00+00:00",
+    });
+    const sibling = makeParcel({
+      id: "k1",
+      merchant: "Example Shop",
+      order_numbers: ["A100"],
+      carrier: "dhl",
+      tracking_number: "JD000000000002",
+      status: "out_for_delivery",
+    });
+    const host = dialog(delivery);
+    host.snapshot = {
+      ...host.snapshot!,
+      parcels: [delivery, relayed, sibling],
+      merge_suggestions: [
+        { id: "m1", reason: "relay", merchant: null, day: "2030-03-04", parcel: relayed, candidates: [delivery] },
+        { id: "m2", reason: "same_order", merchant: "Example Shop", day: null, parcel: sibling, candidates: [delivery] },
+      ],
+    };
+    const groups = renderText(host._renderView(delivery)).split('<p class="hint">').slice(1);
+    assert.equal(groups.length, 2);
+    const relayGroup = groups.find((group) => group.includes('data-possible="c1"'));
+    const orderGroup = groups.find((group) => group.includes('data-possible="k1"'));
+    assert.match(relayGroup ?? "", /^Not confirmed: the carrier's e-mails for this delivery don't name an order\./);
+    assert.doesNotMatch(relayGroup ?? "", /data-possible="k1"/);
+    assert.match(orderGroup ?? "", /^Not confirmed: both name the same order, which may come in more than one package\./);
+    assert.doesNotMatch(orderGroup ?? "", /data-possible="c1"/);
   });
 });
 
