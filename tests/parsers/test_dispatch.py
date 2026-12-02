@@ -1865,6 +1865,24 @@ def test_a_stated_pickup_isnt_asked(
             "jusqu'au 24 novembre.",
             MailKind.READY_FOR_PICKUP,
         ),
+        # So does a wait whose own sentence gives its last day, though it
+        # names neither the parcel nor its number.
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Referência RR123456785PT. Aguarda levantamento no Ponto CTT Papelaria "
+            "Sol até 24/11.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Tracking: 1Z999AA10123456784. It is still waiting at the UPS Access "
+            "Point Papelaria Exemplo until 24 November.",
+            MailKind.READY_FOR_PICKUP,
+        ),
         # Without a day to collect it by too, and in a reminder that it still
         # waits: a pickup in the subject is often a survey's template.
         (
@@ -1947,6 +1965,233 @@ def test_pickup_subject_against_the_body(
     message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
     result = parse_message(message, _verdict(message), tz)
     assert (result.parser, result.kind) == (parser, kind)
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "text"),
+    [
+        # A footer about parcels in general.
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Package: 1Z999AA10123456784. Thank you for choosing UPS.\n\nGood to "
+            "know: parcels are ready for pickup at any UPS Access Point for 7 days.",
+        ),
+        # A last day in another sentence, or for a discount.
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Package: 1Z999AA10123456784. Please rate us by 5 December.\n\nGood to "
+            "know: parcels are ready for pickup at any UPS Access Point for 7 days.",
+        ),
+        (
+            "noreply@gls-italy.com",
+            "gls",
+            "Hai ritirato il tuo pacco \u2013 dicci la tua",
+            "Pacco: 12345678913. Il tuo coupon del 10% ti aspetta fino al 30 novembre.",
+        ),
+        (
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Sendung: 00340434618273591202. Vielen Dank für Ihr Vertrauen.\n\nGut "
+            "zu wissen: Sendungen liegen 7 Tage in der Filiale zur Abholung bereit.",
+        ),
+        # An offer for next time.
+        (
+            "noreply@gls-italy.com",
+            "gls",
+            "Hai ritirato il tuo pacco \u2013 dicci la tua",
+            "Pacco: 12345678913. Grazie per averci scelto.\n\nLa prossima volta "
+            "scegli un punto GLS: il tuo pacco ti aspetta fino a 10 giorni.",
+        ),
+        (
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Colis : 12345678912. Merci de votre confiance.\n\nLa prochaine fois, "
+            "choisissez un relais : votre colis vous attend jusqu'à 10 jours.",
+        ),
+        # Past forms.
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Your package 1Z999AA10123456784 had been ready for pickup at the UPS "
+            "Access Point Papelaria Exemplo since Saturday.",
+        ),
+        (
+            "noreply@gls-italy.com",
+            "gls",
+            "Hai ritirato il tuo pacco \u2013 dicci la tua",
+            "Il tuo pacco 12345678913 era disponibile per il ritiro presso il punto "
+            "GLS Tabacchi Esempio.",
+        ),
+        (
+            "noreply@gls-italy.com",
+            "gls",
+            "Hai ritirato il tuo pacco \u2013 dicci la tua",
+            "Il tuo pacco 12345678913 è stato disponibile per il ritiro presso il "
+            "punto GLS Tabacchi Esempio fino al 16 novembre.",
+        ),
+        (
+            "notificaciones@seur.com",
+            "seur",
+            "Recogiste tu pedido \u2013 danos tu opinión",
+            "Tu envío 12345678904321 ha estado disponible para recoger en Pickup "
+            "Tabacos Ejemplo.",
+        ),
+        (
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Votre colis 12345678912 a été disponible au Relais Colis Tabac du "
+            "Centre jusqu'au 16 novembre.",
+        ),
+        # A recap of the delivery to the point.
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Your package 1Z999AA10123456784 was delivered to the UPS Access Point "
+            "Papelaria Exemplo on 14 November.",
+        ),
+        (
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Ihre Sendung 00340434618273591202 wurde am 14.11. in die Packstation "
+            "123 geliefert.",
+        ),
+    ],
+)
+def test_pickup_subject_over_a_wait_that_isnt_now(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, text: str
+) -> None:
+    """Only a present wait for this parcel beats a pickup in the subject."""
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, MailKind.DELIVERED)
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+def test_pickup_subject_over_a_present_perfect_wait(tz: ZoneInfo) -> None:
+    """A parcel that "has been ready since Saturday" still waits."""
+    message = _message(
+        "mcinfo@ups.com",
+        "You collected your parcel \u2013 tell us how it went",
+        text=(
+            "Hello,\n\nYour package 1Z999AA10123456784 has been ready for pickup at "
+            "the UPS Access Point Papelaria Exemplo since Saturday.\n"
+        ),
+    )
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == ("ups", MailKind.READY_FOR_PICKUP)
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "text", "kind"),
+    [
+        # A discount or voucher that waits.
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "Your package 1Z999AA10123456784 is in transit and will be delivered "
+            "tomorrow.\n\nYour 10% discount is still waiting for you.",
+            MailKind.IN_TRANSIT,
+        ),
+        (
+            "noreply@dhl.de",
+            "dhl",
+            "Ihre Sendung 00340434618273591202 ist unterwegs und wird morgen "
+            "zugestellt.\n\nIhr Gutschein wartet noch auf Sie.",
+            MailKind.IN_TRANSIT,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "O objeto RR123456785PT foi entregue hoje às 08:12. O seu desconto de "
+            "10% continua à sua espera.",
+            MailKind.DELIVERED,
+        ),
+        # Another parcel that waits, next to this one's delivery.
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "Your package 1Z999AA10123456784 was delivered today at 08:12. Another "
+            "package is still waiting for you at the UPS Access Point Papelaria "
+            "Exemplo.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "noreply@dhl.de",
+            "dhl",
+            "Eine weitere Sendung wartet noch in der Filiale Hauptstraße 5 auf Sie. "
+            "Ihre Sendung 00340434618273591202 wurde heute um 08:12 Uhr zugestellt.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "notificaciones@seur.com",
+            "seur",
+            "Tu envío 12345678904321 fue entregado hoy a las 08:12. Otro envío sigue "
+            "esperándote en Pickup Tabacos Ejemplo.",
+            MailKind.DELIVERED,
+        ),
+    ],
+)
+def test_a_wait_for_something_else(
+    tz: ZoneInfo, sender: str, parser: str, text: str, kind: MailKind
+) -> None:
+    """A "still waiting for you" counts only when it's about this parcel."""
+    message = _message(sender, "Your delivery", text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, kind)
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text", "kind"),
+    [
+        (
+            "noreply@dhl.de",
+            "Haben Sie vielen Dank, Ihre Sendung wurde zugestellt",
+            "Sendung: 00340434618273591202.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "noreply@dhl.de",
+            "Ihre Sendung",
+            "Haben Sie vielen Dank, Ihre Sendung 00340434618273591202 wurde heute "
+            "um 08:12 Uhr zugestellt.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "noreply@dhl.com",
+            "Je pakket",
+            "Heeft u vragen, je pakket 00340434618273591202 is vandaag om 08:12 "
+            "bezorgd bij de buren.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "mcinfo@ups.com",
+            "Your delivery",
+            "Have your ID ready, your package 1Z999AA10123456784 is waiting for you "
+            "at the UPS Access Point Papelaria Exemplo until 24 November.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+    ],
+)
+def test_a_statement_opening_with_a_verb(
+    tz: ZoneInfo, sender: str, subject: str, text: str, kind: MailKind
+) -> None:
+    """Set phrases opening with a verb, like "Haben Sie vielen Dank, …",
+    state: in a body, or before a comma in a subject, they ask nothing."""
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is kind
     assert result.confidence >= CONFIDENCE_APPLY
 
 

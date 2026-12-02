@@ -58,6 +58,7 @@ from ._phrases import (
     ADDRESS_LABELS,
     ADVERB_ABBREVIATIONS_DOT,
     AUX_CHECKED_KINDS,
+    BEEN_PAIRS,
     COLLECTED_PHRASES,
     COMPANY_INITIALS,
     CONDITIONAL_PHRASES,
@@ -65,6 +66,7 @@ from ._phrases import (
     ETA_LABELS,
     EVENT_LABELS,
     FUTURE_WORDS,
+    GUARDED_READY_PHRASES,
     KIND_EXCLUSIONS,
     KIND_PHRASES,
     MARKETING_WORDS,
@@ -72,6 +74,7 @@ from ._phrases import (
     MESSAGE_WORDS,
     MONTH_ABBREVIATIONS_DOT,
     NEGATION_WORDS,
+    NEXT_TIME_PHRASES,
     NOT_ETA_WORDS,
     NOT_EVENT_WORDS,
     NOT_MERCHANT_WORDS,
@@ -80,13 +83,20 @@ from ._phrases import (
     OPENING_HOURS_WORDS,
     OPTION_WORDS,
     ORDER_LABELS,
+    OTHER_PARCEL_AFTER,
+    OTHER_PARCEL_PAIRS,
+    OTHER_PARCEL_WORDS,
+    PARCEL_COUNTS,
+    PARCEL_NOUNS,
     PAST_WORDS,
     PICKUP_CODE_LABELS,
     PICKUP_HINTS,
     PICKUP_NAME_LABELS,
     PICKUP_POINT_LABELS,
+    PLURAL_DETERMINERS,
     POINT_ABBREVIATIONS,
     POINT_UNIT_WORDS,
+    PROMO_WORDS,
     QUESTION_OPENERS,
     SENDER_SIDE_WORDS,
     STATUS_LABELS,
@@ -249,10 +259,14 @@ _AFTER_MONTH_RE = re.compile(
     _DATE_AHEAD + r"|[0-9]{1,2}(?:st|nd|rd|th)?(?![0-9])(?![^\S\n]*[a-z0-9])"
 )
 _TOKEN_RE = re.compile(r"[a-z0-9']+")
+# A tracking number in a clause: a run with six digits or more, spaces
+# inside it included ("1z 999 aa1 01 2345 6784").
+_NUMBER_RUN_RE = re.compile(r"(?<![a-z0-9])[a-z0-9]*[0-9][a-z0-9]*(?:[ ][0-9]+)*")
 # A question may open after a colon, a bar, a bracket or a dash between
 # spaces: "Kurze Frage: Haben Sie …", "DHL | Heeft u …". A clock's colon
 # doesn't part a clause.
 _PART_SEPARATOR_RE = re.compile(r":(?![0-9])|[|\]]|(?<!\S)-(?!\S)")
+_COMMA_RE = re.compile(r",(?![0-9])")
 # French asks by joining the verb to its subject ("Votre colis a-t-il été
 # retiré", "Avez-vous retiré …") or with "est-ce que".
 _FRENCH_INVERSION_RE = re.compile(
@@ -465,14 +479,17 @@ class _KindMatch:
     decisive: bool = False
     # Delivered to a locker or a shop, where it waits for the user.
     left: bool = False
+    # A ``GUARDED_READY_PHRASES`` wording, kept only about this parcel.
+    guarded: bool = False
 
 
 @lru_cache(maxsize=64)
 def _kind_regexes(
     spec: CarrierSpec,
-) -> tuple[tuple[MailKind, re.Pattern[str], bool], ...]:
-    """Return (kind, regex, decisive): the shared phrases with the carrier's,
-    then the carrier's decisive phrases.
+) -> tuple[tuple[MailKind, re.Pattern[str], bool, bool], ...]:
+    """Return (kind, regex, decisive, guarded): the shared phrases with the
+    carrier's, the guarded pickup phrases, then the carrier's decisive
+    phrases.
     """
     extra: dict[MailKind, list[str]] = {}
     for kind, phrase in spec.phrases:
@@ -481,16 +498,21 @@ def _kind_regexes(
     for kind, phrase in spec.decisive:
         decisive.setdefault(kind, []).append(phrase)
     kinds = (*KIND_PHRASES, *(kind for kind in extra if kind not in KIND_PHRASES))
+    guarded = frozenset(GUARDED_READY_PHRASES)
+
+    def shared(kind: MailKind) -> tuple[str, ...]:
+        phrases = KIND_PHRASES.get(kind, ())
+        if kind is MailKind.READY_FOR_PICKUP:
+            phrases = tuple(phrase for phrase in phrases if phrase not in guarded)
+        return (*phrases, *extra.get(kind, ()))
+
     return (
+        *((kind, phrase_regex(shared(kind)), False, False) for kind in kinds),
+        (MailKind.READY_FOR_PICKUP, phrase_regex(GUARDED_READY_PHRASES), False, True),
         *(
-            (
-                kind,
-                phrase_regex((*KIND_PHRASES.get(kind, ()), *extra.get(kind, ()))),
-                False,
-            )
-            for kind in kinds
+            (kind, phrase_regex(tuple(found)), True, False)
+            for kind, found in decisive.items()
         ),
-        *((kind, phrase_regex(tuple(found)), True) for kind, found in decisive.items()),
     )
 
 
@@ -579,15 +601,19 @@ def _clause(
     return clause_start, limit
 
 
-def _asked(s: str, text: str, clause_start: int, start: int) -> bool:
+def _asked(s: str, text: str, clause_start: int, start: int, *, opener: bool) -> bool:
     """Return True when the clause before ``start`` asks a question.
 
-    Subjects ask without a question mark: "Haben Sie Ihr Paket abgeholt,
-    dann bewerten Sie uns", "Heeft u uw pakket opgehaald", "Have you
-    collected your parcel, rate us", "Votre colis a-t-il été retiré",
-    "¿Ya recogiste tu pedido". The question opens the clause, or its part
-    after a colon, a bar or a dash ("Kurze Frage: Haben Sie …"); a
-    statement puts its subject first ("Sie haben Ihr Paket abgeholt, …").
+    A clause opened by "¿" asks. With ``opener`` (a subject's delivery or
+    pickup), so does one that opens with a verb and its subject, without a
+    question mark: "Haben Sie Ihr Paket abgeholt, dann bewerten Sie uns",
+    "Heeft u uw pakket opgehaald", "Have you collected your parcel, rate
+    us", "Votre colis a-t-il été retiré". The question opens the clause, or
+    its part after a colon, a bar or a dash ("Kurze Frage: Haben Sie …"),
+    and holds the status itself: after a comma, the status is told ("Haben
+    Sie vielen Dank, Ihre Sendung wurde zugestellt", "Heeft u vragen, je
+    pakket is bezorgd"). A statement puts its subject first ("Sie haben
+    Ihr Paket abgeholt, …").
     """
     part = clause_start
     for separator in _PART_SEPARATOR_RE.finditer(s, clause_start, start):
@@ -601,6 +627,8 @@ def _asked(s: str, text: str, clause_start: int, start: int) -> bool:
             # The clause was cut at its length limit: where it opens is unknown.
             return False
         after_line = before == "\n"
+    if not opener or _COMMA_RE.search(s, part, start):
+        return False
     if _FRENCH_INVERSION_RE.search(s, part, start):
         return True
     tokens = _TOKEN_RE.finditer(s, part)
@@ -652,13 +680,21 @@ def _match_ok(
     match: _KindMatch,
     exclusions: list[tuple[int, int]],
     lang: str | None = None,
+    *,
+    subject: bool = False,
 ) -> bool:
     if any(a <= match.start and match.end <= b for a, b in exclusions):
         return False
     clause_start, clause_end = _clause(s, text, match.start, match.end, lang)
     if clause_end < len(s) and s[clause_end] == "?":
         return False
-    if _asked(s, text, clause_start, match.start):
+    if _asked(
+        s,
+        text,
+        clause_start,
+        match.start,
+        opener=subject and match.kind is MailKind.DELIVERED,
+    ):
         return False
     # A condition may share its last word with the match: "si vous" in "si
     # vous avez retiré", "if you" in "if you picked up".
@@ -686,18 +722,30 @@ def _match_ok(
 
 
 def _kind_matches(
-    s: str, text: str, spec: CarrierSpec, lang: str | None = None
+    s: str,
+    text: str,
+    spec: CarrierSpec,
+    lang: str | None = None,
+    *,
+    subject: bool = False,
 ) -> list[_KindMatch]:
     """Find the status phrases in folded text, minus hypothetical ones.
 
     ``text`` is the unfolded text ``s`` was folded from, and ``lang`` its
-    language.
+    language. ``subject`` tells an e-mail's subject from its body.
     """
-    found = [
-        _KindMatch(kind, match.start(), match.end(), decisive=decisive)
-        for kind, regex, decisive in _kind_regexes(spec)
-        for match in regex.finditer(s)
-    ]
+    found: list[_KindMatch] = []
+    for kind, regex, decisive, guarded in _kind_regexes(spec):
+        for match in regex.finditer(s):
+            if guarded and not _about_this_parcel(
+                s, *_clause(s, text, match.start(), match.end(), lang), points=True
+            ):
+                continue
+            found.append(
+                _KindMatch(
+                    kind, match.start(), match.end(), decisive=decisive, guarded=guarded
+                )
+            )
     collected = phrase_regex((*COLLECTED_PHRASES, *spec.collected))
     found += [
         _KindMatch(MailKind.DELIVERED, match.start(), match.end(), collected=True)
@@ -722,7 +770,9 @@ def _kind_matches(
     }
     result: list[_KindMatch] = []
     for match in kept:
-        if not _match_ok(s, text, match, exclusions.get(match.kind, []), lang):
+        if not _match_ok(
+            s, text, match, exclusions.get(match.kind, []), lang, subject=subject
+        ):
             continue
         if match.decisive:
             result.append(match)
@@ -744,10 +794,68 @@ def _kind_matches(
             match = _KindMatch(
                 MailKind.READY_FOR_PICKUP, match.start, match.end, left=True
             )
-            if not _match_ok(s, text, match, exclusions.get(match.kind, []), lang):
+            if not _match_ok(
+                s, text, match, exclusions.get(match.kind, []), lang, subject=subject
+            ):
                 continue
         result.append(match)
-    return result
+    # A guarded wording next to a delivery is another parcel's, or an offer:
+    # "Your package was delivered. Another one is still waiting for you".
+    delivered = {
+        s.rfind("\n", 0, m.start) for m in result if m.kind is MailKind.DELIVERED
+    }
+    return [
+        m for m in result if not (m.guarded and s.rfind("\n", 0, m.start) in delivered)
+    ]
+
+
+def _about_this_parcel(s: str, start: int, end: int, *, points: bool) -> bool:
+    """Return True when the clause ``s[start:end]`` is about the e-mail's parcel.
+
+    It names one parcel ("o objeto", "your package", "Ihre Sendung") or a
+    tracking number or, with ``points``, a pickup point. A clause about a
+    discount, a voucher or another parcel ("Another package is still
+    waiting for you", "Eine weitere Sendung wartet noch") never is.
+    """
+    named = _names_parcel(s, start, end)
+    if named is not None:
+        return named
+    numbers = _NUMBER_RUN_RE.finditer(s, start, end)
+    if any(sum(c.isdigit() for c in run.group(0)) >= 6 for run in numbers):
+        return True
+    return points and bool(phrase_regex(PICKUP_HINTS).search(s, start, end))
+
+
+def _names_parcel(s: str, start: int, end: int) -> bool | None:
+    """Return whether the clause ``s[start:end]`` names the e-mail's parcel.
+
+    True when it names one parcel, False when it's about a discount, a
+    voucher or another parcel, and None when it names neither.
+    """
+    words = list(_TOKEN_RE.finditer(s, start, end))
+    if any(word.group(0) in PROMO_WORDS for word in words):
+        return False
+    hints = [
+        match.span() for match in phrase_regex(PICKUP_HINTS).finditer(s, start, end)
+    ]
+    named = False
+    for index, word in enumerate(words):
+        token = word.group(0)
+        if token not in PARCEL_NOUNS or any(a <= word.start() < b for a, b in hints):
+            continue
+        before = tuple(
+            "#" if w.group(0).isdigit() else w.group(0)
+            for w in words[max(0, index - 2) : index]
+        )
+        if before in OTHER_PARCEL_PAIRS or any(t in OTHER_PARCEL_WORDS for t in before):
+            return False
+        after = words[index + 1].group(0) if index + 1 < len(words) else ""
+        if after in OTHER_PARCEL_AFTER and before and before[-1] in PARCEL_COUNTS:
+            return False
+        if token == "colis" and before and before[-1] in PLURAL_DETERMINERS:
+            continue
+        named = True
+    return True if named else None
 
 
 def _best(matches: list[_KindMatch]) -> _KindMatch:
@@ -815,18 +923,49 @@ def _still_waiting(
     vous attend au Relais Colis …": the body says where the parcel waits,
     and nothing of a collection. A subject is often a survey's template, or
     a question that lost its mark ("Já levantou a sua encomenda"), so the
-    body's own news wins. A wait the body puts in the past ("Votre colis
-    était disponible en relais") leaves the subject's pickup standing.
+    body's own news wins, when it's a present statement about this parcel
+    or gives its own last day to collect.
     """
     if any(m.kind is MailKind.DELIVERED for m in body):
         return None
-    return next(
-        (
-            m
-            for m in sentences
-            if m.kind is MailKind.READY_FOR_PICKUP and (m.left or not _waited(doc, m))
-        ),
-        None,
+    return next((m for m in sentences if _waits_now(doc, m)), None)
+
+
+def _waits_now(doc: _Doc, match: _KindMatch) -> bool:
+    """Return True when a pickup sentence says that this parcel waits now.
+
+    A recap of the delivery to the point ("was delivered to the UPS Access
+    Point"), a wait in the past ("was ready", "a été disponible en relais"),
+    a rule for all parcels ("parcels are ready for pickup for 7 days") and
+    an offer for next time ("Next time, choose an Access Point: your
+    package waits for you there") leave the subject's pickup standing.
+    """
+    if match.kind is not MailKind.READY_FOR_PICKUP or match.left:
+        return False
+    s = doc.folded
+    clause_start, clause_end = _clause(
+        s, doc.text, match.start, match.end, doc.language
+    )
+    if not _about_this_parcel(
+        s, clause_start, clause_end, points=False
+    ) and not _waits_until(doc, clause_start, clause_end):
+        return False
+    if _waited(doc, match):
+        return False
+    line_start = s.rfind("\n", 0, match.start) + 1
+    return not phrase_regex(NEXT_TIME_PHRASES).search(s, line_start, match.start)
+
+
+def _waits_until(doc: _Doc, start: int, end: int) -> bool:
+    """Return True when a clause gives its own last day to collect.
+
+    "Aguarda levantamento no Cacifo … até 05/12" tells of this parcel's
+    wait, though it names neither the parcel nor its number. A clause about
+    a discount, a voucher or another parcel never does.
+    """
+    return (
+        _names_parcel(doc.folded, start, end) is not False
+        and _deadline(doc, start, end) is not None
     )
 
 
@@ -835,7 +974,11 @@ def _waited(doc: _Doc, match: _KindMatch) -> bool:
     clause_start, _end = _clause(
         doc.folded, doc.text, match.start, match.end, doc.language
     )
-    for token in reversed(_tokens_before(doc.folded, clause_start, match.start)[-8:]):
+    tokens = _tokens_before(doc.folded, clause_start, match.start)[-8:]
+    for index in range(len(tokens) - 1, -1, -1):
+        token = tokens[index]
+        if index and (tokens[index - 1], token) in BEEN_PAIRS:
+            return True
         if token in WAITS_WORDS:
             return False
         if token in WAITED_WORDS:
@@ -845,7 +988,9 @@ def _waited(doc: _Doc, match: _KindMatch) -> bool:
 
 def _decide_kind(doc: _Doc, spec: CarrierSpec) -> tuple[_Decision, list[_KindMatch]]:
     """Pick the e-mail's kind from the subject, a status label or the body."""
-    subject_matches = _kind_matches(doc.fsubject, doc.subject, spec, doc.language)
+    subject_matches = _kind_matches(
+        doc.fsubject, doc.subject, spec, doc.language, subject=True
+    )
     body = _kind_matches(doc.folded, doc.text, spec, doc.language)
     progress = _progress_lines(doc, body)
     body = [m for m in body if doc.line_index(m.start) not in progress]
@@ -1134,7 +1279,7 @@ def _anchor_eta(doc: _Doc, matches: list[_KindMatch]) -> Eta | None:
         if eta is not None:
             return eta
     for match in _kind_matches(
-        doc.fsubject, doc.subject, CarrierSpec("", ()), doc.language
+        doc.fsubject, doc.subject, CarrierSpec("", ()), doc.language, subject=True
     ):
         if match.kind in (MailKind.OUT_FOR_DELIVERY, MailKind.IN_TRANSIT):
             eta = parse_eta(doc.subject[match.start :], doc.date, doc.tz, doc.language)
@@ -1162,10 +1307,14 @@ def _window(doc: _Doc) -> tuple[time | None, time | None] | None:
     return None
 
 
-def _deadline(doc: _Doc) -> date | None:
-    """Find the last day to collect a parcel ("até 24/11", "bis 24.11.")."""
+def _deadline(doc: _Doc, start: int = 0, end: int | None = None) -> date | None:
+    """Find the last day to collect a parcel ("até 24/11", "bis 24.11.").
+
+    With ``start`` and ``end``, only a deadline's word between them counts.
+    """
     latest = doc.today + timedelta(days=MAX_DEADLINE_DAYS)
-    for word in phrase_regex(DEADLINE_WORDS).finditer(doc.folded):
+    stop = len(doc.folded) if end is None else end
+    for word in phrase_regex(DEADLINE_WORDS).finditer(doc.folded, start, stop):
         index = doc.line_index(word.start())
         line_end = doc.line(index)[1]
         eta = parse_eta(doc.text[word.end() : line_end], doc.date, doc.tz, doc.language)
@@ -1393,12 +1542,38 @@ def _time_after(
     return _event_clock(found)
 
 
-def _datetime_in_line(doc: _Doc, start: int, end: int) -> datetime | None:
+_Spans = list[tuple[int, int]]
+
+
+def _within(spans: _Spans, pos: int) -> bool:
+    return any(low <= pos < high for low, high in spans)
+
+
+def _own_clauses(doc: _Doc, decision: _Decision, matches: list[_KindMatch]) -> _Spans:
+    """Return the clauses of the matches that report the e-mail's kind."""
+    return [
+        _clause(doc.folded, doc.text, match.start, match.end, doc.language)
+        for match in matches
+        if match.kind is decision.kind
+    ]
+
+
+def _datetime_in_line(
+    doc: _Doc, start: int, end: int, own: _Spans | None = None
+) -> datetime | None:
+    """Return a day and its clock said on the line ``start:end``.
+
+    With ``own``, the clauses that report the e-mail's kind, "yesterday" and
+    "the day before yesterday" count only inside them: "Tentámos ontem às
+    18:40. O objeto foi entregue hoje" is today's delivery.
+    """
     for found in _EVENT_DATE_RE.finditer(doc.folded, start, end):
         if _not_event(doc, max(start, found.start() - 30), found.start()):
             continue
-        day = _event_date(doc, found)
         relative = bool(found["before"] or found["yesterday"])
+        if relative and own is not None and not _within(own, found.start()):
+            continue
+        day = _event_date(doc, found)
         clock = _time_after(doc, found.end(), end, tight=relative)
         if day is None or clock is None:
             continue
@@ -1417,17 +1592,25 @@ def _date_only_in_line(doc: _Doc, start: int, end: int) -> date | None:
     return None
 
 
-def _clock_day(doc: _Doc, start: int, end: int) -> date:
+def _clock_day(doc: _Doc, start: int, end: int, *, own: bool = True) -> date | None:
     """Return the day of a clock said without a date, at ``start:end``.
 
     Today, unless the clock's clause starts with yesterday or says it right
     after the clock, and doesn't say today: "Yesterday, your parcel was
     delivered at 18:40", "delivered at 6:40 PM yesterday". Days are the
-    sender's, see ``_Doc.sender_today``.
+    sender's, see ``_Doc.sender_today``. Unless ``own``, the clock is
+    outside the clauses that report the e-mail's kind; when its clause says
+    yesterday, it's another event's, and None is returned: "We tried
+    yesterday at 18:40. Your package was delivered today."
     """
     low, high = _clause(doc.folded, doc.text, start, end, doc.language)
     if found := _TODAY_RE.search(doc.folded, low, high):
         return _day_word_today(doc, found[0])
+    if not own and any(
+        (found["before"] or found["yesterday"]) and _event_date(doc, found)
+        for found in _EVENT_DATE_RE.finditer(doc.folded, low, high)
+    ):
+        return None
     places = [_CLAUSE_START_RE.match(doc.folded, low).end()]
     if after := _DAY_AFTER_CLOCK_RE.match(doc.folded, end, high):
         places.append(after.end())
@@ -1442,7 +1625,7 @@ def _clock_day(doc: _Doc, start: int, end: int) -> date:
     return doc.sender_today
 
 
-def _time_only_in_line(doc: _Doc, start: int, end: int) -> datetime | None:
+def _time_only_in_line(doc: _Doc, start: int, end: int, own: _Spans) -> datetime | None:
     window = parse_time_window(doc.text[start:end])
     if window is not None and window[0] and window[1]:
         return None
@@ -1457,7 +1640,11 @@ def _time_only_in_line(doc: _Doc, start: int, end: int) -> datetime | None:
             continue
         clock = _event_clock(found)
         if clock is not None:
-            day = _clock_day(doc, found.start(), found.end())
+            day = _clock_day(
+                doc, found.start(), found.end(), own=_within(own, found.start())
+            )
+            if day is None:
+                continue
             value = datetime.combine(day, clock, tzinfo=doc.tz)
             if _in_range(doc, value):
                 return value
@@ -1476,10 +1663,15 @@ def _kind_lines(doc: _Doc, decision: _Decision, matches: list[_KindMatch]) -> li
     return lines[:MAX_KIND_LINES]
 
 
-def _event_time(doc: _Doc, kind: MailKind, lines: list[int]) -> datetime | None:
+def _event_time(
+    doc: _Doc, kind: MailKind, lines: list[int], own: _Spans
+) -> datetime | None:
     """Return when the reported event happened, when the e-mail says so.
 
-    ``lines`` are the lines that report the e-mail's kind, best first.
+    ``lines`` are the lines that report the e-mail's kind, best first, and
+    ``own`` the clauses that report it: an earlier day said elsewhere on
+    those lines is another event's. A labelled line ("Data de entrega:")
+    is the event's own.
     """
     nearby: list[int] = []
     for index in lines:
@@ -1495,7 +1687,9 @@ def _event_time(doc: _Doc, kind: MailKind, lines: list[int]) -> datetime | None:
     ]
     for index in [*nearby, *labelled]:
         start, end = doc.line(index)
-        if value := _datetime_in_line(doc, start, end):
+        if value := _datetime_in_line(
+            doc, start, end, None if index in labelled else own
+        ):
             return value
     for index in labelled:
         start, end = doc.line(index)
@@ -1520,7 +1714,7 @@ def _event_time(doc: _Doc, kind: MailKind, lines: list[int]) -> datetime | None:
     if kind in _EVENT_KINDS:
         for index in lines:
             start, end = doc.line(index)
-            if value := _time_only_in_line(doc, start, end):
+            if value := _time_only_in_line(doc, start, end, own):
                 return value
     return None
 
@@ -2087,7 +2281,12 @@ def parse_with_spec(
         eta = _eta(doc, kind, matches)
         if kind in WEAK_KINDS and eta is not None and eta.start == eta.end == doc.today:
             kind = MailKind.OUT_FOR_DELIVERY
-        event_time = _event_time(doc, kind, _kind_lines(doc, decision, matches))
+        event_time = _event_time(
+            doc,
+            kind,
+            _kind_lines(doc, decision, matches),
+            _own_clauses(doc, decision, matches),
+        )
         pickup_point = _pickup_point(doc, kind)
     merchant = _merchant(doc, spec)
     if kind is MailKind.CODE:

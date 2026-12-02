@@ -488,6 +488,185 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
     ),
 }
 
+# Ready-for-pickup wordings added after 0.1.27. They fit a discount, a
+# voucher or another parcel as well as this one ("Your 10% discount is still
+# waiting for you", "Eine weitere Sendung wartet noch in der Filiale"), so
+# they count only in a clause about this parcel, and not on the line of a
+# delivery.
+GUARDED_READY_PHRASES: Final[tuple[str, ...]] = (
+    "continua a tua espera",
+    "continua a sua espera",
+    "sigue esperandote",
+    "te sigue esperando",
+    "is still waiting for you",
+    "is waiting at the access point",
+    "is still waiting at the access point",
+    "is waiting at the ups access point",
+    "is still waiting at the ups access point",
+    "is waiting at the pickup point",
+    "is still waiting at the pickup point",
+    "is waiting at the parcel shop",
+    "is still waiting at the parcel shop",
+    "is waiting at the parcelshop",
+    "is still waiting at the parcelshop",
+    "is waiting at the parcel locker",
+    "is still waiting at the parcel locker",
+    "is waiting at the collection point",
+    "is still waiting at the collection point",
+    "wartet noch auf sie",
+    "wartet in der packstation",
+    "wartet noch in der packstation",
+    "wartet in der filiale",
+    "wartet noch in der filiale",
+    "wartet im paketshop",
+    "wartet noch im paketshop",
+    "disponible au relais",
+    "disponible en relais",
+    "disponible dans votre relais",
+    "ligt nog klaar",
+    "ligt nog voor je klaar",
+)
+# One parcel, named in a clause: "o objeto", "your package", "Ihre Sendung".
+# Plurals are left out: "parcels are ready for pickup for 7 days" is a rule.
+PARCEL_NOUNS: Final[frozenset[str]] = frozenset(
+    {
+        "objeto",
+        "objecto",
+        "encomenda",
+        "envio",
+        "volume",
+        "pacote",
+        "paquete",
+        "pedido",
+        "package",
+        "parcel",
+        "shipment",
+        "sendung",
+        "paket",
+        "packchen",
+        "colis",
+        "envoi",
+        "pacco",
+        "spedizione",
+        "pakket",
+        "zending",
+        "pakje",
+    }
+)
+# French "colis" is also the plural: "vos colis sont disponibles en relais".
+PLURAL_DETERMINERS: Final[frozenset[str]] = frozenset(
+    {"vos", "les", "des", "tes", "ces", "mes", "nos", "leurs", "plusieurs"}
+)
+# Before a parcel noun, these make it another parcel than the e-mail's:
+# "Another package is still waiting", "Eine weitere Sendung wartet noch".
+OTHER_PARCEL_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "another",
+        "other",
+        "more",
+        "next",
+        "outra",
+        "outro",
+        "proxima",
+        "proximo",
+        "otro",
+        "otra",
+        "autre",
+        "prochain",
+        "prochaine",
+        "weitere",
+        "weiterer",
+        "weiteres",
+        "weiteren",
+        "ander",
+        "andere",
+        "anderen",
+        "anderes",
+        "nachste",
+        "nachsten",
+        "nachstes",
+        "altro",
+        "altra",
+        "prossimo",
+        "prossima",
+        "volgende",
+    }
+)
+# "#" stands for a number: "Tem mais 1 encomenda à sua espera".
+OTHER_PARCEL_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("mais", "uma"),
+        ("mais", "um"),
+        ("mais", "#"),
+        ("noch", "ein"),
+        ("noch", "eine"),
+        ("noch", "einen"),
+        ("noch", "#"),
+        ("nog", "een"),
+        ("nog", "#"),
+        ("encore", "un"),
+        ("encore", "une"),
+        ("encore", "#"),
+        ("ancora", "un"),
+        ("ancora", "una"),
+        ("ancora", "#"),
+    }
+)
+# After a counted parcel noun, these make it another parcel too: "Tienes 1
+# envío más que sigue esperándote".
+OTHER_PARCEL_AFTER: Final[frozenset[str]] = frozenset({"mas"})
+PARCEL_COUNTS: Final[frozenset[str]] = frozenset({"#", "un", "una", "uno"})
+# A clause about a discount or a voucher is not about a parcel: "Your 10%
+# discount is still waiting for you", "Ihr Gutschein wartet noch auf Sie".
+PROMO_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "desconto",
+        "descontos",
+        "cupao",
+        "cupom",
+        "promocao",
+        "descuento",
+        "descuentos",
+        "cupon",
+        "cupones",
+        "promocion",
+        "oferta",
+        "discount",
+        "discounts",
+        "voucher",
+        "vouchers",
+        "coupon",
+        "coupons",
+        "promo",
+        "promotion",
+        "gutschein",
+        "gutscheine",
+        "rabatt",
+        "rabattcode",
+        "angebot",
+        "offre",
+        "reduction",
+        "sconto",
+        "promozione",
+        "offerta",
+        "korting",
+        "kortingscode",
+        "kortingsbon",
+        "aanbieding",
+    }
+)
+# A line that offers a pickup point for another time doesn't say this parcel
+# waits: "Next time, choose an Access Point: your package waits for you".
+NEXT_TIME_PHRASES: Final[tuple[str, ...]] = (
+    "proxima vez",
+    "prochaine fois",
+    "next time",
+    "nachstes mal",
+    "nachsten mal",
+    "prossima volta",
+    "volgende keer",
+)
+
 # "Scheduled delivery" notices of delivery-planning services (UPS My Choice,
 # FedEx Delivery Manager): the parcel is in transit and has a delivery day.
 # Only the carriers that send such notices use them.
@@ -787,6 +966,37 @@ WAITED_WORDS: Final[frozenset[str]] = frozenset(
         "aspettava",
         "stond",
         "wachtte",
+        "era",
+        "eram",
+        "eran",
+        "erano",
+        "ficou",
+        "ficaram",
+        "ficado",
+        "tinha",
+        "tinham",
+    }
+)
+# "Been" after a past or perfect auxiliary: a wait that is over ("had been
+# ready", "ha estado disponible", "a été disponible", "è stato
+# disponibile"). English "has been ready … since Saturday" still waits, so
+# "has" is left out. Pairs, so that Spanish "a estado" ("to status") isn't one.
+BEEN_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("had", "been"),
+        ("ha", "estado"),
+        ("han", "estado"),
+        ("habia", "estado"),
+        ("habian", "estado"),
+        ("a", "ete"),
+        ("ont", "ete"),
+        ("avait", "ete"),
+        ("avaient", "ete"),
+        ("e", "stato"),
+        ("e", "stata"),
+        ("sono", "stati"),
+        ("sono", "state"),
+        ("hatte", "gewesen"),
     }
 )
 # Present forms that keep the wait current: the look back stops there ("which

@@ -74,17 +74,21 @@ api.parcel.app, which Parcels contacts itself with your API key.
   another package's: one that the order's e-mails or another of its
   packages name, and that the package doesn't hold. Nor does it when
   another package may hold the items: one of the order, or of no order and
-  naming its shop, delivered or out for delivery that day by the delivery's
-  carrier (by any, when the delivery names none), whose items Parcels
-  doesn't know or hold them by their words. That last rule doesn't count
-  when the package's own news had already marked it delivered or returned
-  when the delivery was sent, or when the package is the order itself,
-  known only from the order's e-mails. A delivery whose items fit none of
-  the order's packages is suggested in **Needs review** with the order's
-  only package, or, of several, the only one open when it was sent, unless
-  one of its items may be another package's in that way: then it isn't
-  suggested, in whatever order Parcels reads the e-mails. Once you put a
-  delivery with one package, it stays there.
+  naming its shop, by the delivery's carrier (or by any, when the carrier
+  of either isn't known), first heard of before the delivery was sent,
+  whose items Parcels doesn't know or hold them by their words, and that
+  was delivered or out for delivery that day, or delivered the day before,
+  as a shop may tell of a delivery late in the day the next morning, or
+  that was still out for delivery, and not yet archived, when the delivery
+  was sent, whatever day it went out. Another package that may hold the
+  items doesn't count when the package's own news had already marked it
+  delivered or returned when the delivery was sent, or when the package is
+  the order itself, known only from the order's e-mails. A delivery whose
+  items fit none of the order's packages is suggested in **Needs review**
+  with the order's only package, or, of several, the only one open when it
+  was sent, unless one of its items may be another package's in that way:
+  then it isn't suggested, in whatever order Parcels reads the e-mails.
+  Once you put a delivery with one package, it stays there.
   Once you keep it apart from one, with **Keep apart** or by moving it to a
   new parcel, it stays apart, and Parcels suggests it for the others.
   Parcels checks its guesses about an order's delivery again at every mail
@@ -96,7 +100,14 @@ api.parcel.app, which Parcels contacts itself with your API key.
   delivery goes where the rules above put it: **Needs review** may at once
   suggest it with that same package, as for any delivery whose items fit
   none of the order's packages.
-  Placeholders such as "item 1" aren't items. As the local AI may misread
+  Placeholders such as "item 1" aren't items. Nor, when Parcels compares
+  items, is a title that two orders with nothing in common share, as a
+  shop's "buy it again" suggestion read as an item, or an item bought
+  again: it doesn't tell packages apart. A package whose titles are all
+  such ones counts as one without items, so a delivery that names another
+  item may join it and show it delivered while it's on its way: in the
+  package's **E-mails**, select **Move to a new parcel** on the delivery's
+  row. As the local AI may misread
   items, its reading of a delivery with other items updates the order's
   package that the order's own news sent out for delivery, when only one fits
   and their carriers don't differ, marked as a guess. Another delivery or
@@ -141,8 +152,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
   other items than the order's parcels is about another of its packages: it
   gets a parcel of its own, shown as cancelled, and the order's parcel keeps
   its status, so it can show as late once its expected day has passed. A
-  title cut short ("…") counts as the full title it starts with when it keeps
-  at least 12 characters. Merges that rely on a guess
+  title that a longer one starts with, cut short ("…") or not, counts as that
+  title when it keeps at least 12 characters, also when one e-mail lists
+  both: "Vela Exemplo" and "Vela Exemplo Grande" are one item. Merges that
+  rely on a guess
   (same shop, matching dates, only one candidate) are marked, and you can undo
   them. The parcel's details say so when the e-mails a guess joined list
   other items than the rest of its e-mails, as when the local AI misread
@@ -263,7 +276,16 @@ api.parcel.app, which Parcels contacts itself with your API key.
     lists it after the news that set the status, or it's from a later day.
 
   An e-mail's news counts from when the e-mail was sent, unless it gives an
-  earlier time. A carrier's e-mail that says the parcel was delivered on an
+  earlier time: a day with its time on a line that tells the news or the
+  next one, as in "foi entregue ontem às 18:40", or on a line that a label
+  opens, as in "Data de entrega: 26/11/2026 18:40" or "Delivered:
+  yesterday at 18:40". "Yesterday" or "the day before yesterday" with a
+  time counts only in the sentence or clause that tells the news, or after
+  such a label: in "Tentámos entregar ontem às 18:40. O objeto … foi
+  entregue hoje", 18:40 is the attempt's, and the delivery takes the
+  e-mail's time. A date with its time, as in "a 26/11 às 18:40", counts
+  anywhere on those lines, also in another sentence. A carrier's e-mail
+  that says the parcel was delivered on an
   earlier day, without the time, puts the delivery on that day, up to 30
   days back, and its details show the day without a time. The day must be
   said with the delivery's words: right after them, as in "foi entregue a
@@ -272,15 +294,20 @@ api.parcel.app, which Parcels contacts itself with your API key.
   for "yesterday" and "the day before yesterday", opening the sentence, as
   in "Gestern wurde Ihr Paket zugestellt". A date that opens the sentence,
   as in "On 26 November, your package was delivered", a day after a label,
-  as in "Entregue em: 26/11/2026" or "Bezorgd: gisteren 18:40", and one
+  as in "Entregue em: 26/11/2026" or "Bezorgd: gisteren", and one
   more than 30 days back don't count: the delivery then takes the e-mail's
   time, as one said without a day does, so a recent e-mail about an older
-  delivery shows the parcel delivered on the e-mail's day. A carrier's
+  delivery shows the parcel delivered on the e-mail's day. A time that a
+  dash and a number follow, as in "18:40 - 1Z…", doesn't count either: the
+  delivery's day then counts without its time, as in "was delivered
+  yesterday at 18:40 - 1Z…", or not at all, as after a label. A carrier's
   days count on its own calendar. Its address decides first: SEUR,
   Correos Express, Nacex and
   InPost Spain count on Madrid's, GLS Italy on Rome's, and an address
   ending in .pt, .es, .fr, .be, .lu, .de, .at, .ch, .it or .nl on that
-  country's, whatever language the e-mail is in. Otherwise, "today",
+  country's, whatever language the e-mail is in: a SEUR e-mail in
+  Portuguese, or one from MRW's .es address, counts on Madrid's.
+  Otherwise, "today",
   "yesterday" and "the day before yesterday" count by their own language,
   and other days by the e-mail's: Lisbon's for Portuguese, Madrid's for
   Spanish, and Paris's, Berlin's, Rome's and Amsterdam's for French,
@@ -2223,7 +2250,7 @@ actions:
   places such e-mails again by the rules in **Each parcel once** in
   [What it does](#what-it-does): the delivery joins the order's package
   when that package holds each of its items by their words and no other
-  package that day may hold them; otherwise it's suggested with the
+  package may hold them; otherwise it's suggested with the
   package in **Needs review**, unless one of its items may be another
   package's.
   That fires no events, and devices that showed the parcels that day
@@ -2285,7 +2312,10 @@ actions:
   "ontem à tarde, às 18:40", "às 18:40 de ontem", "ayer por la tarde a
   las 18:40", "yesterday evening at 6:40 pm" or "gestern Abend um 18:40
   Uhr", and such a survey waits in **Needs review**, where **Accept** puts
-  the delivery yesterday at 18:40. Yesterday is the day
+  the delivery yesterday at 18:40. Only the delivery's own sentence or
+  clause, or a line that a label such as "Delivered:" opens, dates it so:
+  in "Tentámos entregar ontem às 18:40. O objeto … foi entregue hoje",
+  18:40 is the attempt's. Yesterday is the day
   before the e-mail's day on the carrier's calendar, as **Statuses** in
   [What it does](#what-it-does) says. Parcels doesn't read "anoche" or
   "last night" that way yet, nor a time written with a dot and without
@@ -2297,29 +2327,68 @@ actions:
   "Recogiste tu pedido…", "Retiraste tu paquete…", "Vous avez retiré
   votre colis : donnez votre avis" or "Votre colis a bien été retiré…" for
   a survey. After the update, such an e-mail marks its parcel delivered.
+  The Portuguese "Levantou…" and "Recolheu…" do so only over a text that
+  tells the pickup, as in "O objeto … foi levantado hoje": Parcels doesn't
+  read them as a pickup by themselves, so over a text without a status
+  such an e-mail waits in **Needs review**, where you can select
+  **Dismiss**, and over one that recalls the delivery to the point or says
+  the parcel waited there, the parcel stays waiting for pickup. Then
+  select **Mark delivered** in the parcel's details.
   A subject that only asks, as in "Se já levantou a sua encomenda,
   diga-nos o que achou", "Si vous avez retiré votre colis, donnez votre
-  avis", one ending in a question mark, or one that opens with its verb,
-  as in "Haben Sie Ihr Paket abgeholt, dann bewerten Sie uns", "Heeft u
-  uw pakket opgehaald, beoordeel ons dan" or "Have you collected your
-  parcel, then rate us", doesn't by itself. No pickup subject does over a
-  text that says the parcel still waits or is ready to collect, with or
-  without the last day to collect it, reminders included, as in
-  "continua à sua espera", "sigue esperándote", "is still waiting at the
-  UPS Access Point", "wartet noch in der Packstation … auf Sie", "ligt nog
-  klaar" or "disponible au Relais Colis". A text that only says the
-  parcel waited there, as in "était disponible en relais" or "was ready
-  for pickup", leaves the subject's pickup standing. Portuguese and
+  avis", one ending in a question mark, or one that opens with its verb
+  and asks about the pickup or the delivery itself, before any comma, as
+  in "Haben Sie Ihr Paket abgeholt, dann bewerten Sie uns", "Heeft u uw
+  pakket opgehaald, beoordeel ons dan" or "Have you collected your
+  parcel, then rate us", doesn't by itself. A subject or text that opens
+  with its verb and tells its news after a comma, as in "Haben Sie vielen
+  Dank, Ihre Sendung … wurde zugestellt", "Heeft u vragen, je pakket … is
+  bezorgd" or "Have your ID ready, your package … is waiting at the UPS
+  Access Point", keeps that news. No pickup subject marks the parcel
+  delivered over a text that says this parcel still waits or is ready to
+  collect, naming it as "your package" or the like or by its number, or
+  giving the last day to collect it in the same sentence, reminders
+  included, as in "A sua encomenda continua à sua espera", "Tu envío
+  sigue esperándote", "Your package is still waiting at the UPS Access
+  Point", "Ihre Sendung wartet noch in der Packstation … auf Sie", "Je
+  pakket ligt nog klaar", "Votre colis est disponible au Relais Colis" or
+  "Aguarda levantamento no Ponto CTT … até 24/11". A last day in another
+  sentence, as in "Please rate us by 5 December", or one for a discount,
+  doesn't count. The waiting wordings Parcels reads since 0.1.30, such as
+  "continua à sua espera", "sigue esperándote", "is still waiting for
+  you", "wartet noch auf Sie", "ligt nog klaar" or "disponible au relais",
+  count only in a sentence about this parcel or naming a pickup point, and
+  never with a discount, a voucher or a coupon, about
+  another parcel or on the line of a delivery: "Your 10% discount is
+  still waiting for you", "Ihr Gutschein wartet noch auf Sie" and
+  "Another package is still waiting for you at the UPS Access Point"
+  don't make a parcel ready for pickup. Those that Parcels read before
+  0.1.30 still can, as in "Your 10% discount is waiting for you", "Ihr
+  Gutschein wartet auf Sie" or "Un altro pacco ti aspetta presso il punto
+  GLS". A text that only says the parcel
+  waited there, as in "était disponible en relais", "a été disponible",
+  "was ready for pickup", "had been ready", "era disponibile", "è stato
+  disponibile", "ha estado disponible" or "ficou disponível", that
+  recalls its delivery to the point, as in "was delivered to the UPS
+  Access Point on 28 November" or "foi entregue no Cacifo CTT … a 28 de
+  novembro", or that speaks of all parcels or of a next time, as in "Good
+  to know: parcels are ready for pickup at any UPS Access Point for 7
+  days" or "La prossima volta scegli un punto GLS: il tuo pacco ti
+  aspetta", leaves the subject's pickup standing. Portuguese and
   Italian ask in the order they tell, so a subject such as "Já levantou a
   sua encomenda, diga-nos o que achou" or "Hai ritirato il pacco,
   valutaci", without a question mark, still marks the parcel delivered
   over a text that gives no status, as does a pickup subject over a
-  reminder worded in a way Parcels doesn't read as waiting. After an
-  update from 0.1.27 or 0.1.28, the one-time check in **A delivery that
-  asked for a review was missed** or in **A delivery e-mail that asked for
-  a rating or invited you to a survey was missed** above reads them again
-  by these rules, with the other e-mails of the last 30 days that release
-  took for no parcel.
+  reminder worded in a way Parcels doesn't read as waiting, or over a
+  waiting line such as "Continua à sua espera" or "Sie wartet noch in der
+  Packstation 123 auf Sie", which names neither the parcel nor its number
+  and gives no last day to collect in its own sentence: when it still
+  waits, open **E-mails** in the parcel's details and select **Remove from
+  Parcels** on that e-mail. After an update from 0.1.27 or 0.1.28, the
+  one-time check in **A delivery that asked for a review was missed** or
+  in **A delivery e-mail that asked for a rating or invited you to a
+  survey was missed** above reads them again by these rules, with the
+  other e-mails of the last 30 days that release took for no parcel.
   Parcels doesn't read again those 0.1.29 took for surveys: select **Mark
   delivered** in the parcel's details.
 - **A pickup survey marked a waiting parcel delivered.** In 0.1.29, an

@@ -2742,7 +2742,8 @@ S10_OTHER = "RR123456785PT"
 DPD = "05212345678901"
 SELLER_NAME = "Loja Exemplo"
 
-# A shop's e-mails about one order: (kind, hour on 10 November, details).
+# A shop's e-mails about one order: (kind, hours since 10 November began,
+# details).
 Mail = tuple[MailKind, int, dict[str, Any]]
 
 
@@ -2764,7 +2765,7 @@ def _read_into(
             contribution(
                 f"msg:t{index}#0",
                 kind=kind,
-                time=_nov(10, hour),
+                time=_nov(10) + timedelta(hours=hour),
                 **{"label": SELLER_SHOP, **details},
             ),
             _nov(13, 9, step),
@@ -3736,11 +3737,20 @@ def test_a_delivery_naming_items_no_e_mail_lists_is_suggested_with_the_package(
         _order_suggestions(again, delivery, [package])
 
 
-def _another_out(listed: str, named: str, **fields: Any) -> list[Mail]:
+def _another_out(
+    listed: str,
+    named: str,
+    *,
+    other: tuple[MailKind, int] = (MailKind.OUT_FOR_DELIVERY, 11),
+    sent: int = 13,
+    **fields: Any,
+) -> list[Mail]:
     """Return a shop's order whose e-mail lists only ``listed``, held by its
     package out for delivery, while the carrier, naming the shop but not
-    the order, has another package out for delivery that day; then the
-    shop's app says the order was delivered, naming the item as ``named``."""
+    the order, has another package, by default out for delivery that day;
+    then the shop's app says the order was delivered, naming the item as
+    ``named``, by default that day."""
+    other_kind, other_hour = other
     return _of_the_shop(
         [
             (MailKind.ORDER, 8, {"orders": (ORDER_1,), "items": (listed,)}),
@@ -3760,13 +3770,13 @@ def _another_out(listed: str, named: str, **fields: Any) -> list[Mail]:
                 {"carrier": "ctt", "number": S10, "label": "ctt.pt"},
             ),
             (
-                MailKind.OUT_FOR_DELIVERY,
-                11,
+                other_kind,
+                other_hour,
                 {"carrier": "ctt", "number": S10_OTHER, "label": "ctt.pt"},
             ),
             (
                 MailKind.DELIVERED,
-                13,
+                sent,
                 {
                     "orders": (ORDER_1,),
                     "items": (named,),
@@ -3818,6 +3828,44 @@ def test_a_delivery_closes_no_package_while_another_of_the_shop_is_out(
             (ordered.id, (delivery.id,), REASON_SAME_ORDER),
             (other.id, (delivery.id,), REASON_SAME_MERCHANT_DAY),
         }, order
+
+
+# 09:00 on 11 November, the morning after the packages' day.
+NEXT_MORNING = 24 + 9
+
+
+@CHECKS
+@pytest.mark.parametrize(
+    ("other", "status"),
+    [
+        ((MailKind.OUT_FOR_DELIVERY, 11), ParcelStatus.OUT_FOR_DELIVERY),
+        ((MailKind.DELIVERED, 18), ParcelStatus.DELIVERED),
+    ],
+    ids=["still-out", "delivered-the-evening-before"],
+)
+def test_a_next_morning_delivery_closes_no_package_while_another_may_be_it(
+    live: bool, other: tuple[MailKind, int], status: ParcelStatus
+) -> None:
+    """Shops often say "delivered" the next morning. The shop's e-mail,
+    sent at 09:00 the day after its carrier had both packages out for
+    delivery, closes neither while the shop's other package is still out
+    for delivery, or was delivered by its carrier the evening before: the
+    shop may mean either. It stays apart, suggested with the order's
+    package, in any reading order."""
+    mails = _another_out(
+        "Vela Exemplo Azul Grande", "Vela", other=other, sent=NEXT_MORNING
+    )
+    for order in _in_any_order(mails):
+        data = _read_into(mails, order, live=live)
+        again = reconcile(data, _nov(13, 11))
+        delivery = _holder(data, "msg:t4#0")
+        ordered, rival = (_holder(data, f"msg:t{index}#0") for index in (1, 3))
+        assert len({delivery.id, ordered.id, rival.id}) == 3, order
+        assert ordered.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
+        assert rival.state.status is status, order
+        assert delivery.state.status is ParcelStatus.DELIVERED, order
+        assert not again.changed, order
+        _order_suggestions(again, delivery, [ordered])
 
 
 def test_a_guess_the_next_e_mail_shows_wrong_is_taken_back_at_the_next_check() -> None:

@@ -811,6 +811,75 @@ def test_clock_without_its_own_past_day_is_today(text: str) -> None:
     assert shipment.event_time == datetime(2026, 11, 27, 14, 0, tzinfo=LISBON)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(
+            "Primeira tentativa: ontem às 18:40. 2.ª tentativa: o objeto"
+            " RR123456785PT foi entregue hoje.",
+            id="pt-attempt-before",
+        ),
+        pytest.param(
+            "Ontem às 18:40 não estava ninguém em casa. Hoje, o objeto"
+            " RR123456785PT foi entregue.",
+            id="pt-nobody-home",
+        ),
+        pytest.param(
+            "O objeto RR123456785PT foi entregue hoje. A primeira tentativa foi"
+            " ontem às 18:40.",
+            id="pt-attempt-after",
+        ),
+        pytest.param(
+            "We tried yesterday at 18:40. Your package RR123456785PT was delivered"
+            " today.",
+            id="en",
+        ),
+        pytest.param(
+            "Premier passage : hier à 18h40. Votre colis RR123456785PT a été livré"
+            " aujourd'hui.",
+            id="fr",
+        ),
+    ],
+)
+def test_another_sentences_past_day_isnt_the_delivery_time(text: str) -> None:
+    """An attempt "yesterday at 18:40" on the delivery's line isn't its time.
+
+    It made a delivery of today one of yesterday, too old to announce.
+    """
+    result = parse_carrier(_sent_at(text, 15), CTT, LISBON, "ctt")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.event_time is None
+
+
+@pytest.mark.parametrize(
+    ("text", "when"),
+    [
+        # The delivery's own clock, after another sentence's past day.
+        pytest.param(
+            "Tentámos entregar ontem às 18:40. O objeto RR123456785PT foi entregue"
+            " hoje às 10:12.",
+            datetime(2026, 11, 27, 10, 12, tzinfo=LISBON),
+            id="own-clock",
+        ),
+        # A labelled line is the delivery's own.
+        pytest.param(
+            "O objeto RR123456785PT foi entregue.\nData de entrega: ontem às 18:40",
+            datetime(2026, 11, 26, 18, 40, tzinfo=LISBON),
+            id="labelled",
+        ),
+    ],
+)
+def test_the_deliverys_own_time_stands(text: str, when: datetime) -> None:
+    """The delivery's own sentence, or its labelled line, still dates it."""
+    result = parse_carrier(_sent_at(text, 15), CTT, LISBON, "ctt")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.event_time == when
+
+
 # A delivery said with an earlier day but no time, and that day of November.
 PAST_DAYS = [
     pytest.param("O objeto RR123456785PT foi entregue a 4 de novembro.", 4, id="pt"),
