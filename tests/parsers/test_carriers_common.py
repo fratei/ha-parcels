@@ -1030,10 +1030,15 @@ def test_delivery_day_with_its_time_has_both() -> None:
 # 23:20 on 30 November in Lisbon is already 1 December in Madrid, Berlin,
 # Paris, Rome and Amsterdam.
 LATE_IN_LISBON = datetime(2026, 11, 30, 23, 20, tzinfo=UTC)
+# An address with no country, so the language counts the days.
+NO_COUNTRY = "avisos@example.com"
 
 
-def _sent_late(text: str) -> MailMessage:
-    return replace(_message(f"{text}\n", subject="RR123456785PT"), date=LATE_IN_LISBON)
+def _sent_late(text: str, sender: str = NO_COUNTRY) -> MailMessage:
+    return replace(
+        _message(f"{text}\n", subject="RR123456785PT", sender=sender),
+        date=LATE_IN_LISBON,
+    )
 
 
 @pytest.mark.parametrize(
@@ -1090,7 +1095,7 @@ def _sent_late(text: str) -> MailMessage:
     ],
 )
 def test_relative_day_is_the_senders(text: str, expected: datetime) -> None:
-    """A Spanish carrier's "ayer", sent at 00:20 its time, is 30 November.
+    """A Spanish "ayer", sent at 00:20 Madrid time, is 30 November.
 
     That's 23:20 on the 30th in Lisbon, whose yesterday it used to be read
     on: a day early, so a delivery at 18:40 looked more than a day old. The
@@ -1158,4 +1163,96 @@ def test_senders_today_keeps_the_mails_time(text: str) -> None:
     assert result.kind is MailKind.DELIVERED
     [shipment] = result.shipments
     assert shipment.event_time is None
+    assert not shipment.timeless
+
+
+# Longer than the news, so the whole e-mail reads as English.
+ENGLISH_FOOTER = (
+    "\nThis is an automatic message, please do not reply to it. Read how we"
+    " handle your personal data in our privacy policy, and manage your"
+    " preferences and your account on our website at any time. Thank you"
+    " for choosing us."
+)
+
+
+@pytest.mark.parametrize(
+    ("sender", "text", "language", "expected"),
+    [
+        # A day's word counts in its own language's zone, whatever the rest
+        # of the e-mail is in.
+        pytest.param(
+            NO_COUNTRY,
+            "Tu envío RR123456785PT fue entregado ayer a las 18:40." + ENGLISH_FOOTER,
+            None,
+            datetime(2026, 11, 30, 18, 40, tzinfo=LISBON),
+            id="english-footer",
+        ),
+        pytest.param(
+            NO_COUNTRY,
+            "Tu envío RR123456785PT fue entregado ayer a las 18:40.",
+            "en",
+            datetime(2026, 11, 30, 18, 40, tzinfo=LISBON),
+            id="content-language",
+        ),
+        # The address's country counts them first ...
+        pytest.param(
+            "noreply@dhl.de",
+            "Your package RR123456785PT was delivered yesterday at 18:40.",
+            None,
+            datetime(2026, 11, 30, 18, 40, tzinfo=LISBON),
+            id="german-address",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Tu envío RR123456785PT fue entregado ayer a las 18:40.",
+            None,
+            datetime(2026, 11, 29, 18, 40, tzinfo=LISBON),
+            id="portuguese-address",
+        ),
+        # ... and so does a national carrier.
+        pytest.param(
+            "notificaciones@seur.com",
+            "O objeto RR123456785PT foi entregue ontem às 18:40.",
+            None,
+            datetime(2026, 11, 30, 18, 40, tzinfo=LISBON),
+            id="seur",
+        ),
+    ],
+)
+def test_the_senders_country_counts_its_days(
+    sender: str, text: str, language: str | None, expected: datetime
+) -> None:
+    """The e-mail's language no longer decides whose yesterday it is."""
+    message = replace(_sent_late(text, sender=sender), language=language)
+    result = parse_carrier(message, CTT, LISBON, "ctt")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.event_time == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("Tu envío RR123456785PT fue entregado a las 18:40.", id="clock"),
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado hoy a las 18:40.", id="today"
+        ),
+        pytest.param("O objeto RR123456785PT foi entregue hoje às 18:40.", id="pt"),
+    ],
+)
+def test_a_clock_still_to_come_on_the_senders_new_day_is_the_evening_before(
+    text: str,
+) -> None:
+    """SEUR's 18:40, in an e-mail sent at 00:20 Madrid time, has passed.
+
+    Not on Madrid's new day, but on Home Assistant's, which is still the
+    30th.
+    """
+    message = _sent_late(text, sender="notificaciones@seur.com")
+    result = parse_carrier(message, CTT, LISBON, "ctt")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.event_time == datetime(2026, 11, 30, 18, 40, tzinfo=LISBON)
     assert not shipment.timeless

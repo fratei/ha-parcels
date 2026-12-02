@@ -314,6 +314,8 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
         "chegou ao ponto",
         "esta a tua espera",
         "esta a sua espera",
+        "continua a tua espera",
+        "continua a sua espera",
         "disponivel no cacifo",
         "lista para recoger",
         "listo para recoger",
@@ -322,6 +324,8 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
         "pendiente de recogida",
         "te espera en",
         "te esta esperando",
+        "sigue esperandote",
+        "te sigue esperando",
         "ya puedes recoger",
         "puedes recoger",
         "ha llegado al punto",
@@ -341,6 +345,21 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
         "can be collected",
         "can now be collected",
         "is waiting for you",
+        "is still waiting for you",
+        "is waiting at the access point",
+        "is still waiting at the access point",
+        "is waiting at the ups access point",
+        "is still waiting at the ups access point",
+        "is waiting at the pickup point",
+        "is still waiting at the pickup point",
+        "is waiting at the parcel shop",
+        "is still waiting at the parcel shop",
+        "is waiting at the parcelshop",
+        "is still waiting at the parcelshop",
+        "is waiting at the parcel locker",
+        "is still waiting at the parcel locker",
+        "is waiting at the collection point",
+        "is still waiting at the collection point",
         "arrived at the pickup point",
         "zur abholung bereit",
         "bereit zur abholung",
@@ -349,9 +368,19 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
         "kann abgeholt werden",
         "konnen sie abholen",
         "wartet auf sie",
+        "wartet noch auf sie",
+        "wartet in der packstation",
+        "wartet noch in der packstation",
+        "wartet in der filiale",
+        "wartet noch in der filiale",
+        "wartet im paketshop",
+        "wartet noch im paketshop",
         "disponible en point relais",
         "disponible au point relais",
+        "disponible au relais",
+        "disponible en relais",
         "disponible dans votre point",
+        "disponible dans votre relais",
         "vous attend",
         "pret a etre retire",
         "disponible au retrait",
@@ -366,6 +395,8 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
         "in attesa di ritiro",
         "ligt klaar",
         "ligt voor je klaar",
+        "ligt nog klaar",
+        "ligt nog voor je klaar",
         "kan worden opgehaald",
         "kun je ophalen",
         "staat klaar",
@@ -721,17 +752,91 @@ PAST_WORDS: Final[frozenset[str]] = frozenset(
         "heeft",
     }
 )
+# Past forms of "to be", "to lie" and "to wait" before a pickup phrase: the
+# parcel waited there once ("était disponible en relais", "was ready for
+# pickup", "lag in der Packstation zur Abholung bereit").
+WAITED_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "was",
+        "were",
+        "esteve",
+        "estava",
+        "estiveram",
+        "estavam",
+        "aguardava",
+        "continuava",
+        "esperava",
+        "estuvo",
+        "estaba",
+        "estuvieron",
+        "estaban",
+        "seguia",
+        "esperaba",
+        "etait",
+        "etaient",
+        "attendait",
+        "restait",
+        "war",
+        "waren",
+        "lag",
+        "lagen",
+        "wartete",
+        "warteten",
+        "stand",
+        "stava",
+        "aspettava",
+        "stond",
+        "wachtte",
+    }
+)
+# Present forms that keep the wait current: the look back stops there ("which
+# was shipped on Monday, is ready for pickup").
+WAITS_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "is",
+        "are",
+        "remains",
+        "esta",
+        "estao",
+        "continua",
+        "aguarda",
+        "fica",
+        "permanece",
+        "estan",
+        "sigue",
+        "espera",
+        "est",
+        "sont",
+        "reste",
+        "attend",
+        "ist",
+        "sind",
+        "liegt",
+        "wartet",
+        "steht",
+        "bleibt",
+        "sono",
+        "resta",
+        "rimane",
+        "aspetta",
+        "ligt",
+        "staat",
+        "wacht",
+        "blijft",
+    }
+)
 NEGATION_WORDS: Final[frozenset[str]] = frozenset(
     {"not", "nao", "no", "nicht", "pas", "non", "niet", "never", "nunca", "kein"}
 )
 # Abbreviations whose full stop doesn't end the sentence when it goes on
-# after them, as in "wird am Mi., 2. Dez. zugestellt", "wird vsl. morgen
-# zugestellt" or "wordt op wo. 2 dec. bezorgd": weekdays, months and
-# adverbs, folded, without their full stop. A single letter ("u. U.",
-# "z. B.", "a.s.") counts too.
-CLAUSE_ABBREVIATIONS: Final[frozenset[str]] = frozenset(
+# after them, folded and without their full stop. Weekdays and months, as
+# in "wird am Mi., 2. Dez. zugestellt" or "wordt op wo. 2 dec. bezorgd",
+# go on into a small letter or the rest of a date, but not into another
+# number: "entregue a 3 dez. 2 minutos para nos avaliar?" ends at "dez.".
+# A single letter ("u. U.", "z. B.", "a.s.", "Bloco B.") counts as a
+# weekday.
+WEEKDAY_ABBREVIATIONS_DOT: Final[frozenset[str]] = frozenset(
     {
-        # Weekdays.
         "mo",
         "di",
         "mi",
@@ -771,7 +876,11 @@ CLAUSE_ABBREVIATIONS: Final[frozenset[str]] = frozenset(
         "sam",
         "dim",
         "gio",
-        # Months; not "ago", which ends English sentences.
+    }
+)
+# Not "ago", which ends English sentences.
+MONTH_ABBREVIATIONS_DOT: Final[frozenset[str]] = frozenset(
+    {
         "jan",
         "janv",
         "ene",
@@ -802,7 +911,12 @@ CLAUSE_ABBREVIATIONS: Final[frozenset[str]] = frozenset(
         "dez",
         "dec",
         "dic",
-        # Adverbs and the like.
+    }
+)
+# Adverbs and the like go on into any number too: "vsl. morgen", "ca. 14
+# Uhr", "Nr. 12345".
+ADVERB_ABBREVIATIONS_DOT: Final[frozenset[str]] = frozenset(
+    {
         "approx",
         "aprox",
         "bijv",
@@ -920,6 +1034,84 @@ CONDITIONAL_PHRASES: Final[tuple[str, ...]] = (
     "anders",
     "zodra",
     "wanneer",
+)
+
+# A clause that opens with one of a language's verbs and then one of its
+# subjects asks, even without a question mark: "Haben Sie Ihr Paket
+# abgeholt, dann bewerten Sie uns", "Heeft u uw pakket opgehaald", "Have
+# you collected your parcel, rate us", "Avez vous retiré votre colis". A
+# statement puts its subject first: "Sie haben Ihr Paket abgeholt". Only
+# subjects, not objects: "Status: wurde Ihrem Nachbarn übergeben" states.
+QUESTION_OPENERS: Final[tuple[tuple[frozenset[str], frozenset[str]], ...]] = (
+    (
+        frozenset(
+            {
+                "haben",
+                "hast",
+                "habt",
+                "hat",
+                "hatten",
+                "hattest",
+                "ist",
+                "sind",
+                "bist",
+                "seid",
+                "war",
+                "waren",
+                "warst",
+                "wurde",
+                "wurden",
+                "wurdest",
+                "wird",
+                "werden",
+            }
+        ),
+        frozenset(
+            {
+                "sie",
+                "du",
+                "ihr",
+                "ihre",
+                "dein",
+                "deine",
+                "euer",
+                "eure",
+                "die",
+                "der",
+                "das",
+                "es",
+            }
+        ),
+    ),
+    (
+        frozenset(
+            {
+                "heeft",
+                "heb",
+                "hebt",
+                "hebben",
+                "had",
+                "hadden",
+                "is",
+                "ben",
+                "bent",
+                "zijn",
+                "was",
+                "waren",
+                "werd",
+                "werden",
+                "wordt",
+            }
+        ),
+        frozenset({"u", "je", "jij", "jullie", "uw", "jouw", "het", "de"}),
+    ),
+    (
+        frozenset(
+            {"have", "has", "had", "did", "do", "does", "is", "are", "was", "were"}
+        ),
+        frozenset({"you", "your", "the"}),
+    ),
+    (frozenset({"avez", "aviez", "etes", "etiez"}), frozenset({"vous"})),
 )
 
 # Before a "ready for pickup" phrase in the same clause, these make it an

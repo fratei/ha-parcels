@@ -1069,12 +1069,19 @@ def _order_context(
     """Return what tells news without a package from its order's other
     packages, for news that it was delivered or returned (see
     :func:`_loosely_fits`), or None for other news."""
+    events = list(events)
     if not _order_closing(origin, events):
         return None
     leaving = {origin.id}
     if origin.message is not None:
         leaving.add(_fill_id(origin.message))
-    return partial(_ordered, data, origin_order_keys(origin), leaving)
+    return partial(
+        _ordered,
+        data,
+        origin_order_keys(origin),
+        leaving,
+        _origin_news(origin, events),
+    )
 
 
 def _order_candidates(
@@ -1174,54 +1181,207 @@ def _fit(
 
 
 @dataclass(frozen=True, slots=True)
+class _News:
+    """Who told news without a package that it was delivered or returned,
+    and when (see :func:`_ordered`)."""
+
+    # The names its shop goes by (see _names_of_shop()).
+    shops: frozenset[str]
+    carrier: str | None
+    when: datetime
+
+
+def _origin_news(
+    origin: Origin, events: Iterable[ParcelEvent], merchant: str | None = None
+) -> _News | None:
+    """Return who told an e-mail's news that a package was delivered or
+    returned, and when, or None for other news.
+
+    ``merchant`` is the shop's name when the e-mail gives none.
+    """
+    if (when := _closed_at(events)) is None:
+        return None
+    return _News(
+        frozenset(_names_of_shop(origin.merchant or merchant, origin.seller)),
+        origin.carrier,
+        when,
+    )
+
+
+def _side_news(side: Parcel, when: datetime) -> _News:
+    """Return who told the news that a parcel, or a side of one (see
+    :func:`_side`), is, sent at ``when``."""
+    return _News(frozenset(_shop_keys(side)), side.state.carrier, when)
+
+
+def _all_order_keys(parcel: Parcel) -> set[str]:
+    """Return a parcel's order keys, with the one a number typed by hand may
+    be (see typed_order_key())."""
+    keys = parcel_order_keys(parcel)
+    if (typed := typed_order_key(parcel)) is not None:
+        keys.add(typed)
+    return keys
+
+
+def _on_day(parcel: Parcel) -> date | None:
+    """Return the day a tracked parcel of no order was delivered or out for
+    delivery, which news without a package may be about (see
+    :func:`_ordered`)."""
+    if not _tracked(parcel) or parcel_order_keys(parcel):
+        return None
+    return _delivery_day(parcel)
+
+
+class _Lookup:
+    """Find an order's parcels (as order_parcels() with ``typed``), and the
+    tracked parcels of no order delivered or out for delivery on a day,
+    without going through every parcel each time.
+
+    Each index is built when first needed; :meth:`add` indexes a parcel
+    again once it changed. What an index finds is checked again, so a
+    parcel that changed since only drops out.
+    """
+
+    __slots__ = ("_data", "_days", "_orders")
+
+    def __init__(self, data: ParcelsData) -> None:
+        self._data = data
+        self._orders: defaultdict[str, set[str]] | None = None
+        self._days: defaultdict[date, set[str]] | None = None
+
+    def add(self, parcel: Parcel) -> None:
+        """Index a parcel again, once it changed."""
+        if self._orders is not None:
+            for key in _all_order_keys(parcel):
+                self._orders[key].add(parcel.id)
+        if self._days is not None and (day := _on_day(parcel)) is not None:
+            self._days[day].add(parcel.id)
+
+    def order(self, key: str) -> list[Parcel]:
+        """Return the parcels of an order, archived ones too, by their ID."""
+        if self._orders is None:
+            self._orders = defaultdict(set)
+            for parcel in self._data.parcels.values():
+                for found in _all_order_keys(parcel):
+                    self._orders[found].add(parcel.id)
+        return [
+            parcel
+            for pid in sorted(self._orders.get(key, ()))
+            if (parcel := self._data.parcels.get(pid)) is not None
+            and key in _all_order_keys(parcel)
+        ]
+
+    def on(self, day: date) -> list[Parcel]:
+        """Return the tracked parcels of no order delivered or out for
+        delivery on ``day``, by their ID."""
+        if self._days is None:
+            self._days = defaultdict(set)
+            for parcel in self._data.parcels.values():
+                if (found := _on_day(parcel)) is not None:
+                    self._days[found].add(parcel.id)
+        return [
+            parcel
+            for pid in sorted(self._days.get(day, ()))
+            if (parcel := self._data.parcels.get(pid)) is not None
+            and _on_day(parcel) == day
+        ]
+
+
+@dataclass(frozen=True, slots=True)
 class _Ordered:
-    """What an order's e-mails tell of its items (see :func:`_loosely_fits`)."""
+    """What an order's e-mails tell of its items, and the packages that
+    news without a package may be about by the day (see
+    :func:`_loosely_fits`)."""
 
     # The items the order's e-mails about the order itself list.
     listed: frozenset[str]
     # By parcel, the items each of the order's parcels holds, but the news's.
     held: Mapping[str, frozenset[str]]
-    # By parcel, the items that its package's own e-mails list: those that
-    # name it by a tracking number or shipment.
-    shipped: Mapping[str, frozenset[str]]
+    # The order's parcels that their own news had closed when the news was
+    # sent: delivered or returned.
+    closed: frozenset[str] = frozenset()
+    # The order's parcels known only from its e-mails about the order itself:
+    # the order, not one of its packages.
+    unshipped: frozenset[str] = frozenset()
+    # The packages delivered or out for delivery the day the news was sent,
+    # by its carrier, of the order or of its shop, with the items each holds.
+    rivals: tuple[tuple[str, frozenset[str]], ...] = ()
 
 
 def _ordered(
-    data: ParcelsData, keys: Iterable[str], leaving: Collection[str] = ()
+    data: ParcelsData,
+    keys: Iterable[str],
+    leaving: Collection[str] = (),
+    news: _News | None = None,
+    finder: _Lookup | None = None,
 ) -> _Ordered:
     """Return what the e-mails of the orders ``keys`` tell of their items.
 
-    The origins ``leaving``, the news being placed, don't count.
+    The origins ``leaving``, the news being placed, don't count. With
+    ``news``, also the order's parcels closed when it was sent, and the
+    packages it may be about by the day: delivered or out for delivery that
+    day by its carrier, of the order, or of no order and its shop (a
+    carrier names the shop, not the order). Parcels first heard of after it
+    aren't (see :func:`_heard_after`).
     """
+    if finder is None:
+        finder = _Lookup(data)
+    day = None if news is None else local_date(news.when)
     listed: set[str] = set()
     held: dict[str, frozenset[str]] = {}
-    shipped: dict[str, frozenset[str]] = {}
+    closed: set[str] = set()
+    unshipped: set[str] = set()
+    rivals: list[tuple[str, frozenset[str]]] = []
+
+    def rival(side: Parcel) -> bool:
+        return (
+            news is not None
+            and _tracked(side)
+            and _delivery_day(side) == day
+            and _same_carrier(news.carrier, side.state.carrier)
+            and not _heard_after(side, news.when)
+        )
+
     for key in sorted(keys):
-        for parcel in order_parcels(data, key, typed=True):
+        for parcel in finder.order(key):
             if parcel.id in held:
                 continue
-            kept = [o for oid, o in parcel.origins.items() if oid not in leaving]
-            held[parcel.id] = frozenset(_fixed_items(kept))
-            shipped[parcel.id] = frozenset(_shipped_items(kept))
+            kept = {oid for oid in parcel.origins if oid not in leaving}
+            items = held[parcel.id] = frozenset(
+                _fixed_items(parcel.origins[oid] for oid in kept)
+            )
+            about_order = 0
             for oid, origin in parcel.origins.items():
                 if oid in leaving or not _names_only_order(origin, items=True):
                     continue
                 events = [event for event in parcel.events if event.origin == oid]
                 if events and all(event.kind is MailKind.ORDER for event in events):
                     listed |= _named_items(parcel, origin)
-    return _Ordered(frozenset(listed), held, shipped)
-
-
-def _shipped_items(origins: Iterable[Origin]) -> set[str]:
-    """Return the items that the e-mails naming a package by its tracking
-    number or shipment list, what a parser or the user found first."""
-    shipped = [
-        origin
-        for origin in origins
-        if origin.items and (origin.tracking_number or origin.amazon_shipment_id)
-    ]
-    found = [origin for origin in shipped if origin.source is not Source.AI]
-    return _item_keys(item for origin in found or shipped for item in origin.items)
+                    about_order += 1
+            if news is None or not kept:
+                continue
+            if about_order == len(kept):
+                unshipped.add(parcel.id)
+            if not _open_then(parcel, kept, news.when):
+                closed.add(parcel.id)
+            side = parcel if len(kept) == len(parcel.origins) else _side(parcel, kept)
+            if rival(side):
+                rivals.append((parcel.id, items))
+    if news is not None and day is not None:
+        rivals.extend(
+            (parcel.id, frozenset(_fixed_items(parcel.origins.values())))
+            for parcel in finder.on(day)
+            if parcel.id not in held
+            and _shop_keys(parcel) & news.shops
+            and rival(parcel)
+        )
+    return _Ordered(
+        frozenset(listed),
+        held,
+        frozenset(closed),
+        frozenset(unshipped),
+        tuple(rivals),
+    )
 
 
 def _loosely_fits(
@@ -1237,24 +1397,34 @@ def _loosely_fits(
 
     A shop may name an item shorter than its order did ("Vela" for "Vela
     Exemplo - Azul"), and the local AI words it its own way ("Vela azul"):
-    news whose items all may be the parcel's (see loose_same_key()), or,
-    when the order's e-mails list items, a parcel whose package's own
-    e-mails (see :func:`_shipped_items`) list all of those: the whole order.
-    Not when one of the items may be one that the order's e-mails or
-    another of its parcels name and the parcel doesn't hold: that's another
-    package's.
+    news whose items all may be the parcel's (see loose_same_key()). An
+    item no e-mail of the parcel holds, by its name or its words, rules it
+    out. So does one that the order's e-mails or another of its parcels
+    name and the parcel doesn't hold: that's another package's. Unless the
+    parcel's own news had closed it when the news was sent, or it's the
+    order itself, known only from the order's e-mails, so does another
+    package delivered or out for delivery that day by the news's carrier,
+    of the order or of its shop (see :func:`_ordered`), that may hold the
+    items too: one whose items are unknown, or may be the news's.
     """
     news = [key for key in items if not _is_noise(key, noise)]
     mine = [key for key in own if not _is_noise(key, noise)]
-    if not news or not mine or _elsewhere(news, pid, mine, ordered, noise):
+    if (
+        not news
+        or not mine
+        or _elsewhere(news, pid, mine, ordered, noise)
+        or not all(_loosely_held(key, mine) for key in news)
+    ):
         return False
-    if all(_loosely_held(key, mine) for key in news):
+    if pid in ordered.closed or pid in ordered.unshipped:
         return True
-    listed = [key for key in ordered.listed if not _is_noise(key, noise)]
-    shipped = [key for key in ordered.shipped.get(pid, ()) if not _is_noise(key, noise)]
-    return bool(listed and shipped) and all(
-        _loosely_held(key, shipped) for key in listed
-    )
+    for rival, keys in ordered.rivals:
+        if rival == pid:
+            continue
+        theirs = [key for key in keys if not _is_noise(key, noise)]
+        if not theirs or any(_loosely_held(key, theirs) for key in news):
+            return False
+    return True
 
 
 def _loosely_held(key: str, keys: Collection[str]) -> bool:
@@ -3989,6 +4159,7 @@ def _merge_one_by_order(
         if parcel.state.status is not ParcelStatus.CANCELLED:
             for key in parcel_order_keys(parcel):
                 by_order[key].append(parcel)
+    finder = _Lookup(data)
 
     def recent(*parcels: Parcel) -> bool:
         return since is None or any(
@@ -4054,7 +4225,13 @@ def _merge_one_by_order(
             and any(joinable(parcel, other, when) for other in everyone.values())
         ):
             # Those that may hold them, named otherwise (see _loosely_fits()).
-            ordered = _ordered(data, keys, _closing_ids(parcel))
+            ordered = _ordered(
+                data,
+                keys,
+                _closing_ids(parcel),
+                None if when is None else _side_news(parcel, when),
+                finder,
+            )
             alike = [
                 other
                 for other in everyone.values()
@@ -4102,7 +4279,7 @@ def _merge_one_by_order(
                 items,
                 only.id,
                 _item_keys(only.state.items),
-                _ordered(data, keys, _closing_ids(parcel)),
+                _ordered(data, keys, _closing_ids(parcel), finder=finder),
                 noise,
             ):
                 undecided.add(parcel.id)
@@ -4334,9 +4511,16 @@ def _shop_keys(parcel: Parcel) -> set[str]:
     A marketplace's carrier names the seller rather than the marketplace,
     and "Loja Exemplo (Exemplo Lda)" may go by its brand or its company.
     """
-    state = parcel.state
-    keys = {merchant_key(state.merchant)}
-    if seller := state.seller:
+    return _names_of_shop(parcel.state.merchant, parcel.state.seller)
+
+
+def _names_of_shop(merchant: str | None, seller: str | None) -> set[str]:
+    """Return the names a shop goes by, from its merchant and its seller.
+
+    See :func:`_shop_keys`.
+    """
+    keys = {merchant_key(merchant)}
+    if seller:
         brand, _, company = seller.partition("(")
         keys.update(
             key
@@ -5016,6 +5200,7 @@ def _pair_by_day(
     narrowed: set[str] = set()
     boxes = _boxes(data)
     noise: frozenset[str] | None = None
+    finder = _Lookup(data)
     for parcel, keys, start, end, first, sent in untracked:
         # A parcel may arrive late or early, unless news closed it (a
         # "probably delivered" guess doesn't); only a fit is sure.
@@ -5058,7 +5243,7 @@ def _pair_by_day(
                         if noise is None:
                             noise = _noise_items(data.parcels.values())
                         if not _one_of_order(
-                            data, parcel, parcel, other, closing, when, noise
+                            data, parcel, parcel, other, closing, when, noise, finder
                         ):
                             # Another package of the order could be the one.
                             continue
@@ -5147,6 +5332,7 @@ def _unguess_order_news(
     """
     undone = 0
     noise: frozenset[str] | None = None
+    finder = _Lookup(data)
     for parcel in pool:
         flag = parcel.auto_merged
         if (
@@ -5188,12 +5374,18 @@ def _unguess_order_news(
                 news_items,
                 parcel.id,
                 package_items,
-                _ordered(data, keys, _closing_ids(parcel, news_ids)),
+                _ordered(
+                    data,
+                    keys,
+                    _closing_ids(parcel, news_ids),
+                    _side_news(news, when),
+                    finder,
+                ),
                 noise,
             )
         ) and (
             flag.reason == REASON_SAME_ORDER
-            or _one_of_order(data, parcel, news, package, keys, when, noise)
+            or _one_of_order(data, parcel, news, package, keys, when, noise, finder)
         ):
             continue
         moving = news_ids - {manual_origin_id(parcel.id)}
@@ -5204,6 +5396,8 @@ def _unguess_order_news(
         for oid in placed:
             new.origins[oid].by_order = True
         parcel.auto_merged = None
+        finder.add(parcel)
+        finder.add(new)
         result.changed.update((parcel.id, new.id))
         undone += 1
         noise = None
@@ -5218,6 +5412,7 @@ def _one_of_order(
     keys: set[str],
     when: datetime,
     noise: frozenset[str],
+    finder: _Lookup | None = None,
 ) -> bool:
     """Return True when the order's rules would put news without a package
     in the package it's in (see :func:`_unguess_order_news`).
@@ -5227,9 +5422,12 @@ def _one_of_order(
     the package and no other then: the package was on its way too, or is
     the order's only one with them (see :func:`_merge_by_order`).
     """
+    if finder is None:
+        finder = _Lookup(data)
+    found = {other.id: other for key in sorted(keys) for other in finder.order(key)}
     packages = [
         other
-        for other in data.parcels.values()
+        for _pid, other in sorted(found.items())
         if other.id != parcel.id
         and other.state.status is not ParcelStatus.CANCELLED
         and _tracked(other)
@@ -5255,7 +5453,13 @@ def _one_of_order(
     if items and not any(alike(side) for side in (package, *packages)):
         # None by its items' names: those that may hold them, named
         # otherwise (see _loosely_fits()).
-        ordered = _ordered(data, keys, _closing_ids(parcel, news.origins.keys()))
+        ordered = _ordered(
+            data,
+            keys,
+            _closing_ids(parcel, news.origins.keys()),
+            _side_news(news, when),
+            finder,
+        )
 
     same = [side for side in (package, *others) if alike(side)]
     return (
@@ -5583,7 +5787,8 @@ def _pair_by_relay(
     family and the shop's parcel isn't one of its order's that were told
     apart (see :func:`_told_apart`). A package whose agent sent only other
     shops' parcels (see :func:`_relay_ties`) may be this shop's only when
-    the shop told both, as long after it, and neither has another.
+    the shop told both, as long after it, and neither has another that day,
+    not even one the user kept apart from it.
 
     The package takes the shop's parcel, undoably, when the shop told both,
     as long after the carrier, the package's agent sent this shop's parcels
@@ -5701,10 +5906,6 @@ def _pair_by_relay(
         whatever the user kept apart."""
         return alike(shop, package) and not foreign(shop, package)
 
-    def may_be(shop: Parcel, package: Parcel) -> bool:
-        """Return True when a package may be the one a shop's parcel is."""
-        return fits(shop, package) and not apart(shop, package)
-
     shop_days: dict[date, list[str]] = defaultdict(list)
     for pid, marks in shop_marks.items():
         for day in _relay_days(marks):
@@ -5747,6 +5948,8 @@ def _pair_by_relay(
     edges: dict[str, set[str]] = defaultdict(set)
     found: dict[frozenset[str], _RelayLags] = {}
     others: list[tuple[str, str]] = []
+    # The days a parcel had a match the user kept apart from it.
+    refused: dict[str, set[date]] = defaultdict(set)
     for shop_id in shops:
         marks = shop_marks[shop_id]
         shop = data.parcels[shop_id]
@@ -5759,7 +5962,12 @@ def _pair_by_relay(
             if (
                 _relay_agrees(lags)
                 or (_named_alike(shop, package) and not told_apart(shop))
-            ) and may_be(shop, package):
+            ) and fits(shop, package):
+                if apart(shop, package):
+                    day = _relay_day(lags)
+                    refused[shop_id].add(day)
+                    refused[package_id].add(day)
+                    continue
                 edges[shop_id].add(package_id)
                 edges[package_id].add(shop_id)
                 found[frozenset((shop_id, package_id))] = lags
@@ -5772,9 +5980,17 @@ def _pair_by_relay(
                 others.append((shop_id, package_id))
                 found[frozenset((shop_id, package_id))] = lags
     # An agent may send several shops' parcels: one Parcels knows sends
-    # others' is still suggested, when neither parcel has another candidate.
-    # Never joined, as the agent isn't tied to the shop.
-    lone = [pair for pair in others if not edges.keys() & set(pair)]
+    # others' is still suggested, when neither parcel has another candidate
+    # that day, not even one the user kept apart from it. Never joined, as
+    # the agent isn't tied to the shop.
+    lone = [
+        pair
+        for pair in others
+        if not edges.keys() & set(pair)
+        and not any(
+            _relay_day(found[frozenset(pair)]) in refused.get(pid, ()) for pid in pair
+        )
+    ]
     for shop_id, package_id in lone:
         edges[shop_id].add(package_id)
         edges[package_id].add(shop_id)
@@ -6224,7 +6440,9 @@ def _place_order_mail(
     from a parcel its own news had closed by then, or that holds other
     items than it names: to the order's only other parcel still open then
     or, when several packages were open then, to a parcel of its own,
-    suggested for each (see :func:`_closing_target`). Joining that package,
+    suggested for each (see :func:`_closing_target`). When a guess by the
+    shop and the day put it there, the e-mails that guess joined leave with
+    it (see :func:`_with_guess`). Joining that package,
     read after the news, is a guess, as when the news had a parcel of its
     own (see :func:`_merge_by_order`): it's flagged, so the user can undo
     it. Returns how many e-mails moved.
@@ -6238,15 +6456,7 @@ def _place_order_mail(
     )
     if not pending:
         return 0
-    index: defaultdict[str, set[str]] = defaultdict(set)
-
-    def add(parcel: Parcel) -> None:
-        typed = typed_order_key(parcel)
-        for key in {*parcel_order_keys(parcel), *([typed] if typed else [])}:
-            index[key].add(parcel.id)
-
-    for parcel in data.parcels.values():
-        add(parcel)
+    finder = _Lookup(data)
     noise: list[frozenset[str]] = []
 
     def noisy() -> frozenset[str]:
@@ -6267,33 +6477,48 @@ def _place_order_mail(
             continue
         candidates = {parcel.id: parcel}
         for key in sorted(keys):
-            for other_id in sorted(index[key] - candidates.keys()):
-                other = data.parcels.get(other_id)
+            for other in finder.order(key):
                 if (
-                    other is not None
+                    other.id not in candidates
                     and other.archived is None
                     and other.state.status
                     not in (ParcelStatus.CANCELLED, ParcelStatus.RETURNED)
                     and not _conflicts(other, origin)
                     and keys & _fixed_keys(other, _fixed(other, origin))
                 ):
-                    candidates[other_id] = other
+                    candidates[other.id] = other
         closing = _movable(parcel, oid, closing=True)
         if closing:
+            events = [event for event in parcel.events if event.origin == oid]
             target_id = _closing_target(
                 candidates,
                 origin,
                 parcel.id,
                 noisy,
-                partial(_ordered, data, keys, _companions(parcel, origin)),
+                partial(
+                    _ordered,
+                    data,
+                    keys,
+                    _companions(parcel, origin),
+                    _origin_news(origin, events, parcel.state.merchant),
+                    finder,
+                ),
             )
         else:
             target_id = _pick_by_time(candidates, origin)
         if target_id == _TAKE_OUT:
-            moved = _take_out(data, parcel, _companions(parcel, origin), now)
+            moving = _with_guess(parcel, _companions(parcel, origin))
+            placed = {
+                oid
+                for oid in moving - _companions(parcel, origin)
+                if parcel.origins[oid].by_order
+            }
+            moved = _take_out(data, parcel, moving, now)
+            for oid in placed:
+                moved.origins[oid].by_order = True
             moves += 1
             for changed in (parcel, moved):
-                add(changed)
+                finder.add(changed)
                 result.changed.add(changed.id)
             continue
         if target_id is None or target_id == parcel.id:
@@ -6315,7 +6540,7 @@ def _place_order_mail(
         for changed in (parcel, target):
             changed.touch(now)
             _record_orders(data, changed, now)
-            add(changed)
+            finder.add(changed)
             result.changed.add(changed.id)
     return moves
 
@@ -6491,6 +6716,29 @@ def _take_out(
     moved = _split(data, parcel, moving, now)
     parcel.auto_merged = _shrunk(flag, parcel)
     return moved
+
+
+def _with_guess(parcel: Parcel, news: set[str]) -> set[str]:
+    """Return what leaves a parcel with news that the order's rules take
+    out of it (see :func:`_place_order_mail`).
+
+    When a guess by the shop and the day or the expected date put the news
+    there, with the order's e-mails it had joined, they all leave: the
+    guess rested on the news's day. Otherwise only the news.
+    """
+    flag = parcel.auto_merged
+    if flag is None or flag.reason not in (
+        REASON_SAME_MERCHANT_DAY,
+        REASON_SAME_MERCHANT_ETA,
+    ):
+        return news
+    for part in _undo_parts(flag, parcel):
+        if news <= part:
+            whole = part - {manual_origin_id(parcel.id)}
+            if split_problem(parcel, whole) is None:
+                return whole
+            break
+    return news
 
 
 def _shrunk(flag: AutoMerge | None, parcel: Parcel) -> AutoMerge | None:

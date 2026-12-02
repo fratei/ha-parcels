@@ -275,7 +275,16 @@ NEW_DATE_ANCHORS: tuple[str, ...] = (
 STRONG_MAX_GAP_WORDS = 8
 WEAK_MAX_GAP_WORDS = 3
 NEW_DATE_MAX_GAP_WORDS = 3
-VERB_FINAL_AUXILIARIES: tuple[str, ...] = ("wird", "werden", "wordt", "worden")
+VERB_FINAL_AUXILIARIES: tuple[str, ...] = (
+    "wird",
+    "werden",
+    "soll",
+    "sollen",
+    "wordt",
+    "worden",
+    "zal",
+    "zullen",
+)
 VERB_FINAL_PARTICIPLES: tuple[str, ...] = (
     "zugestellt",
     "geliefert",
@@ -641,6 +650,22 @@ _VERB_FINAL_RE = re.compile(
     rf"(?<![a-z])(?:{_alternation(VERB_FINAL_AUXILIARIES)})(?![a-z])"
     r"(?=(?:(?!(?<![a-z])(?:nicht|kein|keine|niet|geen)(?![a-z]))[^\n!?]){0,120}?"
     rf"(?<![a-z])(?:{_alternation(VERB_FINAL_PARTICIPLES)})(?![a-z]))"
+)
+# They also put a long subject or object before the date: "Die Zustellung
+# Ihrer Sendung ... erfolgt am", "Wir stellen Ihr Paket ... am Mittwoch zu",
+# "We bezorgen je pakket ... op woensdag". The date follows the anchor.
+_NOT_AFTER = r"(?:(?!(?<![a-z])(?:nicht|kein|keine|niet|geen|nooit)(?![a-z]))[^\n!?])"
+_SPLIT_VERB_RE = re.compile(
+    r"(?<![a-z])(?:zustellung|lieferung|auslieferung|bezorging|levering)(?![a-z])"
+    r"(?:[^\n!?.]|\.(?=\s?\d)){0,80}?"
+    r"(?<![a-z])(?:erfolgt|erfolgen|findet|vindt)(?![a-z])"
+    r"(?!\s+(?:nicht|kein|keine|niet|geen)(?![a-z]))"
+    r"|(?<![a-z])(?:wir\s+stellen|stellen\s+wir)(?![a-z])"
+    rf"(?={_NOT_AFTER}{{0,120}}?(?<![a-z])zu\s*(?:[.!,;\n]|\Z))"
+    r"|(?<![a-z])(?:wir\s+liefern|liefern\s+wir)(?![a-z])"
+    rf"(?={_NOT_AFTER}{{0,120}}?(?<![a-z])aus\s*(?:[.!,;\n]|\Z))"
+    r"|(?<![a-z])(?:(?:we|wij)\s+(?:bezorgen|leveren)|(?:bezorgen|leveren)\s+(?:we|wij))"
+    r"(?![a-z])(?![^\n!?.]{0,120}?(?<![a-z])(?:niet|geen|nooit)(?![a-z]))"
 )
 
 
@@ -1146,6 +1171,7 @@ def find_eta(
         (_NEW_DATE_RE, NEW_DATE_MAX_GAP_WORDS),
         (_STRONG_RE, STRONG_MAX_GAP_WORDS),
         (_VERB_FINAL_RE, STRONG_MAX_GAP_WORDS),
+        (_SPLIT_VERB_RE, STRONG_MAX_GAP_WORDS),
         (_WEAK_RE, WEAK_MAX_GAP_WORDS),
     ):
         for anchor in anchor_re.finditer(s):

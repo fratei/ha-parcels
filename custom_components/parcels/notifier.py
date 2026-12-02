@@ -256,6 +256,7 @@ from .models import (
     dt_from_str,
     local_date,
     merchant_key,
+    shown_items,
 )
 from .parsers.base import Eta
 from .parsers.items import unique_items
@@ -1098,9 +1099,9 @@ def _parcel_content(
         parts = [text]
     parts += [name for name in _names(state) if name.casefold() != title.casefold()]
     if ctx.options.item_names and not parcel.private:
-        if state.items:
-            item = _clean(state.items[0], 30)
-            more = len(state.items) - 1
+        if items := shown_items(parcel):
+            item = _clean(items[0], 30)
+            more = len(items) - 1
             parts.append(f"{item} +{more} more" if more else item)
         elif (name := _clean(state.name, 30)) and name.casefold() not in {
             shown.casefold() for shown in (title, *([first] if first else []), *parts)
@@ -1186,7 +1187,7 @@ def _packages(
         for box in covered.get(parcel.id, ()):
             riding.setdefault(box, []).append(parcel)
             if not parcel.private:
-                items.setdefault(box, []).extend(parcel.state.items)
+                items.setdefault(box, []).extend(shown_items(parcel))
     return (
         [parcel for parcel in parcels if parcel.id not in covered],
         {box: unique_items(names) for box, names in items.items()},

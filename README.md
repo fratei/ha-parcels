@@ -49,10 +49,11 @@ api.parcel.app, which Parcels contacts itself with your API key.
   heard of before it was sent, or else the first heard of after it. A
   later e-mail about the same order and items updates that order's parcel,
   and a delivery e-mail without items, or one saying the parcel went back to
-  its sender, updates the order's only parcel open when it was sent, but not
-  a parcel first heard of after it. When Parcels reads that parcel's e-mails
-  after the delivery, also after another package's, the delivery joins it
-  marked as a guess you can undo. A delivery whose items several open
+  its sender, updates the order's only parcel, or, of several, the only one
+  open when it was sent, but not a parcel first heard of after it. When
+  Parcels reads that parcel's e-mails after the delivery, also after
+  another package's, the delivery joins it marked as a guess you can undo.
+  A delivery whose items several open
   packages hold, as when two packages hold the same item, counts as one
   without items. When several were open, in whatever order Parcels reads the
   e-mails, the delivery marks none of them delivered: it gets a parcel of
@@ -67,17 +68,23 @@ api.parcel.app, which Parcels contacts itself with your API key.
   stays apart. A delivery may name an item otherwise than the order did:
   shorter ("Vela" for "Vela Exemplo - Azul"), or in the local AI's words
   ("Vela azul"). When no package holds its items as named, a package fits
-  it if it holds each of them by its words (all the words of the shorter
-  title are among the other's, one of them of at least three letters), or
-  if its own e-mails list every item that the order's e-mails list: the
-  whole order. Neither counts when one of the delivery's items may be
+  it if it holds each of them by its words: all the words of the shorter
+  title are among the other's, one of them of at least three letters and
+  not a number. It doesn't fit when one of the delivery's items may be
   another package's: one that the order's e-mails or another of its
-  packages name, and that the package doesn't hold. A delivery whose items
-  fit none of the order's packages is suggested in **Needs review** with
-  the order's only package open when it was sent, if there was one, unless
-  one of its items may be another package's in that way: then it's
-  suggested with none, in whatever order Parcels reads the e-mails. Once
-  you put a delivery with one package, it stays there.
+  packages name, and that the package doesn't hold. Nor does it when
+  another package may hold the items: one of the order, or of no order and
+  naming its shop, delivered or out for delivery that day by the delivery's
+  carrier (by any, when the delivery names none), whose items Parcels
+  doesn't know or hold them by their words. That last rule doesn't count
+  when the package's own news had already marked it delivered or returned
+  when the delivery was sent, or when the package is the order itself,
+  known only from the order's e-mails. A delivery whose items fit none of
+  the order's packages is suggested in **Needs review** with the order's
+  only package, or, of several, the only one open when it was sent, unless
+  one of its items may be another package's in that way: then it isn't
+  suggested, in whatever order Parcels reads the e-mails. Once you put a
+  delivery with one package, it stays there.
   Once you keep it apart from one, with **Keep apart** or by moving it to a
   new parcel, it stays apart, and Parcels suggests it for the others.
   Parcels checks its guesses about an order's delivery again at every mail
@@ -85,7 +92,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
   package shows its own status again. Until then, a package such a guess
   made delivered shows as delivered, counts in
   `sensor.parcels_delivered_today` and fires `parcels_delivered` (see
-  [Troubleshooting](#troubleshooting)).
+  [Troubleshooting](#troubleshooting)). Once the guess is taken back, the
+  delivery goes where the rules above put it: **Needs review** may at once
+  suggest it with that same package, as for any delivery whose items fit
+  none of the order's packages.
   Placeholders such as "item 1" aren't items. As the local AI may misread
   items, its reading of a delivery with other items updates the order's
   package that the order's own news sent out for delivery, when only one fits
@@ -215,7 +225,8 @@ api.parcel.app, which Parcels contacts itself with your API key.
   shop's counts as an agent's. An agent tied only to other shops, as
   when it sent an ordinary order of another shop's, is never joined: its
   package is suggested only when the shop told both about equally late
-  and neither parcel has a match by the rules above. Merging the two,
+  and neither parcel has a match by the rules above that day, not even one
+  you undid or kept apart from it. Merging the two,
   from the suggestion or by hand, ties the agent to both shops. E-mails
   from a free-mail address, such as gmail.com, don't count as a shop's.
   Archived parcels are neither joined nor suggested,
@@ -260,14 +271,23 @@ api.parcel.app, which Parcels contacts itself with your API key.
   German and Dutch say it, as in "wurde am Mo., 23.11. zugestellt", or,
   for "yesterday" and "the day before yesterday", opening the sentence, as
   in "Gestern wurde Ihr Paket zugestellt". A date that opens the sentence,
-  as in "On 26 November, your package was delivered", one after a label,
-  as in "Entregue em: 26/11/2026", and one more than 30 days back don't
-  count: the delivery then takes the e-mail's time, as one said without a
-  day does, so a recent e-mail about an older delivery shows the parcel
-  delivered on the e-mail's day. A carrier's days count on its own
-  calendar, by the e-mail's language: Lisbon's for Portuguese, Madrid's
-  for Spanish, and Paris's, Berlin's, Rome's and Amsterdam's for French,
-  German, Italian and Dutch. English and other e-mails, and every time of
+  as in "On 26 November, your package was delivered", a day after a label,
+  as in "Entregue em: 26/11/2026" or "Bezorgd: gisteren 18:40", and one
+  more than 30 days back don't count: the delivery then takes the e-mail's
+  time, as one said without a day does, so a recent e-mail about an older
+  delivery shows the parcel delivered on the e-mail's day. A carrier's
+  days count on its own calendar. Its address decides first: SEUR,
+  Correos Express, Nacex and
+  InPost Spain count on Madrid's, GLS Italy on Rome's, and an address
+  ending in .pt, .es, .fr, .be, .lu, .de, .at, .ch, .it or .nl on that
+  country's, whatever language the e-mail is in. Otherwise, "today",
+  "yesterday" and "the day before yesterday" count by their own language,
+  and other days by the e-mail's: Lisbon's for Portuguese, Madrid's for
+  Spanish, and Paris's, Berlin's, Rome's and Amsterdam's for French,
+  German, Italian and Dutch. The e-mail's language is the one its
+  `Content-Language` header names, when it has one, or else the one Parcels
+  guesses from its subject and text, footers included. Other days, as in an
+  English e-mail from an address of no such country, and every time of
   day, as in "às 18:40", count in Home Assistant's time zone. 17TRACK's
   news without a time goes on the day Parcels first read it, so it's from
   a later day only when Parcels read it on a later day than the news that
@@ -761,7 +781,9 @@ add a resource.
 - **Parcels week** (`custom:parcels-week-card`): a Monday-to-Sunday calendar
   with the week's deliveries. Each box has three lines: the shop; the carrier
   with the time window, package count and PIN; and the items, such as
-  "3 items · Lamp, Bin, Mat". A parcel from the Parcel app with no shop shows
+  "3 items · Lamp, Bin, Mat". An item that the parcel's e-mails name in
+  other words, as "Vela azul" for "Vela Exemplo - Azul", counts and shows
+  once, by its longest title. A parcel from the Parcel app with no shop shows
   its name in Parcel instead. Date ranges are drawn as bars and colored by
   status, delivered parcels show ✓ on their delivery day, and parcels found
   by the AI carry an "AI" badge until you confirm them. Packages of one
@@ -1025,13 +1047,19 @@ any other subject, as in "Your delivery", a delivery e-mail
 counts, even when its text asks for a rating or invites you to a survey:
 rating requests in footers and closing lines, as in "Let us know how we
 did", "Diga-nos como correu", "Avalie a nossa entrega" or "Conte-nos a sua
-opinião", change nothing. Only when its text asks you to answer a few
-questions or a survey, or to rate the delivery on a scale, as in "Responda
-a 3 perguntas sobre a entrega", "Take our short survey", "Choose 1 to 5
-stars" or "Que nota de 0 a 10 dá à entrega?", and the delivery is an old
-one, as its subject or text names an earlier day, as in "A sua entrega de
-4 de novembro", or says "yesterday", does it wait in **Needs review**, so
-a survey weeks after a delivery can't mark a parcel delivered unchecked.
+opinião", change nothing, also on the status's own line, as in "foi
+entregue hoje às 14:25. 2 minutos para nos avaliar?". One on that line
+that starts with a lowercase word right after a date, an abbreviation or a
+single letter, as in "foi entregue a 16/11. dois minutos para nos
+avaliar?", may send the e-mail to **Needs review**, as Parcels can't tell
+that full stop from one inside a sentence. Only when its text asks you to
+answer a few questions or a survey, or to rate the delivery on a scale, as
+in "Responda a 3 perguntas sobre a entrega", "Take our short survey",
+"Choose 1 to 5 stars" or "Que nota de 0 a 10 dá à entrega?", and the
+delivery is an old one, as its subject or text names an earlier day, as in
+"A sua entrega de 4 de novembro", or says "yesterday", does it wait in
+**Needs review**, so a survey weeks after a delivery can't mark a parcel
+delivered unchecked.
 **Accept** then dates the delivery on the earlier day its text gives, as
 **Statuses** in [What it does](#what-it-does) says, as in "foi entregue a
 4 de novembro" or "was delivered yesterday". When only the subject names
@@ -2169,10 +2197,17 @@ actions:
   list other items than the delivery, or when another package of the order
   was on its way when the delivery was sent, also when the package's own
   e-mails don't name the order, and places the delivery by the rules in
-  **Each parcel once** in [What it does](#what-it-does). The
+  **Each parcel once** in [What it does](#what-it-does): **Needs review**
+  may then at once suggest it with that same package, when its items fit
+  none of the order's packages. The
   start fires no events, and devices that showed the package that day
   update without a sound; a later check fires `parcels_status_changed` for
-  the package. The hub's diagnostics count the parcels changed at the start
+  the package. When those rules put the delivery with another package of
+  the order, that package shows delivered but fires no
+  `parcels_delivered`, as the delivery was told with the package it was
+  first guessed onto: automations hear `parcels_status_changed` for that
+  one, and `parcels_parcel_added` or `parcels_status_changed` for the
+  other. The hub's diagnostics count the parcels changed at the start
   (`release`). Parcels still makes such a guess when it reads the shop's
   delivery before the e-mail that shows it wrong, such as the package's
   shipping e-mail: until the mail check that reads that e-mail, the package
@@ -2186,7 +2221,11 @@ actions:
   delivered the package, the page showed two delivered parcels, one
   without a tracking number. After the update, as Parcels starts, it
   places such e-mails again by the rules in **Each parcel once** in
-  [What it does](#what-it-does): the delivery joins the order's package.
+  [What it does](#what-it-does): the delivery joins the order's package
+  when that package holds each of its items by their words and no other
+  package that day may hold them; otherwise it's suggested with the
+  package in **Needs review**, unless one of its items may be another
+  package's.
   That fires no events, and devices that showed the parcels that day
   update without a sound. The hub's diagnostics count the parcels changed
   (`release`).
@@ -2225,7 +2264,12 @@ actions:
   or "wird vsl. morgen zugestellt" as a delivery, and fired
   `parcels_delivered`; so too a Dutch "wordt op wo. 2 dec. bezorgd". After
   the update, such an e-mail gives the parcel its expected day, or waits
-  in **Needs review** with it when Parcels isn't sure. Parcels doesn't
+  in **Needs review** when Parcels isn't sure, with that day when Parcels
+  reads it: a day written with a dash after "ca.", as in "wordt ca. 02-12
+  bezorgd", isn't. After a German sentence about a delivery to come that
+  ends in a date, as in "…wird am Mi., 02.12.", a next sentence on the
+  same line that starts with a noun and has no past verb may still be read
+  as part of it, so a delivery it tells may show in transit. Parcels doesn't
   read the e-mails it read before again by itself: select the parcel, copy
   its **Parcel ID** from the details, and run `parcels.reprocess` with
   that `parcel_id`. The parcel goes back to in transit with its expected
@@ -2255,13 +2299,27 @@ actions:
   a survey. After the update, such an e-mail marks its parcel delivered.
   A subject that only asks, as in "Se já levantou a sua encomenda,
   diga-nos o que achou", "Si vous avez retiré votre colis, donnez votre
-  avis" or one ending in a question mark, doesn't by itself, and no such
-  subject does over a text that says the parcel still waits, with the
-  last day to collect it. After an update from 0.1.27 or 0.1.28, the
-  one-time check in **A delivery that asked for a review was missed** or
-  in **A delivery e-mail that asked for a rating or invited you to a
-  survey was missed** above reads them again by these rules, with the
-  other e-mails of the last 30 days that release took for no parcel.
+  avis", one ending in a question mark, or one that opens with its verb,
+  as in "Haben Sie Ihr Paket abgeholt, dann bewerten Sie uns", "Heeft u
+  uw pakket opgehaald, beoordeel ons dan" or "Have you collected your
+  parcel, then rate us", doesn't by itself. No pickup subject does over a
+  text that says the parcel still waits or is ready to collect, with or
+  without the last day to collect it, reminders included, as in
+  "continua à sua espera", "sigue esperándote", "is still waiting at the
+  UPS Access Point", "wartet noch in der Packstation … auf Sie", "ligt nog
+  klaar" or "disponible au Relais Colis". A text that only says the
+  parcel waited there, as in "était disponible en relais" or "was ready
+  for pickup", leaves the subject's pickup standing. Portuguese and
+  Italian ask in the order they tell, so a subject such as "Já levantou a
+  sua encomenda, diga-nos o que achou" or "Hai ritirato il pacco,
+  valutaci", without a question mark, still marks the parcel delivered
+  over a text that gives no status, as does a pickup subject over a
+  reminder worded in a way Parcels doesn't read as waiting. After an
+  update from 0.1.27 or 0.1.28, the one-time check in **A delivery that
+  asked for a review was missed** or in **A delivery e-mail that asked for
+  a rating or invited you to a survey was missed** above reads them again
+  by these rules, with the other e-mails of the last 30 days that release
+  took for no parcel.
   Parcels doesn't read again those 0.1.29 took for surveys: select **Mark
   delivered** in the parcel's details.
 - **A pickup survey marked a waiting parcel delivered.** In 0.1.29, an

@@ -59,6 +59,7 @@ from .models import (
     is_carrier_mail,
     merchant_key,
     one_day,
+    shown_items,
     time_to_str,
 )
 from .parsers.senders import is_free_mail, lookup, organizational_domain
@@ -335,7 +336,7 @@ def parcel_json(
         "has_code": bool(state.pickup_code),
         "order_numbers": list(state.order_numbers),
         "references": list(state.references),
-        "items": list(state.items),
+        "items": shown_items(parcel),
         "private": parcel.private,
         "owners": list(state.owners),
         "source": state.source.value,

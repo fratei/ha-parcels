@@ -39,7 +39,7 @@ from .const import (
 )
 from .parsers.base import Eta
 from .parsers.carriers import brand_carriers
-from .parsers.items import unique_items
+from .parsers.items import item_key, loose_same_key, same_key, unique_items
 from .parsers.senders import (
     KNOWN_SENDERS,
     lookup,
@@ -1162,6 +1162,21 @@ def plain_number(number: str | None) -> str:
     return re.sub(r"[^0-9A-Z]", "", (number or "").upper())
 
 
+def unique_orders(numbers: Iterable[str]) -> list[str]:
+    """Return order numbers once each: "#5501" and "5501" are one order, which
+    shows as the shop writes it, with its "#".
+    """
+    kept: list[str] = []
+    for number in numbers:
+        plain = plain_number(number)
+        at = next((i for i, n in enumerate(kept) if plain_number(n) == plain), None)
+        if at is None:
+            kept.append(number)
+        elif number.startswith("#") and not kept[at].startswith("#"):
+            kept[at] = number
+    return kept
+
+
 def _may_be_order_number(
     number: str, carrier: str | None, ranked: list[Origin]
 ) -> bool:
@@ -1384,6 +1399,41 @@ def _after_status(
     )
 
 
+def shown_items(parcel: Parcel) -> list[str]:
+    """Return the parcel's items as shown: an item that its e-mails name in
+    other words, as a shop's shorter title or the local AI's ("Vela azul"
+    for "Vela Exemplo - Azul"), shows once, by its longest title. Titles
+    that one e-mail lists together stay apart.
+    """
+    items = list(parcel.state.items)
+    if len(items) < 2:
+        return items
+    keys = [item_key(item) for item in items]
+    lists = [
+        [key for key in map(item_key, origin.items) if key]
+        for origin in parcel.origins.values()
+        if len(origin.items) > 1
+    ]
+
+    def together(first: str, second: str) -> bool:
+        return any(
+            any(same_key(first, key) for key in listed)
+            and any(same_key(second, key) for key in listed)
+            for listed in lists
+        )
+
+    kept: list[int] = []
+    for index, key in enumerate(keys):
+        for at, other in enumerate(kept):
+            if loose_same_key(key, keys[other]) and not together(key, keys[other]):
+                if len(key) > len(keys[other]):
+                    kept[at] = index
+                break
+        else:
+            kept.append(index)
+    return [items[index] for index in kept]
+
+
 def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     """Compute the current state of a parcel from its origins and events.
 
@@ -1475,23 +1525,20 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         )
 
     # A shipment's e-mails list what the package holds; an order's e-mails
-    # list the whole order, which may come in several packages. What a parser
+    # list the order's items, which may come in several packages. What a parser
     # or the user found replaces what the AI read.
     listed = [o for o in origins if o.items and o.source is not Source.AI] or [
         o for o in origins if o.items
     ]
     shipped = [o for o in listed if o.tracking_number or o.amazon_shipment_id]
     items = unique_items(item for o in shipped or listed for item in o.items)
-    order_numbers: list[str] = []
+    order_numbers = unique_orders(order for o in origins for order in o.order_numbers)
     shipment_ids: set[str] = set()
     references: list[str] = []
     # A shop's shipment number that's the tracking number too shows once.
     numbers = {n.upper() for n in (number, *(o.tracking_number for o in origins)) if n}
     owners: set[str] = set()
     for origin in origins:
-        for order in origin.order_numbers:
-            if order not in order_numbers:
-                order_numbers.append(order)
         if origin.amazon_shipment_id:
             shipment_ids.add(origin.amazon_shipment_id)
         for reference in (origin_paack_stem(origin), origin.reference):
@@ -1857,6 +1904,20 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         )
 
     pickup_point = pick("pickup_point", start)
+    if pickup_point and all(o.pickup_point != pickup_point for o in manual):
+        # A later e-mail may name the point without the address an earlier one
+        # gave: the fuller name stays.
+        pickup_point = max(
+            (
+                o.pickup_point
+                for o in sources
+                if o.pickup_point
+                and (start is None or position(o, "pickup_point") >= start)
+                and _extends_place(o.pickup_point, pickup_point)
+            ),
+            key=len,
+            default=pickup_point,
+        )
     anchor: _EventKey | None = None
     if pickup_point:
         named = _place_key(pickup_point)
@@ -1985,6 +2046,22 @@ def _same_day(eta: Eta, new: Eta) -> bool:
 def _place_key(name: str) -> str:
     """Return a pickup point's name, compared without case or spacing."""
     return " ".join(name.split()).casefold()
+
+
+_PLACE_DETAILS_RE = re.compile(r" ?[,;(|\u00b7]| [\u2013\u2014-] ")
+
+
+def _extends_place(name: str, short: str) -> bool:
+    """Return whether ``name`` is ``short`` followed by its address or other
+    details: "Cacifo CTT Exemplo, Avenida Exemplo 1" for "Cacifo CTT Exemplo",
+    though not "Locker 12" for "Locker 1".
+    """
+    key, start = _place_key(name), _place_key(short)
+    return (
+        len(key) > len(start)
+        and key.startswith(start)
+        and _PLACE_DETAILS_RE.match(key, len(start)) is not None
+    )
 
 
 def _reported(parcel: Parcel, event: ParcelEvent) -> bool:
@@ -2670,10 +2747,11 @@ class ReturnEntry:
     @property
     def order_numbers(self) -> tuple[str, ...]:
         """Return the order numbers, oldest e-mail first."""
-        numbers: list[str] = []
-        for origin in self._oldest_first():
-            numbers.extend(n for n in origin.order_numbers if n not in numbers)
-        return tuple(numbers)
+        return tuple(
+            unique_orders(
+                n for origin in self._oldest_first() for n in origin.order_numbers
+            )
+        )
 
     @property
     def items(self) -> tuple[str, ...]:

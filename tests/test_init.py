@@ -2402,16 +2402,21 @@ async def test_a_check_after_a_restart_joins_two_peoples_relayed_parcels(
     assert engine.diagnostics()["reconcile_failed"] is None
 
 
-@pytest.mark.parametrize("agent", ["Agente Exemplo", "Envios Exemplo"])
+@pytest.mark.parametrize(
+    ("agent", "crossed"), [("Agente Exemplo", False), ("Envios Exemplo", True)]
+)
 async def test_relay_joins_undone_apart_swap_nothing(
-    hass: HomeAssistant, agent: str
+    hass: HomeAssistant, agent: str, crossed: bool
 ) -> None:
     """Two shops' parcels joined their packages the same day, and either
     shop's news follows either package. The user undoes one join, Home
     Assistant restarts, and the user undoes the other. Neither shop's
     parcel joins the other's package then, or in the next mail check: the
-    day's times fitted a package that wasn't the shop's. Each is suggested,
-    whether each shop has its agent or one agent sends both's."""
+    day's times fitted a package that wasn't the shop's. When one agent
+    sends both shops', each is suggested with the other's package. When
+    each shop has its agent, neither is: a package whose agent is tied only
+    to another shop is suggested only for a parcel that had no match that
+    day, not even one the user undid."""
     hub = add_hub(hass)
     engine = await async_setup_parcels(hass)
     for origin_id, (hours, kind, details) in _two_shops(agent).items():
@@ -2435,7 +2440,8 @@ async def test_relay_joins_undone_apart_swap_nothing(
     loja_shop, casa_shop = _holder(engine, "msg:s1#0"), _holder(engine, "msg:s4#0")
     assert {loja_shop.id, casa_shop.id}.isdisjoint({loja, casa})
     offers = sorted((item.parcel_id, item.candidates) for item in engine.suggestions)
-    assert offers == sorted([(casa, (loja_shop.id,)), (loja, (casa_shop.id,))])
+    swapped = [(casa, (loja_shop.id,)), (loja, (casa_shop.id,))]
+    assert offers == (sorted(swapped) if crossed else [])
 
 
 async def test_stop_ignoring_survives_a_restart(hass: HomeAssistant) -> None:

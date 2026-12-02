@@ -1485,6 +1485,89 @@ def test_news_with_a_survey_stands(
     assert [shipment.kind for shipment in result.shipments] == [kind]
 
 
+@pytest.mark.parametrize(
+    ("sender", "parser", "text", "kind"),
+    [
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "O objeto RR123456785PT foi entregue hoje às 08:12. 2 minutos para "
+            "nos avaliar?",
+            MailKind.DELIVERED,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "O objeto RR123456785PT foi entregue a 16/11. 1 minuto para nos "
+            "dizer como correu?",
+            MailKind.DELIVERED,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "O objeto RR123456785PT foi entregue no Bloco B. 2 minutos para nos "
+            "avaliar?",
+            MailKind.DELIVERED,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "O objeto RR123456785PT aguarda levantamento no Ponto CTT Papelaria "
+            "Sol até 24/11. 2 minutos para nos avaliar?",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "O objeto RR123456785PT está em trânsito e será entregue a 19 nov. "
+            "2 minutos para nos avaliar?",
+            MailKind.IN_TRANSIT,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Se ninguém atender, voltamos às 10. 2.ª tentativa: o objeto "
+            "RR123456785PT foi entregue hoje.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "Your package 1Z999AA10123456784 was delivered today at 8:12 a.m. "
+            "5 stars for your driver?",
+            MailKind.DELIVERED,
+        ),
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "Your package 1Z999AA10123456784 is out for delivery today between "
+            "10:00 and 12:00. 2 minutes to rate us?",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "noreply@dhl.de",
+            "dhl",
+            "Ihre Sendung 00340434618273591202 wurde zugestellt, ca. 08:12. "
+            "2 Minuten für eine Bewertung?",
+            MailKind.DELIVERED,
+        ),
+    ],
+)
+def test_news_before_a_question_led_by_a_number_stands(
+    tz: ZoneInfo, sender: str, parser: str, text: str, kind: MailKind
+) -> None:
+    """A clock's or a whole date's full stop ends the news before a question.
+
+    A number after it starts the next sentence, so the question's "?" stays
+    out of the news: "entregue hoje às 08:12. 2 minutos para nos avaliar?".
+    """
+    message = _message(sender, "Atualização", text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, kind)
+    assert result.confidence >= CONFIDENCE_APPLY
+    assert [shipment.kind for shipment in result.shipments] == [kind]
+
+
 # A pickup in a subject under a condition ("If you've collected your
 # parcel, rate us") is no pickup: (sender, parser, subject, a body saying
 # the parcel waits until a day, a body asking for feedback only).
@@ -1583,6 +1666,170 @@ def test_conditional_pickup_subject_says_no_pickup(
     assert MailKind.DELIVERED not in [shipment.kind for shipment in result.shipments]
 
 
+_WAITING_DE = (
+    "Ihr Paket 00340434618273591202 liegt bis zum 24. November in der "
+    "Packstation 123 zur Abholung bereit."
+)
+_SURVEY_DE = "Sendung 00340434618273591202\n\nBeantworten Sie 3 Fragen zur Zustellung."
+_WAITING_NL = (
+    "Je pakket 00340434618273591202 ligt klaar bij het DHL ServicePoint Kiosk "
+    "Zon. Je kunt het ophalen tot 24 november."
+)
+_SURVEY_NL = "Pakket 00340434618273591202\n\nBeantwoord 3 vragen over de bezorging."
+_WAITING_EN = (
+    "Your package 1Z999AA10123456784 is waiting for you at the UPS Access "
+    "Point Kiosk Sol until 24 November."
+)
+_SURVEY_EN = "Package 1Z999AA10123456784\n\nAnswer 3 questions about the delivery."
+_WAITING_FR = (
+    "Votre colis 620417392859 vous attend au Relais Colis Tabac du Centre "
+    "jusqu'au 24 novembre."
+)
+_SURVEY_FR = "Colis 620417392859\n\nRépondez à 3 questions sur la livraison."
+_WAITING_ES = (
+    "Tu paquete 12345678901234 te espera en la tienda Punto Pack Kiosco Sol "
+    "hasta el 24 de noviembre."
+)
+_SURVEY_ES = "Envío 12345678901234\n\nResponde a 3 preguntas sobre la entrega."
+
+# A pickup asked about without a question mark is no pickup either: the
+# verb opens the question (sender, parser, subject, a body saying the
+# parcel waits until a day, a body asking for feedback only).
+ASKED_PICKUPS = [
+    pytest.param(*case, id=f"{case[1]}-{index}")
+    for index, case in enumerate(
+        (
+            (
+                "noreply@dhl.de",
+                "dhl",
+                "Haben Sie Ihr Paket abgeholt, dann bewerten Sie uns",
+                _WAITING_DE,
+                _SURVEY_DE,
+            ),
+            (
+                "noreply@dhl.de",
+                "dhl",
+                "Hast du dein Paket abgeholt, dann bewerte uns",
+                _WAITING_DE,
+                _SURVEY_DE,
+            ),
+            (
+                "noreply@dhl.de",
+                "dhl",
+                "Ist Ihr Paket abgeholt, bewerten Sie uns",
+                _WAITING_DE,
+                _SURVEY_DE,
+            ),
+            (
+                "noreply@dhl.de",
+                "dhl",
+                "Kurze Frage: Haben Sie Ihr Paket abgeholt, dann bewerten Sie uns",
+                _WAITING_DE,
+                _SURVEY_DE,
+            ),
+            (
+                "noreply@dhl.com",
+                "dhl",
+                "Heeft u uw pakket opgehaald, beoordeel ons dan",
+                _WAITING_NL,
+                _SURVEY_NL,
+            ),
+            (
+                "noreply@dhl.com",
+                "dhl",
+                "Heb je je pakket opgehaald, laat het ons weten",
+                _WAITING_NL,
+                _SURVEY_NL,
+            ),
+            (
+                "mcinfo@ups.com",
+                "ups",
+                "Have you collected your parcel, then rate us",
+                _WAITING_EN,
+                _SURVEY_EN,
+            ),
+            (
+                "noreply@gls-group.com",
+                "gls",
+                "Est-ce que vous avez retiré votre colis, notez-nous",
+                _WAITING_FR,
+                _SURVEY_FR,
+            ),
+            (
+                # An opening "¿" asks even when its "?" is left out.
+                "notificaciones@seur.com",
+                "seur",
+                "¿Ya recogiste tu pedido, danos tu opinión",
+                _WAITING_ES,
+                _SURVEY_ES,
+            ),
+        )
+    )
+]
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "waiting", "survey"), ASKED_PICKUPS
+)
+def test_asked_pickup_subject_keeps_a_waiting_parcel(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, waiting: str, survey: str
+) -> None:
+    """A parcel still waiting beats "Have you collected it, rate us"."""
+    message = _message(sender, subject, text=f"Hello,\n\n{waiting}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, MailKind.READY_FOR_PICKUP)
+    assert [shipment.kind for shipment in result.shipments] == [
+        MailKind.READY_FOR_PICKUP
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "waiting", "survey"), ASKED_PICKUPS
+)
+def test_asked_pickup_subject_says_no_pickup(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, waiting: str, survey: str
+) -> None:
+    """A survey under "Haben Sie Ihr Paket abgeholt, dann …" isn't a pickup."""
+    message = _message(sender, subject, text=f"Hello,\n\n{survey}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is not MailKind.DELIVERED
+    assert result.confidence < CONFIDENCE_APPLY
+    assert MailKind.DELIVERED not in [shipment.kind for shipment in result.shipments]
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text"),
+    [
+        # The subject states the pickup: its subject comes first.
+        (
+            "noreply@dhl.de",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            _SURVEY_DE,
+        ),
+        (
+            "noreply@dhl.com",
+            "Je hebt je pakket opgehaald \u2013 beoordeel ons",
+            _SURVEY_NL,
+        ),
+        # A wrapped line goes on with the sentence above it.
+        (
+            "noreply@dhl.de",
+            "Ihre Sendung",
+            "Am 16.11. um 14:25 Uhr\nwurde Ihre Sendung 00340434618273591202 "
+            "zugestellt.",
+        ),
+    ],
+)
+def test_a_stated_pickup_isnt_asked(
+    tz: ZoneInfo, sender: str, subject: str, text: str
+) -> None:
+    """A verb second, or a verb carried over from a line above, states."""
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == ("dhl", MailKind.DELIVERED)
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
 @pytest.mark.parametrize(
     ("sender", "parser", "subject", "text", "kind"),
     [
@@ -1618,7 +1865,47 @@ def test_conditional_pickup_subject_says_no_pickup(
             "jusqu'au 24 novembre.",
             MailKind.READY_FOR_PICKUP,
         ),
-        # Without a day to collect it by, the subject's pickup stands.
+        # Without a day to collect it by too, and in a reminder that it still
+        # waits: a pickup in the subject is often a survey's template.
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "O objeto RR123456785PT aguarda levantamento no Ponto CTT Papelaria Sol.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Já levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Lembrete: o objeto RR123456785PT continua à sua espera no Ponto CTT "
+            "Papelaria Sol.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "noreply@gls-group.com",
+            "gls",
+            "Votre colis a bien été retiré \u2013 donnez votre avis",
+            "Votre colis 620417392859 est disponible au Relais Colis Tabac du Centre.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Reminder: your package 1Z999AA10123456784 is still waiting at the UPS "
+            "Access Point Papelaria Exemplo.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Erinnerung: Ihre Sendung 00340434618273591202 wartet noch in der "
+            "Packstation 123 auf Sie.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        # With nothing in the text, the subject's pickup stands.
         (
             "notificacoes@ctt.pt",
             "ctt",
@@ -1626,12 +1913,30 @@ def test_conditional_pickup_subject_says_no_pickup(
             "Referência RR123456785PT.",
             MailKind.DELIVERED,
         ),
+        # So it does over a wait the text puts in the past.
         (
-            "notificacoes@ctt.pt",
-            "ctt",
-            "Encomenda levantada \u2013 diga-nos o que achou",
-            "O objeto RR123456785PT aguarda levantamento no Ponto CTT Papelaria Sol.",
+            "noreply@gls-group.com",
+            "gls",
+            "Votre colis a bien été retiré \u2013 donnez votre avis",
+            "Votre colis 620417392859 était disponible au Relais Colis Tabac du "
+            "Centre. Merci de votre confiance.",
             MailKind.DELIVERED,
+        ),
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Your package 1Z999AA10123456784 was ready for pickup at the UPS Access "
+            "Point Papelaria Exemplo. Thank you for choosing UPS.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Your package 1Z999AA10123456784, which was sent on Monday, is ready "
+            "for pickup at the UPS Access Point Papelaria Exemplo.",
+            MailKind.READY_FOR_PICKUP,
         ),
     ],
 )

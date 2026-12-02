@@ -28,17 +28,21 @@ from ..codes import find_code, has_code_label, mask_codes
 from ..eta import find_eta, parse_eta, parse_time_window
 from ..lang import (
     DAY_BEFORE_YESTERDAY,
+    DAY_BEFORE_YESTERDAY_BY_LANG,
     MONTHS,
     MONTHS_BY_LANG,
     PARTS_OF_DAY,
     TODAY,
+    TODAY_BY_LANG,
     TOMORROW,
     WEEKDAY_ABBREVIATIONS,
     WEEKDAYS,
     YESTERDAY,
+    YESTERDAY_BY_LANG,
     detect_language,
     fold_aligned,
 )
+from ..senders import organizational_domain
 from ..tracking import (
     CARRIER_WORDS,
     PAACK_ID_RE,
@@ -52,8 +56,8 @@ from ..tracking import (
 )
 from ._phrases import (
     ADDRESS_LABELS,
+    ADVERB_ABBREVIATIONS_DOT,
     AUX_CHECKED_KINDS,
-    CLAUSE_ABBREVIATIONS,
     COLLECTED_PHRASES,
     COMPANY_INITIALS,
     CONDITIONAL_PHRASES,
@@ -66,6 +70,7 @@ from ._phrases import (
     MARKETING_WORDS,
     MERCHANT_LABELS,
     MESSAGE_WORDS,
+    MONTH_ABBREVIATIONS_DOT,
     NEGATION_WORDS,
     NOT_ETA_WORDS,
     NOT_EVENT_WORDS,
@@ -82,10 +87,14 @@ from ._phrases import (
     PICKUP_POINT_LABELS,
     POINT_ABBREVIATIONS,
     POINT_UNIT_WORDS,
+    QUESTION_OPENERS,
     SENDER_SIDE_WORDS,
     STATUS_LABELS,
     SURVEY_WORDS,
     TIME_LABELS,
+    WAITED_WORDS,
+    WAITS_WORDS,
+    WEEKDAY_ABBREVIATIONS_DOT,
     WINDOW_LABELS,
 )
 
@@ -103,13 +112,37 @@ MAX_EVENT_AGE = timedelta(days=30)
 EVENT_TOLERANCE = timedelta(minutes=90)
 # The zones in which carriers writing each language count their days: a
 # Spanish carrier's "ayer" in an e-mail sent at 00:20, its time, is the day
-# that Lisbon, at 23:20, still calls today. English, an unknown language and
-# all clock times keep Home Assistant's zone.
+# that Lisbon, at 23:20, still calls today. A relative day's word counts in
+# its own language's zone, unless the sender's address is in one of the
+# countries or national carriers below; an English word and the day of a
+# clock said alone follow the e-mail's language, else Home Assistant's zone.
+# Clock times themselves are read in Home Assistant's zone.
 _SENDER_ZONE_KEYS = (
     ("pt", "Europe/Lisbon"),
     ("es", "Europe/Madrid"),
     ("fr", "Europe/Paris"),
     ("de", "Europe/Berlin"),
+    ("it", "Europe/Rome"),
+    ("nl", "Europe/Amsterdam"),
+)
+# A sender address in one of these countries, or of one of these national
+# carriers, counts its days in the country's zone, whatever language the
+# e-mail is in: dhl.de's "gestern" under a longer English footer is still
+# Berlin's, and so is SEUR's "ontem" Madrid's.
+_DOMAIN_ZONE_KEYS = (
+    ("seur.com", "Europe/Madrid"),
+    ("correosexpress.com", "Europe/Madrid"),
+    ("nacex.com", "Europe/Madrid"),
+    ("inpost-spain.com", "Europe/Madrid"),
+    ("gls-italy.com", "Europe/Rome"),
+    ("pt", "Europe/Lisbon"),
+    ("es", "Europe/Madrid"),
+    ("fr", "Europe/Paris"),
+    ("be", "Europe/Brussels"),
+    ("lu", "Europe/Luxembourg"),
+    ("de", "Europe/Berlin"),
+    ("at", "Europe/Vienna"),
+    ("ch", "Europe/Zurich"),
     ("it", "Europe/Rome"),
     ("nl", "Europe/Amsterdam"),
 )
@@ -186,6 +219,9 @@ _EMAIL_RE = re.compile(r"(?<![\w.+\-])[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 # Spanish opens a question or an exclamation with "¿" or "¡": the clause
 # before it isn't asked ("Retiraste tu paquete: ¿qué tal fue?").
 _BOUNDARY_RE = re.compile(r"[!?;\n\u00bf\u00a1]|\.(?!\d)")
+# A clock's full stop ends its sentence: "entregue hoje às 14:25. 2 minutos
+# para nos avaliar?".
+_CLOCK_BEFORE_DOT_RE = re.compile(r"[0-9][:h][0-9]{2}$")
 _DAY_BEFORE_DOT_RE = re.compile(r"(?<![0-9])[0-9]{1,2}$")
 _GERMAN_MONTH_AFTER_DOT_RE = re.compile(
     r"\.[^\S\n]+(?:"
@@ -194,7 +230,36 @@ _GERMAN_MONTH_AFTER_DOT_RE = re.compile(
 )
 _WORD_BEFORE_DOT_RE = re.compile(r"(?<![a-z0-9'])[a-z]{1,13}$")
 _GAP_AFTER_DOT_RE = re.compile(r"\.[^\S\n]*")
+# The rest of a date that a full stop inside it runs into: "02.12", "2/12",
+# "02-12", "2. Dez", "2 de dezembro", "1er décembre", a clock or a year.
+_DATE_AHEAD = (
+    r"[0-9]{1,2}[./-][^\S\n]?[0-9]{1,2}(?![0-9])"
+    r"|[0-9]{1,2}(?:\.|st|nd|rd|th|er|o|a)?[^\S\n]*(?:de[^\S\n]+)?(?:"
+    + "|".join(sorted(MONTHS, key=len, reverse=True))
+    + r")(?![a-z])"
+    r"|[0-9]{1,2}[:h][0-9]{2}(?![0-9])"
+    r"|(?:19|20)[0-9]{2}(?![0-9])"
+)
+_DATE_AHEAD_RE = re.compile(_DATE_AHEAD)
+# After a day's full stop, the month too: "am 2. 12. zugestellt", but not an
+# ordinal: "voltamos às 10. 2.ª tentativa: …".
+_AFTER_DAY_RE = re.compile(_DATE_AHEAD + r"|[0-9]{1,2}\.(?![0-9a-z])")
+# After a month's, a day that ends the date: "on Wed., Dec. 2, between".
+_AFTER_MONTH_RE = re.compile(
+    _DATE_AHEAD + r"|[0-9]{1,2}(?:st|nd|rd|th)?(?![0-9])(?![^\S\n]*[a-z0-9])"
+)
 _TOKEN_RE = re.compile(r"[a-z0-9']+")
+# A question may open after a colon, a bar, a bracket or a dash between
+# spaces: "Kurze Frage: Haben Sie …", "DHL | Heeft u …". A clock's colon
+# doesn't part a clause.
+_PART_SEPARATOR_RE = re.compile(r":(?![0-9])|[|\]]|(?<!\S)-(?!\S)")
+# French asks by joining the verb to its subject ("Votre colis a-t-il été
+# retiré", "Avez-vous retiré …") or with "est-ce que".
+_FRENCH_INVERSION_RE = re.compile(
+    r"(?<![a-z0-9'])(?:avez|aviez|avais|avait|as|a|ont|avaient|etes|etiez|est"
+    r"|es|sont|etait|etaient)-(?:t-)?(?:vous|tu|il|elle|on|ils|elles)(?![a-z0-9])"
+    r"|(?<![a-z0-9'])est-ce[^\S\n]+qu"
+)
 _ALNUM3_RE = re.compile(r"[0-9A-Za-z]{3,}")
 _WORDS_RE = re.compile(r"[a-z0-9']+")
 
@@ -303,10 +368,15 @@ class _Doc:
     date: datetime
     tz: tzinfo
     # The e-mail's day in Home Assistant's zone, and in the zone of the
-    # carrier that wrote it, which counts the relative days it names.
+    # carrier that wrote it, which counts the relative days it names: its
+    # address's country or national carrier, else its language's, else Home
+    # Assistant's.
     today: date
     sender_today: date
     language: str | None
+    # The zone of the sender address's country or national carrier, when
+    # it has one.
+    domain_zone: tzinfo | None
 
     def line_index(self, pos: int) -> int:
         return bisect_right(self.starts, pos) - 1
@@ -334,18 +404,26 @@ class _Doc:
             yield index, start, end
 
 
-def _sender_zones() -> dict[str, tzinfo]:
+def _sender_zones(keys: tuple[tuple[str, str], ...]) -> dict[str, tzinfo]:
     zones: dict[str, tzinfo] = {}
-    for language, key in _SENDER_ZONE_KEYS:
+    for name, key in keys:
         try:
-            zones[language] = ZoneInfo(key)
+            zones[name] = ZoneInfo(key)
         except ZoneInfoNotFoundError, ValueError:
             continue
     return zones
 
 
 # Loaded with the module, so parsing never reads the zone files.
-_SENDER_ZONES = _sender_zones()
+_SENDER_ZONES = _sender_zones(_SENDER_ZONE_KEYS)
+_DOMAIN_ZONES = _sender_zones(_DOMAIN_ZONE_KEYS)
+# The language of each relative day's word, whose zone counts it.
+_DAY_WORD_LANGUAGES = {
+    word: language
+    for table in (TODAY_BY_LANG, YESTERDAY_BY_LANG, DAY_BEFORE_YESTERDAY_BY_LANG)
+    for language, words in table.items()
+    for word in words
+}
 
 
 def _document(message: MailMessage, tz: tzinfo) -> _Doc:
@@ -355,7 +433,11 @@ def _document(message: MailMessage, tz: tzinfo) -> _Doc:
     local = message.date.astimezone(tz)
     starts = [0, *(match.end() for match in re.finditer("\n", text))]
     language = message.language or detect_language(f"{subject}\n{text[:5000]}")
-    zone = _SENDER_ZONES.get(language or "", tz)
+    domain = organizational_domain(message.sender_domain)
+    domain_zone = _DOMAIN_ZONES.get(domain) or _DOMAIN_ZONES.get(
+        domain.rpartition(".")[2]
+    )
+    zone = domain_zone or _SENDER_ZONES.get(language or "", tz)
     return _Doc(
         text=text,
         folded=fold_text(text),
@@ -367,6 +449,7 @@ def _document(message: MailMessage, tz: tzinfo) -> _Doc:
         today=local.date(),
         sender_today=message.date.astimezone(zone).date(),
         language=language,
+        domain_zone=domain_zone,
     )
 
 
@@ -380,6 +463,8 @@ class _KindMatch:
     end: int
     collected: bool = False
     decisive: bool = False
+    # Delivered to a locker or a shop, where it waits for the user.
+    left: bool = False
 
 
 @lru_cache(maxsize=64)
@@ -409,19 +494,33 @@ def _kind_regexes(
     )
 
 
-def _goes_on(text: str, pos: int, *, ahead: bool, lang: str | None) -> bool:
+def _goes_on(
+    s: str,
+    text: str,
+    pos: int,
+    *,
+    ahead: bool,
+    lang: str | None,
+    digits: re.Pattern[str] | None = None,
+) -> bool:
     """Return True when the sentence goes on after the full stop at ``pos``.
 
-    A small letter, a digit or a comma after it goes on. German writes its
-    nouns with a capital, so "am 02.12. Ihrem Nachbarn zugestellt" goes on
-    too; but read forward from a match, a capital starts a new sentence:
-    "zugestellt am 26.11. Haben Sie Fragen?".
+    A small letter, a comma or a question mark after it goes on, and so does
+    a digit when ``digits`` is None or matches there: a date's full stop runs
+    into the rest of the date ("wordt op wo. 2 dec. bezorgd"), but a sentence
+    that ends with a date doesn't run into the next one ("entregue a 30/11.
+    2 minutos para nos avaliar?"). German writes its nouns with a capital,
+    so "am 02.12. Ihrem Nachbarn zugestellt" goes on too; but read forward
+    from a match, a capital starts a new sentence: "zugestellt am 26.11.
+    Haben Sie Fragen?".
     """
     end = _GAP_AFTER_DOT_RE.match(text, pos).end()
     if end >= len(text):
         return False
     char = text[end]
-    if char.islower() or char.isdigit() or char == ",":
+    if char.isdigit():
+        return digits is None or digits.match(s, end) is not None
+    if char.islower() or char in ",?":
         return True
     return char.isupper() and not ahead and lang == "de"
 
@@ -433,21 +532,30 @@ def _inner_dot(s: str, text: str, pos: int, *, ahead: bool, lang: str | None) ->
     numeric date with a full stop ("am 30.11. zugestellt"), and weekdays,
     months and adverbs are abbreviated ("am Mi., 2. Dez.", "vsl. morgen",
     "wordt op wo. 2 dec. bezorgd"): none of these full stops ends the
-    sentence, so "wird" before them still governs the verb after them.
-    ``ahead`` is True when reading forward from a match.
+    sentence, so "wird" before them still governs the verb after them. A
+    clock's full stop always ends it, and a date's runs into a number only
+    when the number goes on with the date. ``ahead`` is True when reading
+    forward from a match.
     """
-    if s[pos] != ".":
+    if s[pos] != "." or _CLOCK_BEFORE_DOT_RE.search(s, max(0, pos - 4), pos):
         return False
     if _DAY_BEFORE_DOT_RE.search(s, max(0, pos - 3), pos):
         if _GERMAN_MONTH_AFTER_DOT_RE.match(s, pos):
             return True
-        return _goes_on(text, pos, ahead=ahead, lang=lang)
-    word = _WORD_BEFORE_DOT_RE.search(s, max(0, pos - 13), pos)
-    if word is None or (
-        len(word.group(0)) > 1 and word.group(0) not in CLAUSE_ABBREVIATIONS
-    ):
+        return _goes_on(s, text, pos, ahead=ahead, lang=lang, digits=_AFTER_DAY_RE)
+    found = _WORD_BEFORE_DOT_RE.search(s, max(0, pos - 13), pos)
+    if found is None:
         return False
-    return _goes_on(text, pos, ahead=ahead, lang=lang)
+    word = found.group(0)
+    if word in ADVERB_ABBREVIATIONS_DOT:
+        digits = None
+    elif word in MONTH_ABBREVIATIONS_DOT:
+        digits = _AFTER_MONTH_RE
+    elif len(word) == 1 or word in WEEKDAY_ABBREVIATIONS_DOT:
+        digits = _DATE_AHEAD_RE
+    else:
+        return False
+    return _goes_on(s, text, pos, ahead=ahead, lang=lang, digits=digits)
 
 
 def _clause(
@@ -469,6 +577,44 @@ def _clause(
         if not _inner_dot(s, text, stop.start(), ahead=True, lang=lang):
             return clause_start, stop.start()
     return clause_start, limit
+
+
+def _asked(s: str, text: str, clause_start: int, start: int) -> bool:
+    """Return True when the clause before ``start`` asks a question.
+
+    Subjects ask without a question mark: "Haben Sie Ihr Paket abgeholt,
+    dann bewerten Sie uns", "Heeft u uw pakket opgehaald", "Have you
+    collected your parcel, rate us", "Votre colis a-t-il été retiré",
+    "¿Ya recogiste tu pedido". The question opens the clause, or its part
+    after a colon, a bar or a dash ("Kurze Frage: Haben Sie …"); a
+    statement puts its subject first ("Sie haben Ihr Paket abgeholt, …").
+    """
+    part = clause_start
+    for separator in _PART_SEPARATOR_RE.finditer(s, clause_start, start):
+        part = separator.end()
+    after_line = False
+    if part == clause_start and clause_start > 0:
+        before = s[clause_start - 1]
+        if before == "\u00bf":
+            return True
+        if not _BOUNDARY_RE.match(s, clause_start - 1):
+            # The clause was cut at its length limit: where it opens is unknown.
+            return False
+        after_line = before == "\n"
+    if _FRENCH_INVERSION_RE.search(s, part, start):
+        return True
+    tokens = _TOKEN_RE.finditer(s, part)
+    first, second = next(tokens, None), next(tokens, None)
+    if first is None or second is None or first.start() >= start:
+        return False
+    if after_line and not text[first.start()].isupper():
+        # A wrapped line goes on with the sentence above it: "Am 26.11.
+        # um 14:25 Uhr\nwurde Ihre Sendung zugestellt".
+        return False
+    verb, subject = first.group(0), second.group(0)
+    return any(
+        verb in verbs and subject in subjects for verbs, subjects in QUESTION_OPENERS
+    )
 
 
 def _tokens_before(s: str, clause_start: int, start: int) -> list[str]:
@@ -511,6 +657,8 @@ def _match_ok(
         return False
     clause_start, clause_end = _clause(s, text, match.start, match.end, lang)
     if clause_end < len(s) and s[clause_end] == "?":
+        return False
+    if _asked(s, text, clause_start, match.start):
         return False
     # A condition may share its last word with the match: "si vous" in "si
     # vous avez retiré", "if you" in "if you picked up".
@@ -593,7 +741,9 @@ def _kind_matches(
             )
         ):
             # Delivered to a locker or a shop: it waits there for the user.
-            match = _KindMatch(MailKind.READY_FOR_PICKUP, match.start, match.end)
+            match = _KindMatch(
+                MailKind.READY_FOR_PICKUP, match.start, match.end, left=True
+            )
             if not _match_ok(s, text, match, exclusions.get(match.kind, []), lang):
                 continue
         result.append(match)
@@ -662,15 +812,35 @@ def _still_waiting(
     """Return the body's "still waits" sentence under a "collected" subject.
 
     "Vous avez retiré votre colis : donnez votre avis" over "Votre colis
-    vous attend au Relais … jusqu'au 5 décembre": the body says where the
-    parcel waits and until when, and nothing of a collection.
+    vous attend au Relais Colis …": the body says where the parcel waits,
+    and nothing of a collection. A subject is often a survey's template, or
+    a question that lost its mark ("Já levantou a sua encomenda"), so the
+    body's own news wins. A wait the body puts in the past ("Votre colis
+    était disponible en relais") leaves the subject's pickup standing.
     """
     if any(m.kind is MailKind.DELIVERED for m in body):
         return None
-    waiting = next((m for m in sentences if m.kind is MailKind.READY_FOR_PICKUP), None)
-    if waiting is None or _deadline(doc) is None:
-        return None
-    return waiting
+    return next(
+        (
+            m
+            for m in sentences
+            if m.kind is MailKind.READY_FOR_PICKUP and (m.left or not _waited(doc, m))
+        ),
+        None,
+    )
+
+
+def _waited(doc: _Doc, match: _KindMatch) -> bool:
+    """Return True when a past form of "to be" or "to wait" leads to the match."""
+    clause_start, _end = _clause(
+        doc.folded, doc.text, match.start, match.end, doc.language
+    )
+    for token in reversed(_tokens_before(doc.folded, clause_start, match.start)[-8:]):
+        if token in WAITS_WORDS:
+            return False
+        if token in WAITED_WORDS:
+            return True
+    return False
 
 
 def _decide_kind(doc: _Doc, spec: CarrierSpec) -> tuple[_Decision, list[_KindMatch]]:
@@ -1109,17 +1279,31 @@ _DAY_WORD_GAP_RE = re.compile(
 _DAY_WORD_REACH = 45
 
 
+def _day_word_today(doc: _Doc, word: str) -> date:
+    """Return the e-mail's day on the calendar that counts the day ``word``.
+
+    A carrier's word counts in its language's zone, whatever language the
+    rest of the e-mail is in: SEUR's "ayer" over a longer English footer is
+    Madrid's. The sender address's country, when known, decides first.
+    """
+    if doc.domain_zone is None and (
+        zone := _SENDER_ZONES.get(_DAY_WORD_LANGUAGES.get(" ".join(word.split()), ""))
+    ):
+        return doc.date.astimezone(zone).date()
+    return doc.sender_today
+
+
 def _event_date(doc: _Doc, match: re.Match[str]) -> date | None:
     groups = match.groupdict()
-    if groups["today"]:
-        return doc.sender_today
-    if groups["before"]:
-        return doc.sender_today - timedelta(days=2)
+    if word := groups["today"]:
+        return _day_word_today(doc, word)
+    if word := groups["before"]:
+        return _day_word_today(doc, word) - timedelta(days=2)
     if word := groups["yesterday"]:
         # In German and Dutch, "hier" means "here".
         if word == "hier" and doc.language != "fr":
             return None
-        return doc.sender_today - timedelta(days=1)
+        return _day_word_today(doc, word) - timedelta(days=1)
     if groups["iy"]:
         day, month, year = int(groups["id"]), int(groups["im"]), int(groups["iy"])
     elif groups["d"]:
@@ -1169,6 +1353,18 @@ def _in_range(doc: _Doc, value: datetime) -> bool:
     return doc.date - MAX_EVENT_AGE <= value <= doc.date + EVENT_TOLERANCE
 
 
+def _before_midnight(doc: _Doc, day: date, clock: time) -> datetime | None:
+    """Return ``clock`` on Home Assistant's day, when the sender's is later.
+
+    Sent just after the sender's midnight, a clock on its new day hasn't come
+    yet: SEUR's "today at 12:47" at 00:20 in Madrid is the day before's.
+    """
+    if day <= doc.today:
+        return None
+    value = datetime.combine(doc.today, clock, tzinfo=doc.tz)
+    return value if _in_range(doc, value) else None
+
+
 def _time_after(
     doc: _Doc, pos: int, line_end: int, *, tight: bool = False
 ) -> time | None:
@@ -1209,6 +1405,8 @@ def _datetime_in_line(doc: _Doc, start: int, end: int) -> datetime | None:
         value = datetime.combine(day, clock, tzinfo=doc.tz)
         if _in_range(doc, value):
             return value
+        if found["today"] and (earlier := _before_midnight(doc, day, clock)):
+            return earlier
     return None
 
 
@@ -1228,8 +1426,8 @@ def _clock_day(doc: _Doc, start: int, end: int) -> date:
     sender's, see ``_Doc.sender_today``.
     """
     low, high = _clause(doc.folded, doc.text, start, end, doc.language)
-    if _TODAY_RE.search(doc.folded, low, high):
-        return doc.sender_today
+    if found := _TODAY_RE.search(doc.folded, low, high):
+        return _day_word_today(doc, found[0])
     places = [_CLAUSE_START_RE.match(doc.folded, low).end()]
     if after := _DAY_AFTER_CLOCK_RE.match(doc.folded, end, high):
         places.append(after.end())
@@ -1263,6 +1461,8 @@ def _time_only_in_line(doc: _Doc, start: int, end: int) -> datetime | None:
             value = datetime.combine(day, clock, tzinfo=doc.tz)
             if _in_range(doc, value):
                 return value
+            if earlier := _before_midnight(doc, day, clock):
+                return earlier
     return None
 
 

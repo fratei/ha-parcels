@@ -544,6 +544,38 @@ def test_find_eta_ignores_unanchored_dates(text: str, tz: ZoneInfo) -> None:
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "Die Zustellung Ihrer Sendung 00340434618273591202 erfolgt am Donnerstag,"
+        " den 19. November.",
+        "Wir stellen Ihr Paket 00340434618273591202 am Donnerstag, den 19."
+        " November zu.",
+        "Ihre Sendung 00340434618273591202 soll am 19.11. zugestellt werden.",
+        "We bezorgen je pakket 00340434618273591202 op donderdag 19 november.",
+        "Je pakket 00340434618273591202 zal op donderdag 19 november bezorgd worden.",
+    ],
+)
+def test_find_eta_after_a_long_subject_or_object(text: str, tz: ZoneInfo) -> None:
+    """German and Dutch may put a tracking number between the verb and the day."""
+    assert find_eta(text, REF, tz) == Eta(_day(19), _day(19))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Wir stellen Ihr Paket heute nicht zu.",
+        "Wir stellen Ihnen die Rechnung am 30.11. zur Verfügung.",
+        "Ihre Sendung soll nicht am 30.11. zugestellt werden.",
+        "Die Zahlung Ihrer Bestellung erfolgt am 30.11.",
+        "Die Lieferung ist unterwegs. Die Zahlung erfolgt am 30.11.",
+    ],
+)
+def test_find_eta_split_verbs_keep_their_guards(text: str, tz: ZoneInfo) -> None:
+    """A negation, another verb or another noun gives no delivery day."""
+    assert find_eta(text, REF, tz) is None
+
+
+@pytest.mark.parametrize(
     ("text", "lang"),
     [
         ("Your delivery on 20 November has been rescheduled to 24 November.", "en"),

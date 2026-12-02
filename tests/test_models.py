@@ -34,6 +34,7 @@ from custom_components.parcels.models import (
     merchant_key,
     one_day,
     order_key,
+    shown_items,
 )
 from custom_components.parcels.parsers.base import Eta
 
@@ -575,7 +576,7 @@ def test_the_news_that_a_parcel_is_at_its_point_gives_the_code() -> None:
     state = _at_locker(
         _event(S.READY_FOR_PICKUP, at(days=2), origin="o3"), origins=(reminder,)
     ).state
-    assert (state.pickup_point, state.pickup_code) == ("Locker 12", "731905")
+    assert (state.pickup_point, state.pickup_code) == (LOCKER, "731905")
 
     parcel = _parcel(
         _event(S.READY_FOR_PICKUP, at()),
@@ -607,6 +608,50 @@ def test_the_news_that_a_parcel_is_at_its_point_gives_the_code() -> None:
         "640217",
         None,
     )
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "shown"),
+    [
+        ("Cacifo Exemplo, Rua Inventada 7", "Cacifo Exemplo", None),
+        ("Cacifo Exemplo (Rua Inventada 7)", "cacifo  exemplo", None),
+        ("Cacifo Exemplo, Rua Inventada 7", "Cacifo Exemplo 2", "Cacifo Exemplo 2"),
+        ("Cacifo Exemplo-Norte", "Cacifo Exemplo", "Cacifo Exemplo"),
+    ],
+)
+def test_a_shorter_name_keeps_the_pickup_points_address(
+    first: str, later: str, shown: str | None
+) -> None:
+    """A later e-mail naming the point without its address keeps the fuller name.
+
+    Another point whose name starts the same doesn't.
+    """
+    parcel = _parcel(
+        _event(S.READY_FOR_PICKUP, at(), collect_by=date(2026, 11, 9)),
+        _event(S.READY_FOR_PICKUP, at(days=1), origin="o2"),
+        origins=(
+            _carrier(pickup_point=first, pickup_code="731905"),
+            _carrier("o2", time=at(days=1), pickup_point=later),
+        ),
+    )
+    assert (parcel.state.pickup_point, parcel.state.pickup_code) == (
+        shown or first,
+        "731905",
+    )
+
+
+@pytest.mark.parametrize("ai_first", [False, True])
+def test_an_order_number_shows_once_with_or_without_its_hash(ai_first: bool) -> None:
+    """The AI's "5501" and the shop's "#5501" are one order, as the shop writes it."""
+    shop = _origin(time=at(hours=int(ai_first)), order_numbers=("#5501",))
+    ai = _origin(
+        "o2",
+        source=Source.AI,
+        time=at(hours=int(not ai_first)),
+        order_numbers=("5501", "#5502"),
+    )
+    parcel = _parcel(_event(S.SHIPPED, at()), origins=(shop, ai))
+    assert parcel.state.order_numbers == ("#5501", "#5502")
 
 
 def test_a_shops_news_it_cant_give_leaves_the_pickup_details() -> None:
@@ -1834,6 +1879,37 @@ def test_shipment_items_win_over_the_order() -> None:
         "Cable",
         "Chávena de café EX200 para expresso",
     )
+
+
+def test_an_item_named_in_other_words_shows_once() -> None:
+    """The local AI words an item its own way, and a shop may name it
+    shorter: it shows once, by its longest title. Titles that one e-mail
+    lists together are two items."""
+    order = _origin(
+        "order",
+        order_numbers=("1001",),
+        items=("Vela azul",),
+        source=Source.AI,
+    )
+    delivered = _origin(
+        "delivered",
+        time=at(hours=1),
+        order_numbers=("1001",),
+        items=("Vela Exemplo - Azul",),
+        source=Source.AI,
+    )
+    parcel = _parcel(origins=(order, delivered))
+    assert parcel.state.items == ("Vela azul", "Vela Exemplo - Azul")
+    assert shown_items(parcel) == ["Vela Exemplo - Azul"]
+
+    parcel.origins["both"] = _origin(
+        "both",
+        time=at(hours=2),
+        order_numbers=("1001",),
+        items=("Vela Exemplo - Azul", "Vela azul", "Pavio"),
+    )
+    parcel.touch(at(hours=2))
+    assert shown_items(parcel) == ["Vela Exemplo - Azul", "Vela azul", "Pavio"]
 
 
 def test_delivery_code_until_the_parcel_arrives() -> None:
