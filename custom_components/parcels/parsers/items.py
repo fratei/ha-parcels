@@ -48,6 +48,26 @@ def same_key(first_key: str, second_key: str) -> bool:
     return len(short) >= MIN_PREFIX_CHARS and full.startswith(short)
 
 
+def loose_same_key(first_key: str, second_key: str) -> bool:
+    """Return True when two keys from ``item_key`` may name the same item.
+
+    As ``same_key``, or when the words of one are all among the other's, one
+    of them a word of at least three letters: a short title ("vela") or the
+    local AI's wording ("vela azul") against the full title ("vela exemplo
+    azul grande"). Weaker than ``same_key``: it only tells an order's
+    packages apart (see dedup._fit).
+    """
+    if same_key(first_key, second_key):
+        return True
+    one, two = set(first_key.split()), set(second_key.split())
+    if not one or not two:
+        return False
+    fewer, more = sorted((one, two), key=len)
+    return fewer <= more and any(
+        len(word) >= 3 and not word.isdigit() for word in fewer
+    )
+
+
 def same_item(first: str, second: str) -> bool:
     """Return True when two titles name the same item (see ``same_key``)."""
     return same_key(item_key(first), item_key(second))

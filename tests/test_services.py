@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import date, time, timedelta
+import dataclasses
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -55,6 +56,7 @@ from custom_components.parcels.models import (
     Source,
 )
 from custom_components.parcels.services import ADD_SCHEMA, UPDATE_SCHEMA
+from custom_components.parcels.summary import delivered_today, today
 from custom_components.parcels.views import SYSTEM_VIEWER, parcel_json, viewer_for
 
 from .common import (
@@ -65,6 +67,7 @@ from .common import (
     add_mailbox,
     async_setup_parcels,
     async_wait_reprocess,
+    load_message,
     patch_mail_clients,
 )
 from .factories import contribution
@@ -1143,6 +1146,157 @@ async def test_reprocess_of_a_delivered_parcel_tells_nobody_again(
 
     assert engine.data.parcels[parcel.id].state.status is ParcelStatus.DELIVERED
     assert events == [[], [], []]
+
+
+@pytest.mark.parametrize("how", ["reprocess", "accept", "check_again"])
+async def test_a_delivery_read_again_as_on_its_way_is_news(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, persons: None, how: str
+) -> None:
+    """A carrier's e-mail read as delivered by mistake, then read right
+    days later, takes the delivery back: automations told of it hear of the
+    status it goes back to, however old that news is. Reading it again, under
+    review or checking the parcel again, and not the delivery again."""
+    client = FakeMailClient()
+    add_hub(hass)
+    add_mailbox(hass)
+    parse = ParcelsEngine.async_parse
+
+    async def misread(engine: ParcelsEngine, *args: Any) -> Any:
+        result = await parse(engine, *args)
+        shipments = [
+            dataclasses.replace(shipment, kind=MailKind.DELIVERED, eta=None)
+            for shipment in result.shipments
+        ]
+        return dataclasses.replace(result, kind=MailKind.DELIVERED, shipments=shipments)
+
+    async def unsure(engine: ParcelsEngine, *args: Any) -> Any:
+        return dataclasses.replace(await parse(engine, *args), confidence=0.5)
+
+    freezer.move_to("2026-11-17 08:30:00+00:00")
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+        client.add(CTT_MAIL)
+        with patch.object(ParcelsEngine, "async_parse", misread):
+            await call(hass, "refresh")
+            await hass.async_block_till_done()
+        (parcel_id,) = engine.data.parcels
+        assert engine.data.parcels[parcel_id].state.status is ParcelStatus.DELIVERED
+        events = [
+            async_capture_events(hass, event)
+            for event in (EVENT_PARCEL_ADDED, EVENT_STATUS_CHANGED, EVENT_DELIVERED)
+        ]
+        freezer.move_to("2026-11-19 12:00:00+00:00")
+
+        if how == "check_again":
+            await engine.async_check_again(parcel_id)
+        elif how == "accept":
+            with patch.object(ParcelsEngine, "async_parse", unsure):
+                await call(hass, "reprocess", {"parcel_id": parcel_id})
+            await hass.async_block_till_done()
+            parcel = engine.data.parcels[parcel_id]
+            assert parcel.state.status is ParcelStatus.DELIVERED
+            (review,) = engine.data.review.values()
+            engine.review_accept(review.id)
+        else:
+            await call(hass, "reprocess", {"parcel_id": parcel_id})
+        await hass.async_block_till_done()
+
+    added, changed, delivered = events
+    assert engine.data.parcels[parcel_id].state.status is ParcelStatus.IN_TRANSIT
+    assert (added, delivered) == ([], [])
+    assert [
+        (event.data["parcel_id"], event.data["status"], event.data["previous_status"])
+        for event in changed
+    ] == [(parcel_id, "in_transit", "delivered")]
+
+
+# CTT's surveys about a delivery on an earlier day, which they name.
+SURVEYS = {
+    "day": "O objeto RR123456785PT foi entregue a 4 de novembro. "
+    "Que nota de 0 a 10 dá à entrega?",
+    "yesterday": "O objeto RR123456785PT foi entregue ontem às 18:40. "
+    "Responda a 3 perguntas sobre a entrega.",
+}
+# When CTT_MAIL was sent.
+CTT_SENT = datetime.fromisoformat("2026-11-17T08:05:00+00:00")
+
+
+@pytest.mark.parametrize(
+    ("survey", "overrides", "status", "when", "news"),
+    [
+        ("day", None, ParcelStatus.DELIVERED, date(2026, 11, 4), False),
+        (
+            "day",
+            {"kind": "delivered", "carrier": "ctt"},
+            ParcelStatus.DELIVERED,
+            date(2026, 11, 4),
+            False,
+        ),
+        (
+            "yesterday",
+            None,
+            ParcelStatus.DELIVERED,
+            datetime.fromisoformat("2026-11-16T18:40:00+00:00"),
+            True,
+        ),
+        ("day", {"kind": "in_transit"}, ParcelStatus.IN_TRANSIT, CTT_SENT, True),
+    ],
+    ids=["day", "kind_kept", "yesterday", "kind_changed"],
+)
+async def test_an_accepted_survey_keeps_the_day_it_names(
+    hass: HomeAssistant,
+    persons: None,
+    survey: str,
+    overrides: dict[str, Any] | None,
+    status: ParcelStatus,
+    when: date | datetime,
+    news: bool,
+) -> None:
+    """A survey about a delivery on an earlier day waits in review; accepted,
+    the delivery is placed on the day the e-mail names, as when such news is
+    read without review, not when the e-mail came. Automations hear of it
+    only if it's recent. Changed to other news, that's placed when the e-mail
+    was sent."""
+    client = FakeMailClient()
+    add_hub(hass)
+    add_mailbox(hass)
+    message = dataclasses.replace(
+        load_message(CTT_MAIL),
+        subject="A sua entrega",
+        text=f"Olá Alex,\n\n{SURVEYS[survey]}\n",
+        links=(),
+    )
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+        client.add(message)
+        await call(hass, "refresh")
+        await hass.async_block_till_done()
+        assert not engine.data.parcels
+        (review,) = engine.data.review.values()
+        events = [
+            async_capture_events(hass, event)
+            for event in (EVENT_PARCEL_ADDED, EVENT_DELIVERED)
+        ]
+        (parcel_id,) = engine.review_accept(review.id, overrides)
+        await hass.async_block_till_done()
+
+    state = engine.data.parcels[parcel_id].state
+    assert state.status is status
+    assert state.status_time is not None
+    if isinstance(when, datetime):
+        assert (state.status_time, state.status_timeless) == (when, False)
+    else:
+        assert dt_util.as_local(state.status_time).date() == when
+        assert state.status_timeless
+    assert not delivered_today(state, today())
+    added, delivered = events
+    assert [event.data["parcel_id"] for event in added] == [parcel_id] * news
+    assert [event.data["parcel_id"] for event in delivered] == (
+        [parcel_id] * (news and status is ParcelStatus.DELIVERED)
+    )
+    assert engine.data.senders["ctt.pt"].corrections == (
+        overrides is not None and "in_transit" in overrides.values()
+    )
 
 
 async def test_reprocess_of_an_unverified_email_keeps_its_parcel(

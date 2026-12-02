@@ -976,6 +976,8 @@ SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
         r"levantad[oa]s?",
         r"levant(?:ou|aste|aram)",
         r"recolhid[oa]s?",
+        r"recolh(?:eu|este|eram)",
+        r"retir(?:ou|aste|aram)",
         r"entrega (?:concluida|realizada|efetuada|efectuada|completa|feita)",
         r"aguarda(?:m)? (?:o (?:seu |teu )?)?levantamento",
         r"(?:encomenda|objeto|envio|pacote|artigo)s? (?:ja )?(?:aguarda|aguardam|espera"
@@ -985,6 +987,8 @@ SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
     "es": (
         r"recogid[oa]s?",
         r"retirad[oa]s?",
+        r"recog(?:iste|io|isteis|ieron)",
+        r"retir(?:aste|asteis|aron)",
         r"entrega (?:completada|realizada|efectuada|completa|finalizada)",
         r"(?:paquete|pedido|envio|encomienda)s? (?:ya )?(?:te|le|les) esperan?",
         r"(?:esta|estan) esperandote",
@@ -1003,8 +1007,9 @@ SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
         r"wartet auf (?:sie|dich)",
     ),
     "fr": (
-        r"(?:colis|commande|envoi|paquet)s? (?:a ete |ont ete )?(?:recupere|retire)e?s?",
-        r"(?:avez|as) (?:bien )?(?:recupere|retire) (?:votre|vos|ton|tes) "
+        r"(?:colis|commande|envoi|paquet)s? (?:(?:a|ont) (?:bien |deja )?ete )?"
+        r"(?:recupere|retire)e?s?",
+        r"(?:avez|as) (?:bien |deja )?(?:recupere|retire) (?:votre|vos|ton|tes) "
         r"(?:colis|commande|envoi|paquet)s?",
         r"livraison (?:effectuee|terminee|reussie)",
         r"(?:colis|commande|envoi|paquet)s? (?:vous attend|t'attend)(?:ent)?",

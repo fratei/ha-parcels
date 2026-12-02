@@ -23,6 +23,7 @@ interface DetailsHost {
   _renderStatus(): TemplateResult;
   _undoDelivery(): void;
   _undoMerge(): void;
+  _keepMerge(): void;
   _keepInferred(): void;
 }
 
@@ -150,6 +151,39 @@ describe("an automatic merge", () => {
     assert.match(renderText(host._renderStatus()), /role="status"> <div class="alert" data-origin-notice>.*Merge undone\./);
   });
 
+  for (const [first, call] of [
+    ["Undo", ["parcels", "undo_merge", { parcel_id: "p2" }, undefined, false]],
+    ["Keep", ["parcels", "update", { parcel_id: "p2", confirm_merge: true }, undefined, false]],
+  ] as const) {
+    test(`waits after its ${first} worked, until the parcel shown loses the merge`, async () => {
+      const host = dialog(merged);
+      const calls: unknown[][] = [];
+      host.hass = {
+        callService: async (...args: unknown[]) => {
+          calls.push(args);
+        },
+      };
+      host._open = true;
+      (first === "Undo" ? host._undoMerge : host._keepMerge).call(host);
+      await flush();
+      host._undoMerge();
+      host._keepMerge();
+      await flush();
+      assert.deepEqual(calls, [call]);
+      assert.equal(/Merge undone\./.test(renderText(host._renderStatus())), first === "Undo");
+      const view = renderText(host._renderView(merged));
+      for (const label of ["Undo", "Keep"]) {
+        assert.match(view, new RegExp(`aria-label="${label} the automatic merge of Example Shop" aria-disabled="true"`));
+      }
+      const later = { ...merged, auto_merged: { origin: "o3", at: "2030-03-05T09:00:00+00:00", reason: "relay" } };
+      host.snapshot = { ...(host.snapshot as Snapshot), parcels: [later] };
+      assert.match(
+        renderText(host._renderView(later)),
+        /aria-label="Undo the automatic merge of Example Shop" aria-disabled="false"/,
+      );
+    });
+  }
+
   test("says nothing when its Undo fails", async () => {
     const host = dialog(merged);
     host.hass = {
@@ -161,6 +195,10 @@ describe("an automatic merge", () => {
     host._undoMerge();
     await flush();
     assert.doesNotMatch(renderText(host._renderStatus()), /Merge undone/);
+    assert.match(
+      renderText(host._renderView(merged)),
+      /aria-label="Undo the automatic merge of Example Shop" aria-disabled="false"/,
+    );
   });
 });
 
@@ -197,13 +235,22 @@ describe("possible matches", () => {
         { id: "m2", reason: "same_order", merchant: "Example Shop", day: null, parcel: sibling, candidates: [delivery] },
       ],
     };
-    const groups = renderText(host._renderView(delivery)).split('<p class="hint">').slice(1);
+    const groups = renderText(host._renderView(delivery)).split('<p class="hint" id="').slice(1);
     assert.equal(groups.length, 2);
+    const ids = groups.map((group) => group.slice(0, group.indexOf('"')));
+    assert.equal(new Set(ids).size, 2);
+    groups.forEach((group, index) => {
+      // Each list is named by its own hint, and each of its buttons described by it.
+      const id = ids[index];
+      assert.match(group, new RegExp(`^${id}">[^<]+</p> <ul class="possible-list" aria-labelledby="${id}">`));
+      assert.equal(group.split(`aria-describedby="${id}"`).length - 1, 2);
+      assert.equal(group.split("aria-describedby=").length - 1, 2);
+    });
     const relayGroup = groups.find((group) => group.includes('data-possible="c1"'));
     const orderGroup = groups.find((group) => group.includes('data-possible="k1"'));
-    assert.match(relayGroup ?? "", /^Not confirmed: the carrier's e-mails for this delivery don't name an order\./);
+    assert.match(relayGroup ?? "", /^[\w-]+">Not confirmed: the carrier's e-mails for this delivery don't name an order\./);
     assert.doesNotMatch(relayGroup ?? "", /data-possible="k1"/);
-    assert.match(orderGroup ?? "", /^Not confirmed: both name the same order, which may come in more than one package\./);
+    assert.match(orderGroup ?? "", /^[\w-]+">Not confirmed: both name the same order, which may come in more than one package\./);
     assert.doesNotMatch(orderGroup ?? "", /data-possible="c1"/);
   });
 });

@@ -151,6 +151,7 @@ from .models import (
     Parcel,
     ParcelEvent,
     ParcelsData,
+    ParcelState,
     ReviewItem,
     SenderPrefs,
     Source,
@@ -601,6 +602,8 @@ class ParcelsEngine:
         # The parcels the start changed, as a release repairs or places e-mails
         # again, with the status each was left with (see placed_again()).
         self._placed_again: dict[str, str] = {}
+        # What each parcel was made of as the engine started (see started_with()).
+        self._started_with: dict[str, tuple[frozenset[str], ParcelState]] = {}
 
     # -- Properties -------------------------------------------------------
 
@@ -667,6 +670,17 @@ class ParcelsEngine:
         placed, self._placed_again = self._placed_again, {}
         return placed
 
+    def started_with(self) -> dict[str, tuple[frozenset[str], ParcelState]]:
+        """Return, once, the origins and state of each parcel as the engine started.
+
+        The start's repairs and reconcile, and mail checks before the
+        notifier's first look, may merge parcels devices were told of today:
+        the notifier finds them by their origins, and sees by their states
+        whether what the devices show of them changed.
+        """
+        started, self._started_with = self._started_with, {}
+        return started
+
     # -- Lifecycle --------------------------------------------------------
 
     async def async_start(self) -> None:
@@ -677,6 +691,10 @@ class ParcelsEngine:
         data.engine.setdefault("synced", {})
         now = dt_util.utcnow()
         before = {pid: _held(parcel) for pid, parcel in data.parcels.items()}
+        self._started_with = {
+            pid: (frozenset(parcel.origins), parcel.state)
+            for pid, parcel in data.parcels.items()
+        }
         if int(data.engine.get(REPAIR_KEY) or 0) < REPAIR_VERSION:
             self._repair(now)
         if DATES_REPAIR_KEY not in data.engine:
@@ -1274,6 +1292,7 @@ class ParcelsEngine:
         delivery isn't. A report told with a parcel that stays delivered
         without it tells another delivery, though: as the order's delivery,
         told with its first package's own, moves to the order's other package.
+        Not when the user moved it: see :meth:`_keep_told`.
         """
         parcels = self.data.parcels
         for key, _when in _delivery_keys(parcel):
@@ -1311,6 +1330,43 @@ class ParcelsEngine:
             for key, when in _delivery_keys(parcel):
                 before = told.get(key)
                 told[key] = (max(when, before[0]) if before else when, parcel.id)
+        self._save_told(told)
+
+    def _told_holders(self) -> dict[str, tuple[str, bool]]:
+        """Return the parcel of each delivery's report, and whether it's told.
+
+        It is if automations were told of it, or of the delivery of the parcel
+        it joined.
+        """
+        holders: dict[str, tuple[str, bool]] = {}
+        for parcel in self.data.parcels.values():
+            delivered = self._statuses.get(parcel.id) is ParcelStatus.DELIVERED
+            for key, _when in _delivery_keys(parcel):
+                holders[key] = (parcel.id, delivered or key in self._told)
+        return holders
+
+    def _keep_told(
+        self, holders: Mapping[str, tuple[str, bool]], now: datetime
+    ) -> None:
+        """Keep told the deliveries whose reports the user's action moved.
+
+        A merge, a split or an undone guess places news again: that isn't
+        news of a delivery, even when the parcel a report was told with stays
+        delivered without it. Parcels placing a report again on its own can
+        be, as when the order's other package turns up.
+        """
+        since = now - TOLD_FOR
+        told = dict(self._told)
+        for parcel in self.data.parcels.values():
+            for key, when in _delivery_keys(parcel):
+                held = holders.get(key)
+                if held is None or held[0] == parcel.id or not held[1] or when < since:
+                    continue
+                before = told.get(key)
+                told[key] = (max(when, before[0]) if before else when, parcel.id)
+        self._save_told(told)
+
+    def _save_told(self, told: dict[str, tuple[datetime, str]]) -> None:
         engine = self.data.engine
         if told != self._told or TOLD_KEY not in engine:
             engine[TOLD_KEY] = {
@@ -2768,6 +2824,12 @@ class ParcelsEngine:
                 else {"kind": MailKind.UNKNOWN.value}
             )
             suggestion = Suggestion.from_dict({**base, **overrides})
+            if item.suggestion is not None and suggestion.kind is not (
+                item.suggestion.kind
+            ):
+                # When the e-mail said it happened, for the kind read: the
+                # user's kind happened by the time of the e-mail.
+                suggestion = replace(suggestion, event_time=None, timeless=False)
         if item.fill:
             return self._accept_fill(review_id, item, suggestion)
         if suggestion is None or not (
@@ -2791,6 +2853,7 @@ class ParcelsEngine:
                 sender_domain=item.sender_domain,
                 owners=_owners(item.owner),
             )
+        self._note_rereading(item.message)
         self._keep_shells(item.message)
         remove_message(data, item.message, now)
         org = organizational_domain(item.sender_domain)
@@ -3381,6 +3444,7 @@ class ParcelsEngine:
                 continue
             now = dt_util.utcnow()
             if self._parser_only(record.hash):
+                self._note_rereading(record.hash)
                 self.apply_result(
                     result,
                     record,
@@ -4355,10 +4419,24 @@ class ParcelsEngine:
         a new reading goes back to them. Returns the IDs of the parcels that
         changed.
         """
+        self._note_rereading(key)
         self._keep_shells(key)
         affected = remove_message(self.data, key, now)
         self._clear_lists(key)
         return affected
+
+    def _note_rereading(self, key: str) -> None:
+        """Note the deliveries that an e-mail's new reading may take back.
+
+        As for ``undo_delivery``, taking one back is news however old the
+        status the parcel goes back to: automations told of the delivery
+        hear of it. A parcel that stays delivered fires nothing.
+        """
+        for parcel in self.data.parcels.values():
+            if self._statuses.get(parcel.id) is ParcelStatus.DELIVERED and any(
+                origin.message == key for origin in parcel.origins.values()
+            ):
+                self._taken_back.add(parcel.id)
 
     def _keep_shells(self, key: str) -> None:
         """Note what an e-mail's parcels are, before its news leaves them.
@@ -4388,12 +4466,14 @@ class ParcelsEngine:
         return parcel
 
     def _run[T](self, func: Callable[..., T], *args: Any) -> T:
+        holders = self._told_holders()
         try:
             result = func(self.data, *args)
         except DedupError as err:
             raise validation_error(err.reason) from err
         except KeyError as err:
             raise validation_error("unknown_parcel") from err
+        self._keep_told(holders, dt_util.utcnow())
         self.async_changed()
         return result
 

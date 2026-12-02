@@ -177,6 +177,17 @@ def suggestion_from_result(result: ParseResult | None) -> Suggestion | None:
             MailKind.UNKNOWN,
         )
     eta = next((s.eta for s in shipments if s.eta), None)
+    # When it happened, for the kind read: the parcel's own report of it.
+    dated = next(
+        (
+            s
+            for s in shipments
+            if s.event_time is not None
+            and kind not in _NOT_PARCEL
+            and _shipment_kind(s, result) is kind
+        ),
+        None,
+    )
     suggestion = Suggestion(
         kind=kind,
         merchant=result.merchant,
@@ -203,6 +214,8 @@ def suggestion_from_result(result: ParseResult | None) -> Suggestion | None:
         collect_by=next((s.collect_by for s in shipments if s.collect_by), None),
         next_attempt=next((s.next_attempt for s in shipments if s.next_attempt), None),
         left_at=next((s.left_at for s in shipments if s.left_at), None),
+        event_time=dated.event_time if dated else None,
+        timeless=bool(dated and dated.timeless),
     )
     if (
         kind is MailKind.UNKNOWN
@@ -259,6 +272,8 @@ def suggestion_result(suggestion: Suggestion, source: Source) -> ParseResult:
             tracking_number=number,
             kind=kind,
             eta=eta,
+            event_time=suggestion.event_time,
+            timeless=suggestion.timeless,
             pickup_point=suggestion.pickup_point if single else None,
             pickup_code=suggestion.pickup_code if single else None,
             amazon_shipment_id=suggestion.amazon_shipment_id if single else None,

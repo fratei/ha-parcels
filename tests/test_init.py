@@ -1500,6 +1500,63 @@ async def test_a_delivery_joined_and_taken_apart_is_told_once(
     ]
 
 
+@pytest.mark.parametrize("carrier_first", [False, True])
+@pytest.mark.parametrize("action", ["undo", "split"])
+async def test_a_delivery_taken_off_a_package_still_delivered_is_not_told_again(
+    hass: HomeAssistant, action: str, carrier_first: bool
+) -> None:
+    """The shop's delivery, which names only the order, joins its only
+    package, which its carrier says it delivered too: a guess by the shop
+    and the day when only the carrier's e-mails name the package. The user
+    undoes the guess, or moves the shop's e-mail to a parcel of its own: that
+    parcel is news, delivered, but automations heard of the delivery
+    already, and the package stays delivered on its own news."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    number = "RR482915732PT"
+    first = (
+        (
+            "msg:one#0",
+            5,
+            MailKind.OUT_FOR_DELIVERY,
+            {"carrier": "ctt", "number": number, "orders": []},
+        )
+        if action == "undo"
+        else ("msg:one#0", 5, MailKind.SHIPPED, {"carrier": "ctt", "number": number})
+    )
+    mails = [
+        first,
+        ("msg:done#0", 1, MailKind.DELIVERED, {}),
+        (
+            "msg:arrived#0",
+            0.5,
+            MailKind.DELIVERED,
+            {"carrier": "ctt", "number": number, "merchant": None, "orders": []},
+        ),
+    ]
+    if carrier_first:
+        mails[1:] = reversed(mails[1:])
+    for origin_id, hours, kind, details in mails:
+        _read(engine, origin_id, hours, kind, **details)
+    await hass.async_block_till_done()
+    package = _holder(engine, "msg:one#0")
+    assert "msg:done#0" in package.origins
+    fired = _listen(hass)
+
+    if action == "undo":
+        assert package.auto_merged is not None
+        shop = engine.undo_merge(package.id)
+    else:
+        shop = engine.split(package.id, ["msg:done#0"])
+    await hass.async_block_till_done()
+    _check(engine)
+    await hass.async_block_till_done()
+
+    assert _holder(engine, "msg:done#0").id == shop
+    assert package.state.status is ParcelStatus.DELIVERED
+    assert fired == [(EVENT_PARCEL_ADDED, shop, "delivered")]
+
+
 async def test_a_delivery_beside_two_packages_is_told_once(
     hass: HomeAssistant,
 ) -> None:
@@ -1981,6 +2038,52 @@ async def test_a_relayed_delivery_is_told_once(
     assert [(event, names[pid], status) for event, pid, status in fired] == expected
 
 
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(
+            ["msg:s1#0", "msg:c1#0", "msg:s2#0", "msg:c2#0", "msg:s3#0"], id="as-sent"
+        ),
+        pytest.param(
+            ["msg:s1#0", "msg:s2#0", "msg:s3#0", "msg:c1#0", "msg:c2#0"],
+            id="shop-first",
+        ),
+    ],
+)
+@pytest.mark.parametrize("action", ["undo", "split"])
+async def test_a_relayed_delivery_taken_apart_is_not_told_again(
+    hass: HomeAssistant, order: list[str], action: str
+) -> None:
+    """The user undoes the shop's parcel's join with the carrier's package,
+    or moves the shop's e-mails to a parcel of their own. The shop's parcel
+    is news again, delivered, while the package stays delivered, but
+    automations heard of the delivery already: the user's action isn't
+    another one, neither then nor at the next mail check."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    tie = await _tie_agent(hass, engine)
+    for origin_id in order:
+        hours, kind = RELAY_MAILS[origin_id]
+        _read(engine, origin_id, hours, kind, **_relay_details(origin_id))
+    await hass.async_block_till_done()
+    [package] = _besides(engine, tie)
+    assert package.auto_merged is not None
+    fired = _listen(hass)
+
+    if action == "undo":
+        shop = engine.undo_merge(package.id)
+    else:
+        mails = [origin_id for origin_id in RELAY_MAILS if origin_id[4] == "s"]
+        shop = engine.split(package.id, mails)
+    await hass.async_block_till_done()
+    _check(engine)
+    await hass.async_block_till_done()
+
+    assert _holder(engine, "msg:s3#0").id == shop
+    assert package.state.status is ParcelStatus.DELIVERED
+    assert fired == [(EVENT_PARCEL_ADDED, shop, "delivered")]
+
+
 # The package's delivery, told once, when no check ends between the shop's
 # news and the carrier's.
 PACKAGE_DELIVERED = [
@@ -2299,22 +2402,16 @@ async def test_a_check_after_a_restart_joins_two_peoples_relayed_parcels(
     assert engine.diagnostics()["reconcile_failed"] is None
 
 
-@pytest.mark.parametrize(
-    ("agent", "offered"),
-    [
-        pytest.param("Agente Exemplo", False, id="an-agent-each"),
-        pytest.param("Envios Exemplo", True, id="one-agent-for-both"),
-    ],
-)
+@pytest.mark.parametrize("agent", ["Agente Exemplo", "Envios Exemplo"])
 async def test_relay_joins_undone_apart_swap_nothing(
-    hass: HomeAssistant, agent: str, offered: bool
+    hass: HomeAssistant, agent: str
 ) -> None:
     """Two shops' parcels joined their packages the same day, and either
     shop's news follows either package. The user undoes one join, Home
     Assistant restarts, and the user undoes the other. Neither shop's
     parcel joins the other's package then, or in the next mail check: the
-    day's times fitted a package that wasn't the shop's. With one agent for
-    both shops, each is suggested."""
+    day's times fitted a package that wasn't the shop's. Each is suggested,
+    whether each shop has its agent or one agent sends both's."""
     hub = add_hub(hass)
     engine = await async_setup_parcels(hass)
     for origin_id, (hours, kind, details) in _two_shops(agent).items():
@@ -2338,8 +2435,7 @@ async def test_relay_joins_undone_apart_swap_nothing(
     loja_shop, casa_shop = _holder(engine, "msg:s1#0"), _holder(engine, "msg:s4#0")
     assert {loja_shop.id, casa_shop.id}.isdisjoint({loja, casa})
     offers = sorted((item.parcel_id, item.candidates) for item in engine.suggestions)
-    expected = sorted([(casa, (loja_shop.id,)), (loja, (casa_shop.id,))])
-    assert offers == (expected if offered else [])
+    assert offers == sorted([(casa, (loja_shop.id,)), (loja, (casa_shop.id,))])
 
 
 async def test_stop_ignoring_survives_a_restart(hass: HomeAssistant) -> None:

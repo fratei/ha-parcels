@@ -2252,6 +2252,10 @@ class Suggestion:
     collect_by: date | None = None
     next_attempt: date | None = None
     left_at: LeftAt | None = None
+    # When the e-mail says it happened, see ParsedShipment.event_time and
+    # timeless. Not edited in review either: kept while the kind is kept.
+    event_time: datetime | None = None
+    timeless: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """Serialise the suggestion in the WebSocket format."""
@@ -2273,6 +2277,8 @@ class Suggestion:
             "collect_by": date_to_str(self.collect_by),
             "next_attempt": date_to_str(self.next_attempt),
             "left_at": self.left_at.value if self.left_at else None,
+            "event_time": dt_to_str(self.event_time),
+            "timeless": self.timeless,
         }
 
     @classmethod
@@ -2287,6 +2293,7 @@ class Suggestion:
             for n in data.get("tracking_numbers") or ()
             if n and normalize_tracking_number(str(n))
         )
+        event_time = dt_from_str(data.get("event_time"))
         return cls(
             kind=kind,
             merchant=data.get("merchant") or None,
@@ -2305,6 +2312,8 @@ class Suggestion:
             collect_by=date_from_str(data.get("collect_by")),
             next_attempt=date_from_str(data.get("next_attempt")),
             left_at=left_at_from_str(data.get("left_at")),
+            event_time=event_time,
+            timeless=bool(data.get("timeless")) and event_time is not None,
         )
 
 

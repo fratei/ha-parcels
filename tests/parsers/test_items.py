@@ -8,6 +8,8 @@ from custom_components.parcels.parsers.items import (
     before_recommendations,
     drop_recommended,
     is_placeholder_item,
+    item_key,
+    loose_same_key,
     recommendations_start,
     same_item,
     unique_items,
@@ -40,6 +42,27 @@ def test_same_item(first: str, second: str, expected: bool) -> None:
     """Cut titles match the full one; short cuts and other sizes don't."""
     assert same_item(first, second) is expected
     assert same_item(second, first) is expected
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("Vela", "Vela - Azul", True),
+        ("Vela azul", "Vela Exemplo Azul Grande", True),
+        ("Vela Perfumada Exemplo, 200 g", "Vela perfumada (Exemplo)", True),
+        ("Tampa...", "Tampa de vidro 24 cm", True),
+        ("Tampa de vidro 24 cm", "Tampa de vidro 28 cm", False),
+        ("24 cm", "Tampa de vidro 24 cm", False),
+        ("Vela azul", "Vaso azul", False),
+        ("...", "Vela", False),
+    ],
+)
+def test_loose_same_key(first: str, second: str, expected: bool) -> None:
+    """A title whose words are all among another's may be the same item:
+    cut short or in other words, but not by sizes or numbers alone."""
+    first_key, second_key = item_key(first), item_key(second)
+    assert loose_same_key(first_key, second_key) is expected
+    assert loose_same_key(second_key, first_key) is expected
 
 
 def test_unique_items_keeps_longest_spelling_in_place() -> None:

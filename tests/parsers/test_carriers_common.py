@@ -650,6 +650,98 @@ PAST_DAY_CLOCKS = [
         2,
         id="nl-before",
     ),
+    # A part of the day, "about", or the day after the clock.
+    pytest.param(
+        "O objeto RR123456785PT foi entregue ontem à tarde, às 18:40.",
+        1,
+        id="pt-afternoon",
+    ),
+    pytest.param(
+        "O objeto RR123456785PT foi entregue ontem ao fim do dia (18:40).",
+        1,
+        id="pt-end-of-day",
+    ),
+    pytest.param(
+        "O objeto RR123456785PT foi entregue ontem ao final do dia, por volta das"
+        " 18:40.",
+        1,
+        id="pt-end-of-day-about",
+    ),
+    pytest.param(
+        "O objeto RR123456785PT foi entregue às 18:40 de ontem.",
+        1,
+        id="pt-of-yesterday",
+    ),
+    pytest.param(
+        "Tu envío RR123456785PT fue entregado ayer por la tarde a las 18:40.",
+        1,
+        id="es-afternoon",
+    ),
+    pytest.param(
+        "Tu envío RR123456785PT fue entregado a las 18:40 de ayer.",
+        1,
+        id="es-of-yesterday",
+    ),
+    pytest.param(
+        "Tu envío RR123456785PT fue entregado anteayer por la tarde a las 18:40.",
+        2,
+        id="es-before-afternoon",
+    ),
+    pytest.param(
+        "Your package RR123456785PT was delivered yesterday evening at 6:40 pm.",
+        1,
+        id="en-evening",
+    ),
+    pytest.param(
+        "Your package RR123456785PT was delivered on yesterday's round at 18:40.",
+        1,
+        id="en-round",
+    ),
+    pytest.param(
+        "Ihre Sendung RR123456785PT wurde gestern Abend um 18:40 Uhr zugestellt.",
+        1,
+        id="de-evening",
+    ),
+    pytest.param(
+        "Ihre Sendung RR123456785PT wurde gestern gegen 18:40 Uhr zugestellt.",
+        1,
+        id="de-around",
+    ),
+    pytest.param(
+        "Votre colis RR123456785PT a été livré hier soir à 18h40.",
+        1,
+        id="fr-evening",
+    ),
+    pytest.param(
+        "Il tuo pacco RR123456785PT è stato consegnato ieri sera alle 18:40.",
+        1,
+        id="it-evening",
+    ),
+    pytest.param(
+        "Il tuo pacco RR123456785PT è stato consegnato ieri pomeriggio alle 18:40.",
+        1,
+        id="it-afternoon",
+    ),
+    pytest.param(
+        "Il tuo pacco RR123456785PT è stato consegnato alle 18:40 di ieri.",
+        1,
+        id="it-of-yesterday",
+    ),
+    pytest.param(
+        "Je pakket RR123456785PT is gisteravond om 18:40 bezorgd.",
+        1,
+        id="nl-evening",
+    ),
+    pytest.param(
+        "Je pakket RR123456785PT is gisteren in de avond om 18:40 bezorgd.",
+        1,
+        id="nl-in-the-evening",
+    ),
+    pytest.param(
+        "Je pakket RR123456785PT is gisteren rond 18:40 bezorgd.",
+        1,
+        id="nl-around",
+    ),
 ]
 
 
@@ -683,6 +775,11 @@ def test_clock_said_with_a_past_day_keeps_that_day(
         pytest.param(
             "Your package RR123456785PT, shipped yesterday, was delivered at 14:00.",
             id="shipped-yesterday",
+        ),
+        pytest.param(
+            "Your package RR123456785PT, shipped yesterday evening, was delivered"
+            " at 14:00.",
+            id="shipped-yesterday-evening",
         ),
         pytest.param(
             "Your package RR123456785PT: ordered yesterday, delivered today at 14:00.",
@@ -745,6 +842,26 @@ PAST_DAYS = [
         23,
         id="nl-weekday",
     ),
+    pytest.param(
+        "Ihre Sendung RR123456785PT wurde am Montag, den 23. November zugestellt.",
+        23,
+        id="de-weekday-den",
+    ),
+    pytest.param(
+        "Ihre Sendung RR123456785PT wurde am Mo., 23.11. zugestellt.",
+        23,
+        id="de-weekday-abbreviated",
+    ),
+    pytest.param(
+        "Je pakket RR123456785PT werd op ma. 23 nov. bezorgd.",
+        23,
+        id="nl-weekday-abbreviated",
+    ),
+    pytest.param(
+        "Your package RR123456785PT was delivered on Mon., 23 Nov.",
+        23,
+        id="en-weekday-abbreviated",
+    ),
     pytest.param("O objeto RR123456785PT foi entregue ontem.", 26, id="pt-yesterday"),
     pytest.param(
         "Your package RR123456785PT was delivered yesterday.", 26, id="en-yesterday"
@@ -759,7 +876,42 @@ PAST_DAYS = [
     ),
     pytest.param("Je pakket RR123456785PT is gisteren bezorgd.", 26, id="nl-yesterday"),
     pytest.param(
+        "Ihre Sendung RR123456785PT wurde gestern Abend zugestellt.",
+        26,
+        id="de-yesterday-evening",
+    ),
+    pytest.param(
+        "Je pakket RR123456785PT is gisteravond bezorgd.",
+        26,
+        id="nl-yesterday-evening",
+    ),
+    pytest.param(
+        "Je pakket RR123456785PT is gisteren in de avond bezorgd.",
+        26,
+        id="nl-yesterday-in-the-evening",
+    ),
+    pytest.param(
+        "Ihre Sendung RR123456785PT wurde am 23. November nachmittags zugestellt.",
+        23,
+        id="de-on-day-afternoon",
+    ),
+    pytest.param(
+        "Ihr Paket RR123456785PT wurde am Montag, 23. November abends zugestellt.",
+        23,
+        id="de-on-weekday-evening",
+    ),
+    pytest.param(
+        "Je pakket RR123456785PT is op 23 november 's avonds bezorgd.",
+        23,
+        id="nl-on-day-evening",
+    ),
+    pytest.param(
         "O objeto RR123456785PT foi entregue anteontem.", 25, id="pt-day-before"
+    ),
+    pytest.param(
+        "Your package RR123456785PT was delivered the day before yesterday.",
+        25,
+        id="en-the-day-before",
     ),
     pytest.param(
         "O objeto RR123456785PT foi levantado a 4 de novembro.", 4, id="pt-collected"
@@ -872,4 +1024,138 @@ def test_delivery_day_with_its_time_has_both() -> None:
     assert result is not None
     [shipment] = result.shipments
     assert shipment.event_time == datetime(2026, 11, 4, 14, 20, tzinfo=LISBON)
+    assert not shipment.timeless
+
+
+# 23:20 on 30 November in Lisbon is already 1 December in Madrid, Berlin,
+# Paris, Rome and Amsterdam.
+LATE_IN_LISBON = datetime(2026, 11, 30, 23, 20, tzinfo=UTC)
+
+
+def _sent_late(text: str) -> MailMessage:
+    return replace(_message(f"{text}\n", subject="RR123456785PT"), date=LATE_IN_LISBON)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado ayer a las 18:40.",
+            datetime(2026, 11, 30, 18, 40, tzinfo=LISBON),
+            id="es",
+        ),
+        pytest.param(
+            "Ihre Sendung RR123456785PT wurde gestern um 18:40 Uhr zugestellt.",
+            datetime(2026, 11, 30, 18, 40, tzinfo=LISBON),
+            id="de",
+        ),
+        pytest.param(
+            "Votre colis RR123456785PT a été livré hier à 18h40.",
+            datetime(2026, 11, 30, 18, 40, tzinfo=LISBON),
+            id="fr",
+        ),
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado anteayer a las 18:40.",
+            datetime(2026, 11, 29, 18, 40, tzinfo=LISBON),
+            id="es-before",
+        ),
+        # Said without a day, or today, the sender's day: an hour after the
+        # e-mail in Lisbon, within the tolerance for carriers' own clocks.
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado hoy a las 00:10.",
+            datetime(2026, 12, 1, 0, 10, tzinfo=LISBON),
+            id="es-today",
+        ),
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado a las 00:10.",
+            datetime(2026, 12, 1, 0, 10, tzinfo=LISBON),
+            id="es-clock",
+        ),
+        pytest.param(
+            "Hoy, tu envío RR123456785PT fue entregado a las 00:10.",
+            datetime(2026, 12, 1, 0, 10, tzinfo=LISBON),
+            id="es-today-first",
+        ),
+        # Portuguese and English keep Home Assistant's day.
+        pytest.param(
+            "O objeto RR123456785PT foi entregue ontem às 18:40.",
+            datetime(2026, 11, 29, 18, 40, tzinfo=LISBON),
+            id="pt",
+        ),
+        pytest.param(
+            "Your package RR123456785PT was delivered yesterday at 18:40.",
+            datetime(2026, 11, 29, 18, 40, tzinfo=LISBON),
+            id="en",
+        ),
+    ],
+)
+def test_relative_day_is_the_senders(text: str, expected: datetime) -> None:
+    """A Spanish carrier's "ayer", sent at 00:20 its time, is 30 November.
+
+    That's 23:20 on the 30th in Lisbon, whose yesterday it used to be read
+    on: a day early, so a delivery at 18:40 looked more than a day old. The
+    clock stays in Home Assistant's zone.
+    """
+    result = parse_carrier(_sent_late(text), CTT, LISBON, "ctt")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.event_time == expected
+    assert not shipment.timeless
+
+
+@pytest.mark.parametrize(
+    ("text", "day"),
+    [
+        pytest.param("Tu envío RR123456785PT fue entregado ayer.", 30, id="es"),
+        pytest.param(
+            "Ihre Sendung RR123456785PT wurde gestern zugestellt.", 30, id="de"
+        ),
+        pytest.param("Votre colis RR123456785PT a été livré hier.", 30, id="fr"),
+        pytest.param(
+            "Il tuo pacco RR123456785PT è stato consegnato ieri.", 30, id="it"
+        ),
+        pytest.param("Je pakket RR123456785PT is gisteren bezorgd.", 30, id="nl"),
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado el 30 de noviembre.", 30, id="es-date"
+        ),
+        pytest.param("O objeto RR123456785PT foi entregue ontem.", 29, id="pt"),
+        pytest.param(
+            "Your package RR123456785PT was delivered yesterday.", 29, id="en"
+        ),
+    ],
+)
+def test_delivery_day_is_the_senders(text: str, day: int) -> None:
+    """Without a time, the delivery is dated the sender's yesterday.
+
+    And a day written out is earlier than the e-mail's on the sender's
+    calendar, though not on Lisbon's.
+    """
+    result = parse_carrier(_sent_late(text), CTT, LISBON, "ctt")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.event_time == datetime(2026, 11, day, tzinfo=LISBON)
+    assert shipment.timeless
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("Tu envío RR123456785PT fue entregado hoy.", id="today"),
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado el 1 de diciembre.", id="that-day"
+        ),
+        pytest.param(
+            "Tu envío RR123456785PT fue entregado el 31 de octubre.", id="too-old"
+        ),
+    ],
+)
+def test_senders_today_keeps_the_mails_time(text: str) -> None:
+    """On the sender's calendar, these aren't days before the e-mail's."""
+    result = parse_carrier(_sent_late(text), CTT, LISBON, "ctt")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    [shipment] = result.shipments
+    assert shipment.event_time is None
     assert not shipment.timeless

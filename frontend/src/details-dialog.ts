@@ -115,6 +115,12 @@ function newestFirst(entries: readonly TimelineEntry[]): TimelineEntry[] {
     .map(({ entry }) => entry);
 }
 
+/** Tells a parcel's automatic merge from a later one, or null when it has none. */
+function mergeKey(parcel: Parcel): string | null {
+  const merge = parcel.auto_merged;
+  return merge ? JSON.stringify([parcel.id, merge.origin, merge.at]) : null;
+}
+
 export class ParcelsDetailsDialog extends ParcelsDialogBase {
   static override properties: PropertyDeclarations = {
     snapshot: { attribute: false },
@@ -138,6 +144,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _originsOpen: { state: true },
     _openFolds: { state: true },
     _originNotice: { state: true },
+    _settledMerge: { state: true },
   };
 
   static override styles: CSSResultGroup = [
@@ -432,6 +439,11 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   declare private _openFolds: ReadonlySet<string>;
   /** What a row action did, until another parcel is shown. */
   declare private _originNotice: OriginNotice | null;
+  /**
+   * The automatic merge just undone or kept (see `mergeKey`): its notice's
+   * buttons wait until the parcel shown no longer has it.
+   */
+  declare private _settledMerge: string | null;
 
   /** Counts loads, so that only the latest result is shown. */
   private _request = 0;
@@ -465,6 +477,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._originsOpen = false;
     this._openFolds = new Set();
     this._originNotice = null;
+    this._settledMerge = null;
   }
 
   /** Opens the dialog for a parcel; `returnFocus` runs when it closes. */
@@ -508,6 +521,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._originsOpen = false;
     this._openFolds = new Set();
     this._originNotice = null;
+    this._settledMerge = null;
   }
 
   protected override dialogClosed(): void {
@@ -949,9 +963,11 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const title = parcelTitle(parcel);
     return html`<section class="possible" aria-labelledby="possible-title">
       <h3 class="section-title" id="possible-title">${STRINGS.possibleMatches}</h3>
-      ${possibleGroups(matches).map(
-        (group) => html`<p class="hint">${group.hint}</p>
-          <ul class="possible-list">
+      ${possibleGroups(matches).map((group, index) => {
+        // The hint names its list, and says why to each of its buttons when tabbed to.
+        const hintId = `possible-hint-${index}`;
+        return html`<p class="hint" id=${hintId}>${group.hint}</p>
+          <ul class="possible-list" aria-labelledby=${hintId}>
             ${group.matches.map((match) => {
               const candidate = candidateLabel(match.parcel, locale);
               return html`<li class="possible-item" data-possible=${match.parcel.id}>
@@ -962,6 +978,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                     class="btn"
                     data-accept
                     aria-label=${fmt(STRINGS.mergeSuggestedLabel, { candidate, title })}
+                    aria-describedby=${hintId}
                     aria-disabled=${busy}
                     @click=${() => this._acceptPossible(match)}
                   >
@@ -972,6 +989,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                     class="btn"
                     data-dismiss
                     aria-label=${fmt(STRINGS.notThisOneLabel, { candidate, title })}
+                    aria-describedby=${hintId}
                     aria-disabled=${busy}
                     @click=${() => this._dismissPossible(match)}
                   >
@@ -980,14 +998,14 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                 </span>
               </li>`;
             })}
-          </ul>`,
-      )}
+          </ul>`;
+      })}
     </section>`;
   }
 
   private _renderMergeNotice(parcel: Parcel): TemplateResult {
     const reason = mergeReasonLabel(parcel.auto_merged?.reason);
-    const busy = this._busy ? "true" : "false";
+    const busy = this._mergeWaits(parcel) ? "true" : "false";
     const title = parcelTitle(parcel);
     const differ = this._details?.parcel.id === parcel.id && this._details.merged_items_differ;
     const notice = reason
@@ -1604,19 +1622,37 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._parcelService("update", { confirm: true });
   }
 
+  /**
+   * Whether an automatic merge's Undo and Keep wait: for the action in
+   * progress, or, once one worked, until the parcel shown loses the merge.
+   */
+  private _mergeWaits(parcel: Parcel): boolean {
+    return this._busy || (this._settledMerge !== null && this._settledMerge === mergeKey(parcel));
+  }
+
   /** Undoes an automatic merge, saying so: the Undo button goes with the merge. */
   private _undoMerge(): void {
-    if (this._busy) {
+    const parcel = this._parcel;
+    if (!parcel || this._mergeWaits(parcel)) {
       return;
     }
+    const key = mergeKey(parcel);
     this._originNotice = null;
     this._parcelService("undo_merge", {}, () => {
+      this._settledMerge = key;
       this._originNotice = { text: STRINGS.mergeUndoneNotice, undo: null, show: null };
     });
   }
 
   private _keepMerge(): void {
-    this._parcelService("update", { confirm_merge: true });
+    const parcel = this._parcel;
+    if (!parcel || this._mergeWaits(parcel)) {
+      return;
+    }
+    const key = mergeKey(parcel);
+    this._parcelService("update", { confirm_merge: true }, () => {
+      this._settledMerge = key;
+    });
   }
 
   /** Takes back a delivery marked by hand, kept or inferred. */

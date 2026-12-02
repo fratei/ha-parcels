@@ -339,7 +339,9 @@ GERMAN_NOTICES = (
 )
 
 
-def _german_notice(parser: str, sender: str, name: str, line: str) -> MailMessage:
+def _german_notice(
+    parser: str, sender: str, name: str, line: str, subject: str = "Ihre Sendung"
+) -> MailMessage:
     return MailMessage(
         message_id=f"<20261127150000.{parser}@example.com>",
         provider_id="test",
@@ -347,7 +349,7 @@ def _german_notice(parser: str, sender: str, name: str, line: str) -> MailMessag
         mailbox="alex@example.com",
         sender=sender,
         sender_name=name,
-        subject="Ihre Sendung",
+        subject=subject,
         date=datetime(2026, 11, 27, 15, 0, tzinfo=UTC),
         text=f"Hallo Alex,\n\n{line}\n",
     )
@@ -391,6 +393,7 @@ def test_german_date_full_stop_keeps_a_delivery_ahead(
         # A capital after the date's full stop starts a new sentence, so
         # the question that follows doesn't take the delivery with it.
         "Ihre Sendung {n} wurde zugestellt am 26.11. Haben Sie Fragen? Wir helfen.",
+        "Ihre Sendung {n} wurde am Do., 26.11. zugestellt.",
     ],
 )
 def test_german_past_delivery_with_a_date_stays_delivered(
@@ -436,3 +439,84 @@ def test_german_date_full_stop_keeps_the_rest_of_the_sentence(
     result = parse_carrier(message, verdict, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind(kind)
+
+
+@pytest.mark.parametrize(("parser", "sender", "name", "number"), GERMAN_NOTICES)
+@pytest.mark.parametrize(
+    ("line", "day"),
+    [
+        ("Ihre Sendung {n} wird am Mi., 02.12. zugestellt.", date(2026, 12, 2)),
+        ("Ihre Sendung {n} wird am 2. Dez. zugestellt.", date(2026, 12, 2)),
+        ("Ihre Sendung {n} wird vsl. morgen zugestellt.", date(2026, 11, 28)),
+        ("Ihre Sendung {n} wird u. U. erst morgen zugestellt.", date(2026, 11, 28)),
+        (
+            "Ihre Sendung {n} wird am 02.12. Ihrem Nachbarn zugestellt.",
+            date(2026, 12, 2),
+        ),
+        ("Ihre Sendung {n} wird am 02.12. Vormittags zugestellt.", date(2026, 12, 2)),
+        (
+            "Ihre Sendung {n} wird am 02.12. Ihrer Packstation zugestellt.",
+            date(2026, 12, 2),
+        ),
+    ],
+)
+def test_german_abbreviations_keep_a_delivery_ahead(
+    parser: str, sender: str, name: str, number: str, line: str, day: date
+) -> None:
+    """A German abbreviation's full stop doesn't end the sentence.
+
+    Nor does a date's full stop before a capitalised noun: "wird" still
+    governs "zugestellt", so the delivery stays ahead with its day.
+    """
+    message = _german_notice(parser, sender, name, line.format(n=number))
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, parser)
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.tracking_number == number
+    assert shipment.eta is not None
+    assert shipment.eta.start == day
+
+
+@pytest.mark.parametrize(
+    ("line", "day"),
+    [
+        ("Je pakket {n} wordt op wo. 2 dec. bezorgd.", date(2026, 12, 2)),
+        ("Je pakket {n} wordt vnl. morgen bezorgd.", date(2026, 11, 28)),
+        ("Je pakket {n} wordt evt. morgen bij de buren bezorgd.", date(2026, 11, 28)),
+    ],
+)
+def test_dutch_abbreviations_keep_a_delivery_ahead(line: str, day: date) -> None:
+    """A Dutch abbreviation's full stop doesn't end the sentence either."""
+    number = "00340434618273591202"
+    message = _german_notice(
+        "dhl", "noreply@dhl.com", "DHL", line.format(n=number), subject="Je pakket"
+    )
+    verdict = SenderVerdict(domain="dhl.com", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.eta is not None
+    assert shipment.eta.start == day
+
+
+def test_capital_after_an_english_date_starts_a_new_sentence() -> None:
+    """Only German nouns carry a sentence on past a date's full stop.
+
+    In English, "Mon., Nov. 30." ends the sentence about the expected day,
+    so "Delivered today" isn't read with "should arrive".
+    """
+    number = "1ZX4V2690345127862"
+    message = _german_notice(
+        "ups",
+        "mcinfo@ups.com",
+        "UPS",
+        f"Your package {number} should arrive Mon., Nov. 30. Delivered today at 14:02.",
+        subject="UPS Update",
+    )
+    verdict = SenderVerdict(domain="ups.com", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "ups")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED

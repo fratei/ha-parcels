@@ -1121,6 +1121,62 @@ def test_old_delivery_survey_goes_to_review(
             "Vul onze korte enquête in.",
             id="nl",
         ),
+        pytest.param(
+            "inqueritos@ctt.pt",
+            "ctt",
+            "A sua entrega",
+            "O objeto RR123456785PT foi entregue ontem à tarde, às 18:40. "
+            "Responda a 3 perguntas sobre a entrega.",
+            id="pt-afternoon",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Tu entrega",
+            "Tu paquete 1Z999AA10123456784 fue entregado ayer por la tarde a las "
+            "18:40. Responde a 3 preguntas sobre la entrega.",
+            id="es-afternoon",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Your delivery",
+            "Your package 1Z999AA10123456784 was delivered yesterday evening at "
+            "6:40 pm. Tell us how we did in 2 minutes.",
+            id="en-evening",
+        ),
+        pytest.param(
+            "kundenservice@dhl.de",
+            "dhl",
+            "Ihre Sendung",
+            "Ihre Sendung 00340434618273591202 wurde gestern Abend um 18:40 Uhr "
+            "zugestellt. Bitte nehmen Sie an unserer Umfrage teil.",
+            id="de-evening",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Votre colis",
+            "Votre colis 1Z999AA10123456784 a été livré hier soir à 18h40. "
+            "Répondez à notre enquête en 2 minutes.",
+            id="fr-evening",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Il tuo pacco",
+            "Il tuo pacco 1Z999AA10123456784 è stato consegnato ieri sera alle "
+            "18:40. Rispondi a 3 domande sulla consegna.",
+            id="it-evening",
+        ),
+        pytest.param(
+            "survey@ups.com",
+            "ups",
+            "Je pakket",
+            "Je pakket 1Z999AA10123456784 is gisteravond om 18:40 bezorgd. "
+            "Vul onze korte enquête in.",
+            id="nl-evening",
+        ),
     ],
 )
 def test_survey_about_yesterdays_delivery_goes_to_review(
@@ -1332,6 +1388,40 @@ NEWS_WITH_SURVEYS = [
             MailKind.DELIVERED,
         ),
         (
+            "ctt-recolheu",
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Recolheu a sua encomenda \u2013 diga-nos o que achou",
+            "Olá Alex,\n\nO objeto RR123456785PT foi levantado hoje às 08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "seur-recogiste",
+            "notificaciones@seur.com",
+            "seur",
+            "Recogiste tu pedido \u2013 danos tu opinión",
+            "Hola Alex,\n\nTu envío 12345678901234 fue recogido hoy a las 08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            # The question starts at "¿": the pickup before it is said.
+            "seur-retiraste",
+            "notificaciones@seur.com",
+            "seur",
+            "Retiraste tu paquete: ¿qué tal fue?",
+            "Hola Alex,\n\nTu envío 12345678901234 fue recogido hoy a las 08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "gls-bien-retire",
+            "noreply@gls-group.com",
+            "gls",
+            "Votre colis a bien été retiré : donnez-nous votre avis",
+            "Bonjour Alex,\n\nVotre colis 620417392859 a été retiré aujourd'hui à "
+            "08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
             "dhl-abgeschlossen",
             "noreply@dhl.de",
             "dhl",
@@ -1393,6 +1483,180 @@ def test_news_with_a_survey_stands(
     assert result.confidence >= CONFIDENCE_APPLY
     assert NOTE_SURVEY not in result.notes
     assert [shipment.kind for shipment in result.shipments] == [kind]
+
+
+# A pickup in a subject under a condition ("If you've collected your
+# parcel, rate us") is no pickup: (sender, parser, subject, a body saying
+# the parcel waits until a day, a body asking for feedback only).
+CONDITIONAL_PICKUPS = [
+    pytest.param(*case, id=case[0].rsplit(".", 1)[1] + "-" + case[1])
+    for case in (
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Se já levantou a sua encomenda, diga-nos o que achou",
+            "O objeto RR123456785PT aguarda levantamento no Ponto CTT Papelaria "
+            "Sol até 24 de novembro.",
+            "Objeto RR123456785PT\n\nComo avalia o serviço? Responda a 3 "
+            "perguntas sobre a entrega.",
+        ),
+        (
+            "notificaciones@seur.com",
+            "seur",
+            "Si ya has recogido tu pedido, danos tu opinión",
+            "Tu paquete 12345678901234 te espera en la tienda Punto Pack Kiosco Sol "
+            "hasta el 24 de noviembre.",
+            "Envío 12345678901234\n\nResponde a 3 preguntas sobre la entrega.",
+        ),
+        (
+            "mcinfo@ups.com",
+            "ups",
+            "If you picked up your parcel, rate us",
+            "Your package 1Z999AA10123456784 is waiting for you at the UPS Access "
+            "Point Kiosk Sol until 24 November.",
+            "Package 1Z999AA10123456784\n\nAnswer 3 questions about the delivery.",
+        ),
+        (
+            "noreply@dhl.de",
+            "dhl",
+            "Sollten Sie Ihr Paket bereits abgeholt haben, bewerten Sie uns",
+            "Ihr Paket 00340434618273591202 liegt bis zum 24. November in der "
+            "Packstation 123 zur Abholung bereit.",
+            "Sendung 00340434618273591202\n\nBeantworten Sie 3 Fragen zur Zustellung.",
+        ),
+        (
+            # "si vous" ends where the pickup "vous avez retiré" starts.
+            "noreply@gls-group.com",
+            "gls",
+            "Si vous avez retiré votre colis, donnez votre avis",
+            "Votre colis 620417392859 vous attend au Relais Colis Tabac du Centre "
+            "jusqu'au 24 novembre.",
+            "Colis 620417392859\n\nRépondez à 3 questions sur la livraison.",
+        ),
+        (
+            "noreply@gls-italy.com",
+            "gls",
+            "Se hai già ritirato il tuo pacco, valutaci",
+            "Il tuo pacco 12345678913 ti aspetta presso il GLS Point Edicola Sole "
+            "fino al 24 novembre.",
+            "Pacco 12345678913\n\nRispondi a 3 domande sulla consegna.",
+        ),
+        (
+            "noreply@dhl.com",
+            "dhl",
+            "Als uw pakket is opgehaald, beoordeel ons",
+            "Je pakket 00340434618273591202 ligt klaar bij het DHL ServicePoint "
+            "Kiosk Zon. Je kunt het ophalen tot 24 november.",
+            "Pakket 00340434618273591202\n\nBeantwoord 3 vragen over de bezorging.",
+        ),
+    )
+]
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "waiting", "survey"), CONDITIONAL_PICKUPS
+)
+def test_conditional_pickup_subject_keeps_a_waiting_parcel(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, waiting: str, survey: str
+) -> None:
+    """A parcel still waiting beats "if you've collected it" in a subject."""
+    message = _message(sender, subject, text=f"Hello,\n\n{waiting}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, MailKind.READY_FOR_PICKUP)
+    assert result.confidence >= CONFIDENCE_APPLY
+    assert [shipment.kind for shipment in result.shipments] == [
+        MailKind.READY_FOR_PICKUP
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "waiting", "survey"), CONDITIONAL_PICKUPS
+)
+def test_conditional_pickup_subject_says_no_pickup(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, waiting: str, survey: str
+) -> None:
+    """A survey under "If you've collected it" isn't news of a pickup."""
+    message = _message(sender, subject, text=f"Hello,\n\n{survey}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is not MailKind.DELIVERED
+    assert result.confidence < CONFIDENCE_APPLY
+    assert MailKind.DELIVERED not in [shipment.kind for shipment in result.shipments]
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "text", "kind"),
+    [
+        # A pickup the body states stands under a conditional subject.
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Se já levantou a sua encomenda, diga-nos o que achou",
+            "O objeto RR123456785PT foi levantado hoje às 08:12.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "noreply@gls-group.com",
+            "gls",
+            "Si vous avez retiré votre colis, donnez votre avis",
+            "Votre colis 620417392859 a été retiré aujourd'hui à 08:12.",
+            MailKind.DELIVERED,
+        ),
+        # A parcel waiting until a day beats a pickup in the subject.
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "O objeto RR123456785PT aguarda levantamento no Ponto CTT Papelaria "
+            "Sol até 24 de novembro.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Votre colis 620417392859 vous attend au Relais Colis Tabac du Centre "
+            "jusqu'au 24 novembre.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        # Without a day to collect it by, the subject's pickup stands.
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Referência RR123456785PT.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "O objeto RR123456785PT aguarda levantamento no Ponto CTT Papelaria Sol.",
+            MailKind.DELIVERED,
+        ),
+    ],
+)
+def test_pickup_subject_against_the_body(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, text: str, kind: MailKind
+) -> None:
+    """A pickup subject and the body's news, each in their place."""
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, kind)
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+def test_already_delivered_under_a_condition(tz: ZoneInfo) -> None:
+    """Nothing was delivered in "if already delivered, ignore this"."""
+    message = _message(
+        "mcinfo@ups.com",
+        "Your UPS package",
+        text=(
+            "Hello,\n\nIf already delivered, ignore this. Your package "
+            "1Z999AA10123456784 is in transit.\n"
+        ),
+    )
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == ("ups", MailKind.IN_TRANSIT)
 
 
 def test_survey_keeps_the_locker_and_its_code(tz: ZoneInfo) -> None:

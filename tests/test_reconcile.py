@@ -3415,6 +3415,22 @@ def test_a_shops_delivery_still_joins_its_only_parcel_of_the_day() -> None:
         assert carrier.auto_merged.reason == REASON_SAME_MERCHANT_DAY, order
 
 
+# The shop's delivery may name the lamp by its title, a title cut short, or
+# other words, as the local AI does.
+LAMP_WORDINGS = pytest.mark.parametrize(
+    "wording",
+    [LAMP, "Candeeiro", "Candeeiro LED"],
+    ids=["title", "short", "other-words"],
+)
+
+
+def _naming(mails: list[Mail], index: int, *items: str) -> list[Mail]:
+    """Return ``mails`` with the one at ``index`` naming ``items``."""
+    kind, hour, details = mails[index]
+    named = (kind, hour, {**details, "items": items})
+    return [*mails[:index], named, *mails[index + 1 :]]
+
+
 def _packages_of(first: str, second: str) -> list[Mail]:
     """Return an order's e-mails: its two packages, holding ``first`` and
     ``second``, are both out for delivery when the shop says the lamp was
@@ -3470,27 +3486,37 @@ def test_a_delivery_naming_an_item_two_packages_hold_closes_neither(
 
 
 @CHECKS
-def test_a_delivery_naming_an_item_one_package_holds_joins_it(live: bool) -> None:
+@LAMP_WORDINGS
+def test_a_delivery_naming_an_item_one_package_holds_joins_it(
+    live: bool, wording: str
+) -> None:
     """A shop's "delivered" e-mail naming the order and an item that only one
     of the packages on their way holds closes that one, in any reading
-    order. Read in one check before that package's e-mail, it's a guess the
-    user can undo. That's so also when it's read with the order's e-mail
-    before either package's, which until 0.1.30 left it apart, suggested
-    for each, when read in one check. Checks after each e-mail may also
-    guess the order's e-mail onto either package's carrier e-mail by the
-    shop's name, as before."""
-    mails = _packages_of(LAMP, POT)
+    order, also when it names the item in other words. Read in one check
+    before that package's e-mail, it's a guess the user can undo. That's so
+    also when it's read with the order's e-mail before either package's,
+    which until 0.1.30 left it apart, suggested for each, when read in one
+    check. Checks after each e-mail may also guess the order's e-mail onto
+    either package's carrier e-mail by the shop's name, as before. The
+    order's e-mail, which lists both items, ends with one of the packages:
+    read in one check with the delivery naming the lamp's title, with the
+    lamp's; with one naming it otherwise, read first, it no longer joins the
+    delivery's, so the package whose shipping e-mail is read first takes it,
+    as when the delivery is read last."""
+    mails = _naming(_packages_of(LAMP, POT), 5, wording)
+    titled = wording == LAMP
     for order in _in_any_order(mails):
         data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
         delivery = _holder(data, "msg:t5#0")
         lamp, pot = (_holder(data, f"msg:t{index}#0") for index in (1, 2))
         assert not again.changed, order
+        assert len(data.parcels) == 2, order
         assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
         early = max(order.index(0), order.index(5)) < min(
             order.index(1), order.index(2)
         )
-        if early and not live:
+        if early and not live and titled:
             assert _holder(data, "msg:t0#0") is lamp, order
         assert not again.suggestions, order
         assert delivery is lamp, order
@@ -3555,16 +3581,19 @@ LAMP_CLOSED_FIRST: list[Mail] = [
 
 
 @CHECKS
+@LAMP_WORDINGS
 def test_a_shops_delivery_never_closes_a_package_holding_other_items(
-    live: bool,
+    live: bool, wording: str
 ) -> None:
     """The shop's "delivered" e-mail naming the order and the lamp ends on
     the lamp's package in any reading order, also when it's read before the
     pot's package's shipping e-mail while the pot's carrier, naming the
     shop, says it's out for delivery that day: the pot's package is never
-    left delivered, and looking again moves nothing."""
-    for order in _in_any_order(LAMP_CLOSED_FIRST):
-        data = _read_into(LAMP_CLOSED_FIRST, order, live=live)
+    left delivered, and looking again moves nothing. That's so also when
+    the e-mail names the lamp in other words."""
+    mails = _naming(LAMP_CLOSED_FIRST, 5, wording)
+    for order in _in_any_order(mails):
+        data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
         lamp, pot = (_holder(data, f"msg:t{index}#0") for index in (1, 2))
         assert _holder(data, "msg:t5#0") is lamp, order
@@ -3590,15 +3619,17 @@ POT_ONLY: list[Mail] = [
 
 
 @CHECKS
+@LAMP_WORDINGS
 @pytest.mark.parametrize("named", [False, True], ids=["plain", "named"])
 def test_a_shops_delivery_of_an_item_no_known_package_holds_closes_none(
-    live: bool, named: bool
+    live: bool, named: bool, wording: str
 ) -> None:
     """The shop's delivery of the lamp never ends on the pot's package, the
     order's only known one, in any reading order: also when the order's
-    e-mail was guessed onto that package first. The pot stays out for
-    delivery, and looking again moves nothing."""
-    mails = _of_the_shop(POT_ONLY) if named else POT_ONLY
+    e-mail was guessed onto that package first, and when the delivery names
+    the lamp in other words. The pot stays out for delivery, it isn't
+    suggested with the delivery, and looking again moves nothing."""
+    mails = _naming(_of_the_shop(POT_ONLY) if named else POT_ONLY, 3, wording)
     for order in _in_any_order(mails):
         data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
@@ -3608,6 +3639,98 @@ def test_a_shops_delivery_of_an_item_no_known_package_holds_closes_none(
         assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
         assert delivery.state.status is ParcelStatus.DELIVERED, order
         assert not again.changed, order
+        assert not again.suggestions, order
+
+
+def _one_package(listed: str, named: str, **fields: Any) -> list[Mail]:
+    """Return a shop's order of one package, holding ``listed``, out for
+    delivery when the shop's app says the order was delivered, naming the
+    item as ``named``."""
+    return _of_the_shop(
+        [
+            (MailKind.ORDER, 8, {"orders": (ORDER_1,), "items": (listed,)}),
+            (
+                MailKind.SHIPPED,
+                9,
+                {
+                    "carrier": "ctt",
+                    "number": S10,
+                    "orders": (ORDER_1,),
+                    "items": (listed,),
+                },
+            ),
+            (
+                MailKind.OUT_FOR_DELIVERY,
+                11,
+                {"carrier": "ctt", "number": S10, "label": "ctt.pt"},
+            ),
+            (
+                MailKind.DELIVERED,
+                13,
+                {
+                    "orders": (ORDER_1,),
+                    "items": (named,),
+                    "label": "shop.app",
+                    **fields,
+                },
+            ),
+        ]
+    )
+
+
+@CHECKS
+@pytest.mark.parametrize(
+    ("listed", "named", "fields"),
+    [
+        ("Vela - Azul", "Vela", {}),
+        ("Vela perfumada (Exemplo)", "Vela Perfumada Exemplo, 200 g", {}),
+        ("Vela Exemplo Azul Grande", "Vela azul", {"source": Source.AI}),
+        ("Vela Exemplo Azul Grande", "Blue candle", {"source": Source.AI}),
+    ],
+    ids=["short", "other-words", "ai-words", "ai-translated"],
+)
+def test_a_one_package_orders_delivery_closes_it_however_it_names_the_item(
+    live: bool, listed: str, named: str, fields: dict[str, Any]
+) -> None:
+    """A shop's "delivered" e-mail naming the order and its item in other
+    words closes the order's only package, out for delivery, in any reading
+    order: a title cut short, other words, or the local AI's. The package
+    holds every item the order lists, so the delivery can't be another
+    package's. 0.1.29 could leave it apart, the package out for delivery."""
+    mails = _one_package(listed, named, **fields)
+    for order in _in_any_order(mails):
+        data = _read_into(mails, order, live=live)
+        again = reconcile(data, _nov(13, 11))
+        package = _holder(data, "msg:t1#0")
+        assert list(data.parcels) == [package.id], order
+        assert package.state.status is ParcelStatus.DELIVERED, order
+        assert not again.changed, order
+        assert not again.suggestions, order
+
+
+@CHECKS
+def test_a_delivery_naming_items_no_e_mail_lists_is_suggested_with_the_package(
+    live: bool,
+) -> None:
+    """A shop's "delivered" e-mail naming the order and its item in the
+    local AI's words, sharing none with the title of the order's only
+    package, when no e-mail of the order lists its items, stays apart: the
+    order may have a package Parcels doesn't know of. It's suggested with
+    the package in any reading order, also when it's read before the
+    package's shipping e-mail, which until 0.1.30 gave no suggestion."""
+    mails = _naming(
+        _one_package("Vela Exemplo Azul Grande", "Blue candle", source=Source.AI), 0
+    )
+    for order in _in_any_order(mails):
+        data = _read_into(mails, order, live=live)
+        again = reconcile(data, _nov(13, 11))
+        package = _holder(data, "msg:t1#0")
+        delivery = _holder(data, "msg:t3#0")
+        assert delivery is not package, order
+        assert package.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
+        assert delivery.state.status is ParcelStatus.DELIVERED, order
+        assert not again.changed, order
+        _order_suggestions(again, delivery, [package])
 
 
 def test_a_guess_the_next_e_mail_shows_wrong_is_taken_back_at_the_next_check() -> None:
@@ -3643,6 +3766,107 @@ def test_a_guess_the_next_e_mail_shows_wrong_is_taken_back_at_the_next_check() -
     assert pot.auto_merged is None
     assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY
     assert delivery.state.status is ParcelStatus.DELIVERED
+
+
+# A package its carrier says is out for delivery that day, naming the shop but
+# no order; the shipping e-mail of the order's one known package, sent before;
+# the shop's app saying the order was delivered, naming only the order.
+UNNAMED_OUT: list[Mail] = _of_the_shop(
+    [
+        (
+            MailKind.OUT_FOR_DELIVERY,
+            8,
+            {"carrier": "ctt", "number": S10, "label": "ctt.pt", "eta": _eta(10)},
+        ),
+        (
+            MailKind.SHIPPED,
+            7,
+            {"carrier": "ctt", "number": S10_OTHER, "orders": (ORDER_1,)},
+        ),
+        (MailKind.DELIVERED, 13, {"orders": (ORDER_1,), "label": "shop.app"}),
+    ]
+)
+
+
+@CHECKS
+def test_a_delivery_guessed_onto_a_package_naming_no_order_goes_to_the_orders(
+    live: bool,
+) -> None:
+    """The shop's delivery, read before the order's package's shipping
+    e-mail, is guessed onto the package out for delivery whose carrier names
+    the shop. That e-mail, sent before the delivery, shows the order had a
+    package on its way: the guess is taken back, whether or not the guessed
+    package's e-mails name the order, and the delivery ends on the order's
+    package, as in time order. Until 0.1.30 the guess stayed."""
+    for order in _in_any_order(UNNAMED_OUT):
+        data = _read_into(UNNAMED_OUT, order, live=live)
+        again = reconcile(data, _nov(13, 11))
+        out, package = (_holder(data, f"msg:t{index}#0") for index in (0, 1))
+        assert _holder(data, "msg:t2#0") is package, order
+        assert out is not package, order
+        assert out.auto_merged is None, order
+        assert out.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
+        assert package.state.status is ParcelStatus.DELIVERED, order
+        assert not again.changed, order
+        assert not again.suggestions, order
+
+
+@pytest.mark.parametrize("hour", [14, 18])
+@pytest.mark.parametrize("first", [True, False], ids=["marked-first", "marked-last"])
+def test_a_delivery_isnt_guessed_onto_a_package_of_the_shop_marked_that_day(
+    first: bool, hour: int
+) -> None:
+    """The shop's delivery naming only the order, whose two packages are on
+    their way with no day known, isn't guessed onto a package of the shop
+    naming no order that the user marks delivered later that day: either
+    package of the order could be the one. It stays apart, suggested for
+    each, and for the marked package."""
+    order = _of_the_shop([*_two_packages(11, 12)[:3], SHOP_DELIVERED])
+    marked: Mail = (
+        MailKind.IN_TRANSIT,
+        7,
+        {"carrier": "ctt", "number": "RR111111115PT", "label": "ctt.pt"},
+    )
+    mails = [*order, *_of_the_shop([marked])]
+    data = ParcelsData()
+    for step, index in enumerate((4, 0, 1, 2, 3) if first else (0, 1, 2, 3, 4)):
+        kind, sent, details = mails[index]
+        now = _nov(10, 19, step)
+        apply_contribution(
+            data,
+            contribution(
+                f"msg:t{index}#0",
+                kind=kind,
+                time=_nov(10, sent),
+                **{"label": SELLER_SHOP, **details},
+            ),
+            now,
+        )
+        if index == 4:
+            mark_delivered(data, _holder(data, "msg:t4#0").id, _nov(10, hour))
+        reconcile(data, now)
+
+    result = reconcile(data, _nov(10, 20))
+    again = reconcile(data, _nov(10, 21))
+
+    delivery, lamp, pot, other = (
+        _holder(data, f"msg:t{index}#0") for index in (3, 1, 2, 4)
+    )
+    assert len({delivery.id, lamp.id, pot.id, other.id}) == 4
+    assert other.auto_merged is None
+    assert delivery.auto_merged is None
+    assert other.state.status is ParcelStatus.DELIVERED
+    assert delivery.state.status is ParcelStatus.DELIVERED
+    assert {lamp.state.status, pot.state.status} == {ParcelStatus.SHIPPED}
+    assert not again.changed
+    assert {
+        (suggestion.parcel_id, suggestion.candidates, suggestion.reason)
+        for suggestion in result.suggestions
+    } == {
+        (lamp.id, (delivery.id,), REASON_SAME_ORDER),
+        (pot.id, (delivery.id,), REASON_SAME_ORDER),
+        (other.id, (delivery.id,), REASON_SAME_MERCHANT_DAY),
+    }
 
 
 @pytest.mark.parametrize("way", ["dismissed", "moved"])
@@ -6803,7 +7027,7 @@ def _casa_relay(
 @pytest.mark.parametrize(
     ("casa_agent", "owner", "offered"),
     [
-        pytest.param("Agente Exemplo", "person.one", False, id="an-agent-each"),
+        pytest.param("Agente Exemplo", "person.one", True, id="an-agent-each"),
         pytest.param(RELAY_AGENT, "person.one", True, id="one-agent-for-both"),
         pytest.param(RELAY_AGENT, "person.two", False, id="two-peoples"),
     ],
@@ -6814,7 +7038,7 @@ def test_relay_undone_twice_swaps_nothing(
     """Two shops' relays of one day each joined their package. Once the user
     undoes both, each shop's parcel may fit the other's package: the times
     fitted a package that wasn't it, so that's no join, only a suggestion
-    when one agent sends both shops' parcels to the same people."""
+    when they're the same people's, whoever the agents send for."""
     data = ParcelsData()
     _seed_tie(data)
     _seed_tie(data, **CASA, agent=casa_agent, key=8, number=CASA_NUMBER)
@@ -6959,12 +7183,13 @@ def test_relay_guess_ties_the_agent_once_kept() -> None:
         pytest.param(("casa", "moda"), True, id="both-shops"),
     ],
 )
-def test_relay_leaves_a_package_whose_agent_sends_another_shops(
+def test_relay_of_a_package_whose_agent_sends_another_shops(
     shops: tuple[str, ...], joined: bool
 ) -> None:
-    """A package whose agent sent only another shop's parcels before is none
-    of this shop's: neither joined nor suggested. An agent the user tied to
-    both shops sends either's."""
+    """A package whose agent sent only another shop's parcels before, an
+    ordinary order's, may still be this shop's: an agent may send several
+    shops' parcels. It's only suggested. An agent tied to both shops sends
+    either's."""
     data = ParcelsData()
     _seed_tie(
         data,
@@ -6975,12 +7200,43 @@ def test_relay_leaves_a_package_whose_agent_sends_another_shops(
     )
     if "moda" in shops:
         _seed_tie(data)
+    assert relay_tie_count(data) == 1
 
     result = _read_all(data, _relay_case_1(), _nov(13, 15))
 
+    package, shop = _holder(data, "msg:c1#0"), _holder(data, "msg:s1#0")
+    assert (shop is package) is joined
+    offers = [] if joined else [(package.id, (shop.id,), REASON_RELAY)]
+    assert _relay_offers(result) == offers
+    assert data.engine[RELAY_LINKS_KEY] == {
+        "made": int(joined),
+        "suggested": int(not joined),
+    }
+
+
+def test_relay_suggests_another_shops_agent_only_when_nothing_else_fits() -> None:
+    """The shop's news follows its own agent's package and another agent's,
+    one that sent only another shop's parcels: the shop's parcel joins its
+    own, and the other package isn't suggested."""
+    data = ParcelsData()
+    _seed_tie(data)
+    _seed_tie(data, **CASA, agent="Agente Exemplo", key=8, number=CASA_NUMBER)
+    stray = {"number": STRAY_1, "merchant": "Agente Exemplo"}
+    mails = [
+        _agent(6, MailKind.OUT_FOR_DELIVERY, _nov(13, 9, 20), **stray),
+        _agent(7, MailKind.DELIVERED, _nov(13, 12, 5), **stray),
+        *_relay_case_1(),
+    ]
+
+    result = _read_all(data, mails, _nov(13, 15))
+
+    joined = _holder(data, "msg:s1#0")
+    assert joined is _holder(data, "msg:c1#0")
+    assert joined.auto_merged is not None
+    assert joined.auto_merged.reason == REASON_RELAY
+    assert _holder(data, "msg:c6#0") is not joined
     assert not result.suggestions
-    assert (_holder(data, "msg:s1#0") is _holder(data, "msg:c1#0")) is joined
-    assert data.engine[RELAY_LINKS_KEY] == {"made": int(joined), "suggested": 0}
+    assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
 
 
 @pytest.mark.parametrize(
@@ -7046,6 +7302,87 @@ def test_relay_leaves_a_delivery_told_apart_from_its_order(told: str) -> None:
 
     assert set(data.parcels) == {order.id, delivery.id, package.id}
     assert REASON_RELAY not in {suggestion.reason for suggestion in result.suggestions}
+
+
+def test_relay_leaves_a_delivery_the_order_suggests() -> None:
+    """A shop's delivery that the order's rules held back as a suggestion
+    isn't also offered for a package delivered that day.
+
+    The local AI read the order and two sub-orders' news, naming the carrier
+    but no number: one sub-order out for delivery, the other's delivery
+    with an item the order didn't list. An unrelated package of the same
+    carrier was delivered an hour before.
+    """
+    data = ParcelsData()
+    shop = {"merchant": FASHION, "label": FASHION_DOMAIN, "source": Source.AI}
+    number = "RR482915732PT"
+
+    def at(hour: int) -> datetime:
+        return datetime(2026, 11, 20, hour, tzinfo=UTC)
+
+    mails = [
+        contribution(
+            "msg:o#0",
+            kind=MailKind.ORDER,
+            time=at(8),
+            orders=("MXO1", "MXS1A", "MXS1B"),
+            items=("Vestido Exemplo floral", "Mala Exemplo de palha"),
+            **shop,
+        ),
+        contribution(
+            "msg:p1#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            time=at(9),
+            number=number,
+            carrier="ctt",
+            merchant="Casa Exemplo",
+            label="ctt.pt",
+        ),
+        contribution(
+            "msg:s1#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            time=at(10),
+            orders=("MXS1A",),
+            carrier="ctt",
+            **shop,
+        ),
+        contribution(
+            "msg:p2#0",
+            kind=MailKind.DELIVERED,
+            time=at(12),
+            number=number,
+            carrier="ctt",
+            label="ctt.pt",
+        ),
+        contribution(
+            "msg:s2#0",
+            kind=MailKind.DELIVERED,
+            time=at(13),
+            orders=("MXS1B",),
+            items=("Carteira Exemplo de pele",),
+            carrier="ctt",
+            **shop,
+        ),
+    ]
+    for mail in mails:
+        apply_contribution(data, mail, mail.origin.time)
+        reconcile(data, mail.origin.time)
+
+    result = reconcile(data, at(18))
+
+    order, delivery = _holder(data, "msg:o#0"), _holder(data, "msg:s2#0")
+    package = _holder(data, "msg:p1#0")
+    assert order.origins.keys() == {"msg:o#0", "msg:s1#0"}
+    assert order.state.status is OFD
+    assert delivery.origins.keys() == {"msg:s2#0"}
+    assert package.origins.keys() == {"msg:p1#0", "msg:p2#0"}
+    assert _relay_offers(result) == [(order.id, (delivery.id,), REASON_SAME_ORDER)]
+    assert not any(parcel.auto_merged for parcel in data.parcels.values())
+
+    dismiss_suggestion(data, order.id, [delivery.id])
+
+    assert not reconcile(data, at(18)).suggestions
+    assert len(data.parcels) == 3
 
 
 # --- The relay leaves an order's news to its packages ----------------------------

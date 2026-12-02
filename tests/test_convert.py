@@ -618,6 +618,90 @@ def test_details_follow_the_accepted_kind(
     assert (shipment.collect_by, shipment.next_attempt, shipment.left_at) == expected
 
 
+# A survey read the next day: the delivery was yesterday evening.
+YESTERDAY = datetime(2026, 11, 15, 18, 40, tzinfo=LISBON)
+
+
+def _when(contribution: Contribution) -> tuple[Any, ...]:
+    [event] = contribution.events
+    return (event.time, event.status, event.undated, event.by, event.timeless)
+
+
+@pytest.mark.parametrize(
+    "shipment",
+    [
+        ParsedShipment(tracking_number=NUMBER, event_time=YESTERDAY),
+        ParsedShipment(tracking_number=NUMBER, event_time=DAY, timeless=True),
+    ],
+    ids=["time", "day"],
+)
+def test_a_suggestion_keeps_when_it_happened(shipment: ParsedShipment) -> None:
+    """A reading offered for review keeps when the e-mail says it happened.
+
+    Accepted as read, the news is placed then, as when the reading is applied
+    without review, not when the e-mail was sent.
+    """
+    result = _result(MailKind.DELIVERED, shipment)
+    suggestion = suggestion_from_result(result)
+    assert suggestion is not None
+    assert (suggestion.event_time, suggestion.timeless) == (
+        shipment.event_time,
+        shipment.timeless,
+    )
+    assert Suggestion.from_dict(suggestion.as_dict()) == suggestion
+    accepted = suggestion_result(suggestion, Source.PARSER)
+    assert suggestion_from_result(accepted) == suggestion
+    [direct] = result_contributions(
+        result, message_hash="survey", time=SENT, source=Source.PARSER
+    )
+    [reviewed] = result_contributions(
+        accepted, message_hash="survey", time=SENT, source=Source.PARSER, confirmed=True
+    )
+    assert _when(reviewed) == _when(direct)
+    assert _when(reviewed)[0] < SENT
+    # Every parcel the e-mail names.
+    two = dataclasses.replace(suggestion, tracking_numbers=(NUMBER, OTHER_NUMBER))
+    assert {
+        (s.event_time, s.timeless)
+        for s in suggestion_result(two, Source.PARSER).shipments
+    } == {(shipment.event_time, shipment.timeless)}
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _result(
+            MailKind.IN_TRANSIT,
+            ParsedShipment(tracking_number=NUMBER),
+            ParsedShipment(
+                tracking_number=OTHER_NUMBER,
+                kind=MailKind.DELIVERED,
+                event_time=YESTERDAY,
+            ),
+        ),
+        _result(
+            MailKind.UNKNOWN,
+            ParsedShipment(tracking_number=NUMBER, event_time=YESTERDAY),
+        ),
+    ],
+    ids=["other_kind", "unknown"],
+)
+def test_a_suggestion_keeps_only_its_own_kinds_time(result: ParseResult) -> None:
+    """A time the e-mail gives for another kind of news isn't the suggestion's:
+    accepted, its news is placed when the e-mail was sent."""
+    suggestion = suggestion_from_result(result)
+    assert suggestion is not None
+    assert (suggestion.event_time, suggestion.timeless) == (None, False)
+
+
+def test_a_stored_suggestion_without_a_time() -> None:
+    """A suggestion stored before it kept a time has none, and only a time can
+    be without its hour."""
+    assert Suggestion.from_dict(
+        {"kind": "delivered", "tracking_numbers": [NUMBER], "timeless": True}
+    ) == Suggestion(kind=MailKind.DELIVERED, tracking_numbers=(NUMBER,))
+
+
 def test_suggestion_with_two_numbers() -> None:
     """Pickup details and the shipment ID can't be split over two parcels."""
     suggestion = Suggestion(
