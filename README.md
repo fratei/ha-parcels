@@ -2324,73 +2324,134 @@ actions:
 - **A pickup e-mail that asked for your opinion left its parcel waiting
   for pickup.** From 0.1.27 to 0.1.29, Parcels took "Levantou a sua
   encomenda – diga-nos o que achou", "Recolheu a sua encomenda…",
-  "Recogiste tu pedido…", "Retiraste tu paquete…", "Vous avez retiré
-  votre colis : donnez votre avis" or "Votre colis a bien été retiré…" for
-  a survey. After the update, such an e-mail marks its parcel delivered.
-  The Portuguese "Levantou…" and "Recolheu…" do so only over a text that
-  tells the pickup, as in "O objeto … foi levantado hoje": Parcels doesn't
-  read them as a pickup by themselves, so over a text without a status
-  such an e-mail waits in **Needs review**, where you can select
-  **Dismiss**, and over one that recalls the delivery to the point or says
-  the parcel waited there, the parcel stays waiting for pickup. Then
-  select **Mark delivered** in the parcel's details.
-  A subject that only asks, as in "Se já levantou a sua encomenda,
-  diga-nos o que achou", "Si vous avez retiré votre colis, donnez votre
-  avis", one ending in a question mark, or one that opens with its verb
-  and asks about the pickup or the delivery itself, before any comma, as
-  in "Haben Sie Ihr Paket abgeholt, dann bewerten Sie uns", "Heeft u uw
-  pakket opgehaald, beoordeel ons dan" or "Have you collected your
-  parcel, then rate us", doesn't by itself. A subject or text that opens
-  with its verb and tells its news after a comma, as in "Haben Sie vielen
-  Dank, Ihre Sendung … wurde zugestellt", "Heeft u vragen, je pakket … is
-  bezorgd" or "Have your ID ready, your package … is waiting at the UPS
-  Access Point", keeps that news. No pickup subject marks the parcel
-  delivered over a text that says this parcel still waits or is ready to
-  collect, naming it as "your package" or the like or by its number, or
-  giving the last day to collect it in the same sentence, reminders
-  included, as in "A sua encomenda continua à sua espera", "Tu envío
-  sigue esperándote", "Your package is still waiting at the UPS Access
-  Point", "Ihre Sendung wartet noch in der Packstation … auf Sie", "Je
-  pakket ligt nog klaar", "Votre colis est disponible au Relais Colis" or
-  "Aguarda levantamento no Ponto CTT … até 24/11". A last day in another
-  sentence, as in "Please rate us by 5 December", or one for a discount,
-  doesn't count. The waiting wordings Parcels reads since 0.1.30, such as
-  "continua à sua espera", "sigue esperándote", "is still waiting for
-  you", "wartet noch auf Sie", "ligt nog klaar" or "disponible au relais",
-  count only in a sentence about this parcel or naming a pickup point, and
-  never with a discount, a voucher or a coupon, about
-  another parcel or on the line of a delivery: "Your 10% discount is
-  still waiting for you", "Ihr Gutschein wartet noch auf Sie" and
-  "Another package is still waiting for you at the UPS Access Point"
-  don't make a parcel ready for pickup. Those that Parcels read before
-  0.1.30 still can, as in "Your 10% discount is waiting for you", "Ihr
-  Gutschein wartet auf Sie" or "Un altro pacco ti aspetta presso il punto
-  GLS". A text that only says the parcel
-  waited there, as in "était disponible en relais", "a été disponible",
-  "was ready for pickup", "had been ready", "era disponibile", "è stato
-  disponibile", "ha estado disponible" or "ficou disponível", that
-  recalls its delivery to the point, as in "was delivered to the UPS
-  Access Point on 28 November" or "foi entregue no Cacifo CTT … a 28 de
-  novembro", or that speaks of all parcels or of a next time, as in "Good
-  to know: parcels are ready for pickup at any UPS Access Point for 7
-  days" or "La prossima volta scegli un punto GLS: il tuo pacco ti
-  aspetta", leaves the subject's pickup standing. Portuguese and
-  Italian ask in the order they tell, so a subject such as "Já levantou a
-  sua encomenda, diga-nos o que achou" or "Hai ritirato il pacco,
-  valutaci", without a question mark, still marks the parcel delivered
-  over a text that gives no status, as does a pickup subject over a
-  reminder worded in a way Parcels doesn't read as waiting, or over a
-  waiting line such as "Continua à sua espera" or "Sie wartet noch in der
-  Packstation 123 auf Sie", which names neither the parcel nor its number
-  and gives no last day to collect in its own sentence: when it still
-  waits, open **E-mails** in the parcel's details and select **Remove from
-  Parcels** on that e-mail. After an update from 0.1.27 or 0.1.28, the
-  one-time check in **A delivery that asked for a review was missed** or
-  in **A delivery e-mail that asked for a rating or invited you to a
-  survey was missed** above reads them again by these rules, with the
-  other e-mails of the last 30 days that release took for no parcel.
-  Parcels doesn't read again those 0.1.29 took for surveys: select **Mark
-  delivered** in the parcel's details.
+  "Recogiste tu pedido…", "Retiraste tu paquete…", "Vous avez retiré votre
+  colis : donnez votre avis" or "Votre colis a bien été retiré…" for a
+  survey. After the update, such an e-mail marks its parcel delivered. The
+  Portuguese "Levantou…" and "Recolheu…" do so only over a text that tells
+  the pickup, as in "O objeto … foi levantado hoje": Parcels doesn't read
+  them as a pickup by themselves, so over a text without a status such an
+  e-mail waits in **Needs review**, where you can select **Dismiss**, and
+  over one that recalls the delivery to the point or says the parcel
+  waited there, the parcel stays waiting for pickup. Then select **Mark
+  delivered** in the parcel's details. A subject that only asks, as in "Se
+  já levantou a sua encomenda, diga-nos o que achou", "Si vous avez retiré
+  votre colis, donnez votre avis", one ending in a question mark, or one
+  that opens with its verb and asks about the pickup or the delivery
+  itself, before any comma, as in "Haben Sie Ihr Paket abgeholt, dann
+  bewerten Sie uns", "Heeft u uw pakket opgehaald, beoordeel ons dan" or
+  "Have you collected your parcel, then rate us", doesn't by itself. A
+  subject or text that opens with its verb and tells its news after a
+  comma, as in "Haben Sie vielen Dank, Ihre Sendung … wurde zugestellt",
+  "Heeft u vragen, je pakket … is bezorgd" or "Have your ID ready, your
+  package … is waiting at the UPS Access Point", keeps that news. No
+  pickup subject marks the parcel delivered over a text that says this
+  parcel still waits or is ready to collect, apart from some wordings
+  below. A text that names it, as "your package" or the like or by its
+  number, reminders included, keeps it waiting for pickup, as in "A sua
+  encomenda continua à sua espera", "Tu envío sigue esperándote", "Your
+  package is still waiting at the UPS Access Point", "Ihre Sendung wartet
+  noch in der Packstation … auf Sie", "Je pakket ligt nog klaar" or "Votre
+  colis est disponible au Relais Colis". Under a subject that says you
+  collected the parcel, as in "Levantou a sua encomenda – diga-nos o que
+  achou", "Encomenda levantada", "You collected your parcel – rate us",
+  "Parcel collected" or "Paket abgeholt", a waiting line that names
+  neither the parcel nor its number, or calls it only "it", contradicts
+  the subject, even when it names the pickup point or gives the last day
+  to collect, as in "Aguarda levantamento no Ponto CTT … até 24/11",
+  "Continua à sua espera. Levante-a até 05/12.", "Está à sua espera.", "Te
+  está esperando.", "It is still waiting at the UPS Access Point …", "Sie
+  wartet noch in der Packstation 123 auf Sie.", "Il vous attend.", "Ti
+  aspetta. Ritiralo entro il 5 dicembre." or "Het ligt nog klaar bij het
+  DHL ServicePoint …". So does a waiting line that opens with a date and
+  time, as in "30/11/2026 10:00 Ready for pickup.", or with a status
+  label, as in "Status: Abholbereit"; under some subjects, as "Levantou a
+  sua encomenda – diga-nos o que achou" over "Estado: Aguarda
+  levantamento", a label keeps the parcel waiting for pickup instead. Such
+  an e-mail waits in **Needs review**, suggesting ready for pickup: select
+  **Accept** there if the parcel still waits; if you collected it, select
+  **Dismiss**, then **Mark delivered** in the parcel's details. This also
+  asks about e-mails 0.1.27 read as waiting, as "Colis retiré" over "Il
+  vous attend.", or as delivered, as "Hai ritirato il tuo pacco – dicci la
+  tua" over "Ti aspetta.". A history with one step per line that ends with
+  the pickup, as "Shipped", "Ready for pickup" and "Collected" on three
+  lines under "You collected your parcel – rate us", marks the parcel
+  delivered; steps written on one line, as "Ready for pickup. Collected.",
+  may wait in **Needs review**. Under a subject that only asks, as "Já
+  levantou a sua encomenda? Diga-nos o que achou", a waiting line that
+  names neither the parcel nor its number keeps the parcel waiting when
+  its wording is one Parcels read before 0.1.30, as "Aguarda
+  levantamento", "Está à sua espera", "Ready for pickup", "Te está
+  esperando" or "Ti aspetta", or when it's one Parcels reads since 0.1.30
+  and names a pickup point Parcels knows, as in "It is still waiting at
+  the UPS Access Point …" or "Sie wartet noch in der Packstation 123 auf
+  Sie.". Otherwise, or when Parcels doesn't read the line as waiting, the
+  e-mail waits in **Needs review**, suggesting in transit, with or without
+  a last day to collect, as in "Continua à sua espera.", "Continua à sua
+  espera até 05/12.", "It is still waiting for you", "Sigue esperándote",
+  "It is waiting until 5 December at the UPS Access Point …" or "Het ligt
+  nog klaar bij het DHL ServicePoint …" (Parcels knows that point as
+  "Servicepunt" or "Service Point", not as "ServicePoint"). Under a
+  subject about something else, such a line does the same, as in 0.1.27.
+  If the parcel waits there, select **Edit**, set **Type** to **Ready for
+  pickup**, then select **Accept with changes**; if it was in transit,
+  select **Accept**; if you collected it, select **Dismiss**, then **Mark
+  delivered** in the parcel's details. The French "Avez-vous retiré votre
+  colis ? Donnez votre avis" still counts as a survey and changes no
+  parcel, as in 0.1.27, even when its text tells the pickup or says the
+  parcel waits at its point, as in "Il vous attend." or "Votre colis est
+  disponible au Relais Colis …". News in its text counts, as in any
+  survey, so a last day to collect, as in "Votre colis vous attend au
+  Relais Colis … jusqu'au 5 décembre", can send it to **Needs review**.
+  When you collected the parcel, select **Mark delivered** in its details.
+  The waiting wordings Parcels reads since 0.1.30, such as "continua à sua
+  espera", "sigue esperándote", "is still waiting for you", "wartet noch
+  auf Sie", "ligt nog klaar" or "disponible au relais", count only in a
+  sentence about this parcel or naming a pickup point, and never with a
+  discount, a voucher or a coupon, about another parcel or on the line of
+  a delivery: "Your 10% discount is still waiting for you", "Ihr Gutschein
+  wartet noch auf Sie" and "Another package is still waiting for you at
+  the UPS Access Point" don't make a parcel ready for pickup. Those that
+  Parcels read before 0.1.30 still can, as in "Your 10% discount is
+  waiting for you", "Ihr Gutschein wartet auf Sie" or "Un altro pacco ti
+  aspetta presso il punto GLS". A text that only says the parcel waited
+  there, as in "était disponible en relais", "a été disponible", "was
+  ready for pickup", "had been ready", "era disponibile", "è stato
+  disponibile", "ha estado disponible" or "ficou disponível", that recalls
+  its delivery to the point, as in "was delivered to the UPS Access Point
+  on 28 November" or "foi entregue no Cacifo CTT … a 28 de novembro", or
+  that speaks of all parcels or of a next time, as in "Good to know:
+  parcels are ready for pickup at any UPS Access Point for 7 days" or "La
+  prossima volta scegli un punto GLS: il tuo pacco ti aspetta", leaves the
+  subject's pickup standing. Portuguese and Italian ask in the order they
+  tell, so a subject such as "Já levantou a sua encomenda, diga-nos o que
+  achou" or "Hai ritirato il pacco, valutaci", without a question mark,
+  still marks the parcel delivered over a text that gives no status. Under
+  a subject that says you collected the parcel, a waiting line that
+  Parcels doesn't read as waiting can mark the parcel delivered too, as in
+  "It is waiting until 5 December at the UPS Access Point …", "Still
+  waiting. Thanks.", "Sie liegt in der Packstation 123 für Sie bereit",
+  "Sie wartet noch bis 05.12. in der Packstation 123 auf Sie", "Il est
+  disponible jusqu'au 5 décembre au Relais Colis …", "È ancora disponibile
+  al punto GLS … fino al 5 dicembre", "Hij ligt tot 5 december klaar bij
+  het DHL ServicePoint …" or, under "Encomenda levantada", "Continua à
+  espera.". So can a waiting line that Parcels takes for a step of a
+  history: one without a full stop, as "Aguarda levantamento" or "Ready
+  for pickup", or next to another short line, as "Ready for pickup." over
+  "Thank you." or "Enviada." over "Aguarda levantamento."; under "Levantou
+  a sua encomenda – diga-nos o que achou", which Parcels doesn't read as a
+  pickup by itself, such a line leaves the parcel waiting for pickup
+  instead. When the parcel still waits, open **E-mails** in the parcel's
+  details and select **Remove from Parcels** on that e-mail. A history
+  whose last step Parcels doesn't read as a pickup under the e-mail's
+  subject leaves the parcel waiting, as "Levantada" under "Levantou a sua
+  encomenda – diga-nos o que achou" or "Collected" under "Parcel
+  collected": select **Mark delivered** in the parcel's details. After an
+  update from 0.1.27 or 0.1.28, the one-time check in **A delivery that
+  asked for a review was missed** or in **A delivery e-mail that asked for
+  a rating or invited you to a survey was missed** above reads such
+  e-mails again by these rules, with the other e-mails of the last 30 days
+  that release took for no parcel. Parcels doesn't read again those 0.1.29
+  took for surveys: select **Mark delivered** in the parcel's details.
 - **A pickup survey marked a waiting parcel delivered.** In 0.1.29, an
   e-mail whose subject asked whether you had collected the parcel, as in
   "Se já levantou a sua encomenda, diga-nos o que achou", marked it
@@ -2400,6 +2461,42 @@ actions:
   copy its **Parcel ID** from the details, and run `parcels.reprocess`
   with that `parcel_id`: the parcel goes back to ready for pickup, and
   `parcels_status_changed` fires.
+- **A pickup e-mail about two parcels marked both delivered.** In 0.1.27
+  to 0.1.29, an e-mail that told one parcel collected and named another,
+  by its number, as still waiting, as in "Your package 1Z… was collected
+  today at 14:25 at the UPS Access Point … Your package 1Z… is still
+  waiting for you at the same Access Point", marked both delivered and
+  fired `parcels_delivered`, or, in some French and Italian e-mails, both
+  waiting for pickup, under many pickup subjects, as "Encomenda
+  levantada", "Pedido recogido", "Parcel collected", "Paket abgeholt",
+  "Pacco ritirato", "Pakket opgehaald" or "Je hebt je pakket opgehaald –
+  laat ons weten hoe het ging". Under pickup surveys, as "Levantou a sua
+  encomenda – diga-nos o que achou", "Recogiste tu pedido – danos tu
+  opinión" or "Vous avez retiré votre colis : donnez votre avis", these
+  releases took it for no parcel, and 0.1.29 marked both delivered under
+  more of them than 0.1.27, as "Sie haben Ihr Paket abgeholt – bewerten
+  Sie uns" or "Have you collected your parcel? Rate us". After the update,
+  under a subject that says or asks whether you collected a parcel in
+  words Parcels reads, such an e-mail waits in **Needs review** with only
+  the waiting parcel, suggesting ready for pickup, so **Accept** marks
+  neither delivered: then select **Mark delivered** in the details of the
+  one you collected. A survey's subject can still make it change no
+  parcel, as "Did you collect your parcel? Tell us how it went" or
+  "Avez-vous retiré votre colis ? Donnez votre avis" does, and under other
+  subjects, as "Informação sobre a sua encomenda", "Encomenda entregue",
+  "Collect your parcel" or "Did you collect your parcel?", it still gives
+  both parcels one status, as in 0.1.27. After an update from 0.1.27 or
+  0.1.28, the one-time check in **A delivery that asked for a review was
+  missed** or in **A delivery e-mail that asked for a rating or invited
+  you to a survey was missed** above reads again, within the limits given
+  there, those that release took for no parcel, by these rules. Parcels
+  doesn't read again those 0.1.29 took for no parcel, nor undo what such
+  an e-mail did before. For one that marked both parcels delivered, an
+  administrator can open **E-mails** in either parcel's details and select
+  **Remove from Parcels** on it: both parcels are worked out again without
+  it, and one that nothing else made is deleted. Then, or for one taken
+  for no parcel, select **Mark delivered** in the details of the one you
+  collected.
 - **A survey or a carrier's receipt added a parcel, or waited in Needs
   review.** Before 0.1.30, a survey asking for a grade, as in "Que nota de
   0 a 10 dá à entrega?", about a delivery on an earlier day whose tracking

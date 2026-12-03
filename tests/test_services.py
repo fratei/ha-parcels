@@ -1210,6 +1210,99 @@ async def test_a_delivery_read_again_as_on_its_way_is_news(
     ] == [(parcel_id, "in_transit", "delivered")]
 
 
+# CTT's e-mail about two parcels in one locker, read before as two deliveries.
+TWO_PARCELS = (
+    f"O objeto {CTT_NUMBER} foi levantado no Cacifo CTT Bloco B. O objeto "
+    "RR000984021PT continua à sua espera no mesmo cacifo."
+)
+
+
+@pytest.mark.parametrize("how", ["accept", "reordered"])
+async def test_an_email_read_again_takes_each_parcel_back_to_its_own(
+    hass: HomeAssistant, persons: None, how: str
+) -> None:
+    """An e-mail about two parcels goes back to each one's parcel by its
+    number, whatever its place in the new reading. Here, accepted under
+    review, it names only the parcel still waiting: the other goes back to
+    what its carrier said. Or it names both in the other order."""
+    client = FakeMailClient()
+    add_hub(hass)
+    add_mailbox(hass)
+    parse = ParcelsEngine.async_parse
+    message = dataclasses.replace(
+        load_message(CTT_MAIL),
+        subject=(
+            "A sua encomenda foi levantada"
+            if how == "accept"
+            else "Informação sobre a sua encomenda"
+        ),
+        text=f"Olá Alex,\n\n{TWO_PARCELS}\n",
+        links=(),
+        message_id="<pickup@mail.example.com>",
+        provider_id="pickup",
+        date=datetime(2026, 11, 17, 9, 0, tzinfo=dt_util.UTC),
+        received=datetime(2026, 11, 17, 9, 1, tzinfo=dt_util.UTC),
+    )
+
+    async def read_before(engine: ParcelsEngine, read: Any, *args: Any) -> Any:
+        if read.provider_id != message.provider_id:
+            return await parse(engine, read, *args)
+        if how == "accept":
+            return await parse(
+                engine,
+                dataclasses.replace(read, subject="Informação sobre a sua encomenda"),
+                *args,
+            )
+        result = await parse(engine, read, *args)
+        return dataclasses.replace(result, shipments=result.shipments[::-1])
+
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+        client.add(CTT_MAIL)
+        client.add(message)
+        with patch.object(ParcelsEngine, "async_parse", read_before):
+            await call(hass, "refresh")
+            await hass.async_block_till_done()
+        parcels = {p.state.tracking_number: p.id for p in engine.data.parcels.values()}
+        assert {
+            p.state.tracking_number: p.state.status
+            for p in engine.data.parcels.values()
+        } == {
+            CTT_NUMBER: ParcelStatus.DELIVERED,
+            "RR000984021PT": ParcelStatus.DELIVERED,
+        }
+        events = [
+            async_capture_events(hass, event)
+            for event in (EVENT_PARCEL_ADDED, EVENT_STATUS_CHANGED, EVENT_DELIVERED)
+        ]
+
+        await call(hass, "reprocess", {"parcel_id": parcels[CTT_NUMBER]})
+        await hass.async_block_till_done()
+        if how == "accept":
+            (review,) = engine.data.review.values()
+            engine.review_accept(review.id)
+            await hass.async_block_till_done()
+
+    statuses = (
+        {CTT_NUMBER: "in_transit", "RR000984021PT": "ready_for_pickup"}
+        if how == "accept"
+        else {}
+    )
+    assert {
+        p.id: (p.state.tracking_number, p.state.status.value)
+        for p in engine.data.parcels.values()
+    } == {
+        pid: (number, statuses.get(number, "delivered"))
+        for number, pid in parcels.items()
+    }
+    added, changed, delivered = events
+    assert (added, delivered) == ([], [])
+    assert {
+        (event.data["parcel_id"], event.data["status"], event.data["previous_status"])
+        for event in changed
+    } == {(parcels[number], status, "delivered") for number, status in statuses.items()}
+
+
 # CTT's surveys about a delivery on an earlier day, which they name.
 SURVEYS = {
     "day": "O objeto RR123456785PT foi entregue a 4 de novembro. "

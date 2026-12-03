@@ -23,6 +23,7 @@ from custom_components.parcels.dedup import (
     amazon_shipment_id_counts,
     apply_contribution,
     archive_parcel,
+    contribution_shells,
     dismiss_suggestion,
     find_parcels_by_number,
     fold_known_orders,
@@ -30,6 +31,7 @@ from custom_components.parcels.dedup import (
     manual_origin_id,
     mark_delivered,
     merge_parcels,
+    message_shells,
     order_parcels,
     parcel_order_keys,
     reconcile,
@@ -1867,6 +1869,53 @@ def test_remove_message() -> None:
     assert data.parcels[a.parcel_id].state.status is S.SHIPPED
     assert remove_message(data, "c", at(hours=2)) == {only.parcel_id}
     assert only.parcel_id not in data.parcels
+
+
+def _read(index: int, number: str | None) -> Contribution:
+    """Return what e-mail "m" says about its parcel at this place."""
+    if number is None:
+        return contribution(f"msg:m#{index}", kind=MailKind.ORDER, merchant="Shop")
+    return contribution(f"msg:m#{index}", carrier="ctt", number=number)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "places"),
+    [
+        # Only the second parcel is read now, or both in the other order.
+        (("RR123456785PT", "RR000984021PT"), ("RR000984021PT",), (1,)),
+        (
+            ("RR123456785PT", "RR000984021PT"),
+            ("RR000984021PT", "RR123456785PT"),
+            (1, 0),
+        ),
+        # A parcel the e-mail now names first doesn't take another's place.
+        (("RR123456785PT",), ("RR482915732PT", "RR123456785PT"), (None, 0)),
+        (("RR123456785PT",), (None, "RR123456785PT"), (None, 0)),
+        # A number read differently, or none, keeps its place.
+        (("RR123456785PT",), ("RR482915732PT",), (0,)),
+        (("RR123456785PT", None), ("RR123456785PT", None), (0, 1)),
+    ],
+)
+def test_an_email_read_again_goes_back_to_each_parcel(
+    before: tuple[str | None, ...],
+    after: tuple[str | None, ...],
+    places: tuple[int | None, ...],
+) -> None:
+    """Reading an e-mail again takes each parcel it names back to the parcel
+    that held its number, wherever the new reading names it."""
+    data = ParcelsData()
+    for index, number in enumerate(before):
+        apply_contribution(data, _read(index, number), T0)
+    held = {oid: p.id for p in data.parcels.values() for oid in p.origins}
+    shells = message_shells(data, "m")
+
+    picked = contribution_shells(
+        shells, [_read(index, number) for index, number in enumerate(after)]
+    )
+
+    assert [shell.id if shell else None for shell in picked] == [
+        None if place is None else held[f"msg:m#{place}"] for place in places
+    ]
 
 
 def test_mark_delivered_from_any_status() -> None:

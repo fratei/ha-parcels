@@ -1128,6 +1128,35 @@ async def test_receipt_with_a_status_waits_in_review_not_for_the_ai(
     assert engine.data.parcels == {}
 
 
+async def test_pickup_that_gainsays_itself_waits_in_review_not_for_the_ai(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    """A pickup e-mail that says another parcel still waits is held for review.
+
+    The subject says the parcel was collected; the body says one was and
+    another still waits. Nothing is marked delivered: the waiting parcel is
+    suggested as ready for pickup, and the local AI isn't asked, as it would
+    read the same contradiction.
+    """
+    message = ctt_message(
+        "Olá Alex,\nO objeto RR000984018PT foi levantado hoje às 08:12 no Ponto "
+        f"CTT Papelaria Exemplo. O objeto {TRACKING} continua à sua espera no "
+        "mesmo ponto.\n",
+        subject="Levantou a sua encomenda \u2013 diga-nos o que achou",
+    )
+    engine = await async_setup(hass, client, message)
+
+    assert engine.ai.queue_size == 0
+    generate.assert_not_awaited()
+    assert engine.data.messages[message.hash].state is MessageState.REVIEW
+    (item,) = engine.data.review.values()
+    assert item.source is Source.PARSER
+    assert item.suggestion is not None
+    assert item.suggestion.kind is MailKind.READY_FOR_PICKUP
+    assert item.suggestion.tracking_numbers == (TRACKING,)
+    assert engine.data.parcels == {}
+
+
 async def test_email_kept_for_a_retry_over_an_update_skips_the_ai(
     hass: HomeAssistant,
     client: FakeMailClient,

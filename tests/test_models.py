@@ -2187,7 +2187,11 @@ def _shells() -> tuple[ParcelShell, ...]:
         ),
     )
     kept = ParcelShell(
-        id="p_kept", created=at(), origins=("msg:abc#1",), status=S.SHIPPED
+        id="p_kept",
+        created=at(),
+        origins=("msg:abc#1",),
+        status=S.SHIPPED,
+        numbers=(("msg:abc#1", "RR000984021PT"),),
     )
     return lost, kept
 

@@ -592,6 +592,61 @@ OTHER_PARCEL_WORDS: Final[frozenset[str]] = frozenset(
         "volgende",
     }
 )
+# After a definite article, these point at one of the e-mail's parcels by
+# its place: "O segundo continua à sua espera", "The other one is still
+# waiting", "Die andere wartet noch", "L'autre vous attend".
+PLACE_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "primeiro",
+        "primeira",
+        "segundo",
+        "segunda",
+        "outro",
+        "outra",
+        "ultimo",
+        "ultima",
+        "primero",
+        "primera",
+        "otro",
+        "otra",
+        "first",
+        "second",
+        "other",
+        "former",
+        "latter",
+        "last",
+        "erste",
+        "ersten",
+        "zweite",
+        "zweiten",
+        "andere",
+        "anderen",
+        "letzte",
+        "letzten",
+        "premier",
+        "premiere",
+        "seconde",
+        "deuxieme",
+        "autre",
+        "dernier",
+        "derniere",
+        "primo",
+        "prima",
+        "secondo",
+        "seconda",
+        "altro",
+        "altra",
+        "eerste",
+        "tweede",
+        "ander",
+        "laatste",
+    }
+)
+DEFINITE_ARTICLES: Final[frozenset[str]] = frozenset(
+    {"o", "a", "el", "la", "the", "die", "der", "das", "le", "il", "lo", "de", "het"}
+)
+# French and Italian elide the article: "l'autre", "l'altro".
+ELIDED_ARTICLES: Final[frozenset[str]] = frozenset({"l"})
 # "#" stands for a number: "Tem mais 1 encomenda à sua espera".
 OTHER_PARCEL_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
     {
@@ -665,6 +720,247 @@ NEXT_TIME_PHRASES: Final[tuple[str, ...]] = (
     "nachsten mal",
     "prossima volta",
     "volgende keer",
+)
+# A thank-you looks back: "Bedankt voor het ophalen van je pakket voor 5
+# december" gives no last day to collect.
+THANKS_WORDS: Final[tuple[str, ...]] = (
+    "obrigado",
+    "obrigada",
+    "gracias",
+    "thank you",
+    "thanks",
+    "danke",
+    "vielen dank",
+    "merci",
+    "grazie",
+    "bedankt",
+    "dank je",
+    "dank u",
+)
+# A survey asks how the pickup went: "Laat ons voor 5 december weten hoe het
+# ophalen ging" or "Opina sobre la recogida antes del 05/12" give the
+# survey's day, not a last day to collect.
+SURVEY_ASKS: Final[tuple[str, ...]] = (
+    "diga-nos",
+    "conte-nos",
+    "opine",
+    "dinos",
+    "cuentanos",
+    "opina",
+    "tell us",
+    "let us know",
+    "sagen sie uns",
+    "sag uns",
+    "teilen sie uns",
+    "teile uns",
+    "dites-nous",
+    "dis-nous",
+    "racontez-nous",
+    "dicci",
+    "raccontaci",
+    "laat ons",
+    "laat het ons",
+    "vertel ons",
+    "feedback",
+    "opiniao",
+    "opinion",
+    "opinione",
+    "meinung",
+    "mening",
+    "experiencia",
+    "experience",
+    "erfahrung",
+    "esperienza",
+    "ervaring",
+    # Bare rating verbs and scores, which the prefilter's feedback topics
+    # leave out ("Notez avant le 5 décembre …", "Rate by 5 December how
+    # easy it was to collect it", "Geef een cijfer voor het ophalen").
+    "pontue",
+    "pontuar",
+    "puntua",
+    "puntuanos",
+    "puntue",
+    "puntuar",
+    "califique",
+    "rate",
+    "score",
+    "stars",
+    "benoten",
+    "benote",
+    "sterne",
+    "notez",
+    "noter",
+    "etoiles",
+    "valuta",
+    "valutare",
+    "vota",
+    "beoordelen",
+    "waardeer",
+    "cijfer",
+    "sterren",
+)
+# French "notez" and "noter" also mean "note": followed by these words or a
+# colon, they ask for no rating ("Notez que vous pouvez le retirer …",
+# "Veuillez noter qu'il …", "Notez bien : …").
+NOTE_WORDS: Final[frozenset[str]] = frozenset({"notez", "noter"})
+NOTE_THAT_WORDS: Final[frozenset[str]] = frozenset({"que", "qu", "bien"})
+# A pronoun standing for this parcel as the object of a collect verb or
+# the subject of a wait: "Collect it", "Retirez-le", "Recógelo", "Haal het
+# op", "Sie liegt … bereit". Under a survey's pickup subject, a last day to
+# collect it gainsays the subject. A point's name alone doesn't: a survey
+# may name one ("Rate your pickup at the UPS Access Point by 5 December").
+# Only singular pronouns: plural ones more often stand for points or
+# vouchers ("Collect them at …"). Not Dutch "het … tot" nor German "hol es":
+# "het" is also an article, and "hol es dir" a slogan. Nor French "les
+# récupérer" ("Vos points : pensez à les récupérer …").
+COLLECT_IT: Final[tuple[str, ...]] = (
+    "levante-a",
+    "levante-o",
+    "levanta-a",
+    "levanta-o",
+    "levanta-la",
+    "levanta-lo",
+    "recolha-a",
+    "recolha-o",
+    "recogelo",
+    "recogela",
+    "recogerlo",
+    "recogerla",
+    "retiralo",
+    "retirala",
+    "retirarlo",
+    "retirarla",
+    "collect it",
+    "pick it up",
+    "holen sie sie",
+    "holen sie es",
+    "holen sie ihn",
+    "sie liegt",
+    "sie wartet",
+    "es liegt",
+    "er liegt",
+    "retirez-le",
+    "retirez-la",
+    "recuperez-le",
+    "recuperez-la",
+    "le retirer",
+    "la retirer",
+    "le recuperer",
+    "la recuperer",
+    "ritiralo",
+    "ritirala",
+    "ritirarlo",
+    "ritirarla",
+    "haal het op",
+    "haal ze op",
+    "haal hem op",
+    "haal het op tijd op",
+    "haal ze op tijd op",
+    "haal hem op tijd op",
+)
+# Words right after a COLLECT_IT phrase that make it an idiom: "Collect it
+# all", "Es liegt an Ihnen", "Es liegt ganz bei Ihnen", "Es liegt auf der
+# Hand", "Es liegt nahe", "Es liegt uns am Herzen", "Holen Sie es sich",
+# "Haal het op tijd: …" ("Haal het op tijd op" is in COLLECT_IT). Not "bei
+# uns": "Sie liegt bei uns … bereit" is a pickup.
+COLLECT_IT_IDIOMS: Final[tuple[str, ...]] = (
+    "all",
+    "an ihnen",
+    "an dir",
+    "an euch",
+    "an uns",
+    "bei ihnen",
+    "bei dir",
+    "bei euch",
+    "ganz bei",
+    "in ihrer hand",
+    "in deiner hand",
+    "in eurer hand",
+    "auf der hand",
+    "nahe",
+    "uns",
+    "sich",
+    "tijd",
+)
+# Things other than a parcel that a pronoun may stand for, waiting at a
+# point: "Your gift is waiting: collect it at the UPS Access Point".
+REWARD_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "brinde",
+        "premio",
+        "recompensa",
+        "regalo",
+        "gift",
+        "reward",
+        "prize",
+        "geschenk",
+        "pramie",
+        "belohnung",
+        "gewinn",
+        "cadeau",
+        "recompense",
+        "omaggio",
+        "beloning",
+        "prijs",
+        "prenda",
+        "giftcard",
+        "geschenkgutschein",
+        "einkaufsgutschein",
+        "tegoedbon",
+        "cadeaubon",
+        "kadobon",
+        "waardebon",
+    }
+)
+# Word pairs that name a voucher: "bon d'achat", "buono acquisto".
+REWARD_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("bon", "d'achat"),
+        ("bons", "d'achat"),
+        ("buono", "acquisto"),
+        ("buoni", "acquisto"),
+    }
+)
+# Nouns that name a voucher or loyalty points only after a possessive, an
+# article or a count: "Il tuo buono ti aspetta", "Os seus pontos", "Je
+# punten", "50 points"; not "in buono stato" or "vos points relais".
+OWNED_REWARD_WORDS: Final[frozenset[str]] = frozenset(
+    {"buono", "buoni", "pontos", "puntos", "points", "punkte", "punti", "punten"}
+)
+REWARD_OWNERS: Final[frozenset[str]] = frozenset(
+    {
+        "seu",
+        "seus",
+        "teus",
+        "vossos",
+        "tus",
+        "sus",
+        "vuestros",
+        "vos",
+        "tes",
+        "your",
+        "deine",
+        "ihre",
+        "eure",
+        "unsere",
+        "il",
+        "un",
+        "tuo",
+        "suo",
+        "vostro",
+        "tuoi",
+        "suoi",
+        "vostri",
+        "je",
+        "jouw",
+        "uw",
+        "jullie",
+    }
+)
+# After such a noun, these make it a pickup point's name: "points relais",
+# "pontos CTT", "puntos de recogida", "punti di ritiro".
+POINT_NAME_WORDS: Final[frozenset[str]] = frozenset(
+    {"relais", "retrait", "ctt", "pickup", "pack", "de", "di", "da", "do", "van", "of"}
 )
 
 # "Scheduled delivery" notices of delivery-planning services (UPS My Choice,
@@ -770,6 +1066,31 @@ COLLECTED_PHRASES: Final[tuple[str, ...]] = (
     "is opgehaald",
     "opgehaald",
     "afgehaald",
+)
+# Subject words about a collection that COLLECTED_PHRASES leaves out, since
+# they also ask it ("Levantou a sua encomenda?") or, alone, may tell of the
+# carrier's pickup from the shop ("Parcel collected", "Colis retiré",
+# "Envío recogido"). They only tell that a subject is about a pickup, when
+# its body confirms one parcel's pickup and names another by its number. In
+# such a body, after an auxiliary ("fue recogido", "was collected"), they
+# tell one parcel's pickup next to another's wait.
+PICKUP_SUBJECT_WORDS: Final[tuple[str, ...]] = (
+    "levantou",
+    "levantaram",
+    "recolheu",
+    "recolheram",
+    "retirou",
+    "retiraram",
+    "recogido",
+    "recogida",
+    "recogidos",
+    "recogidas",
+    "collected",
+    "picked up",
+    "retire",
+    "retiree",
+    "retires",
+    "retirees",
 )
 # In the clause of a "collected" phrase, these mean the carrier picked the
 # parcel up from the shop: the journey starts, nothing was delivered.
@@ -999,6 +1320,82 @@ BEEN_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("hatte", "gewesen"),
     }
 )
+# Words that may lead a pickup sentence with no subject of its own, or only
+# a pronoun: "Continua à sua espera", "Sie wartet noch …", "It is still
+# waiting …", "Ainda está à sua espera …". Under a subject saying that the
+# parcel was collected, such a sentence may be about it, so the e-mail
+# contradicts itself.
+WAITING_PRONOUNS: Final[frozenset[str]] = frozenset(
+    {
+        "ela",
+        "ele",
+        "ella",
+        "el",
+        "it",
+        "it's",
+        "sie",
+        "es",
+        "er",
+        "il",
+        "elle",
+        "esso",
+        "essa",
+        "lui",
+        "lei",
+        "het",
+        "hij",
+        "ze",
+        "zij",
+    }
+)
+WAITING_LEAD_WORDS: Final[frozenset[str]] = WAITING_PRONOUNS | frozenset(
+    {
+        "ainda",
+        "ja",
+        "agora",
+        "todavia",
+        "aun",
+        "ya",
+        "still",
+        "already",
+        "now",
+        "noch",
+        "schon",
+        "bereits",
+        "jetzt",
+        "encore",
+        "toujours",
+        "deja",
+        "maintenant",
+        "ancora",
+        "gia",
+        "ora",
+        "nog",
+        "al",
+        "nu",
+        "is",
+        "esta",
+        "ist",
+        "est",
+        "e",
+    }
+)
+# Pickup wordings whose subject is the reader: the parcel, if any, comes
+# after them, so no word before them names it. Without a last day of its
+# own, such a line offers a service ("Pode levantar as suas encomendas em
+# qualquer Loja CTT") rather than telling that a parcel waits.
+YOU_CAN_COLLECT: Final[frozenset[str]] = frozenset(
+    {
+        "ja pode levantar",
+        "pode levantar",
+        "ja pode recolher",
+        "ya puedes recoger",
+        "puedes recoger",
+        "puoi ritirare",
+        "konnen sie abholen",
+        "kun je ophalen",
+    }
+)
 # Present forms that keep the wait current: the look back stops there ("which
 # was shipped on Monday, is ready for pickup").
 WAITS_WORDS: Final[frozenset[str]] = frozenset(
@@ -1033,6 +1430,29 @@ WAITS_WORDS: Final[frozenset[str]] = frozenset(
         "staat",
         "wacht",
         "blijft",
+    }
+)
+# A step of a parcel's history ("30/11/2026 10:00 Ready for pickup") may end
+# with "now" ("Listo para recoger ya") or, after its date, with its place
+# ("01/12/2026 14:25 Collected Lisboa"), but not with who took the parcel
+# ("Collected By Courier", "Retiré Par …").
+STEP_ADVERBS: Final[frozenset[str]] = frozenset(
+    {"now", "ya", "agora", "maintenant", "jetzt", "ora", "nu"}
+)
+STEP_AGENT_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "by",
+        "from",
+        "von",
+        "vom",
+        "par",
+        "da",
+        "dal",
+        "por",
+        "pelo",
+        "pela",
+        "door",
+        "de",
     }
 )
 NEGATION_WORDS: Final[frozenset[str]] = frozenset(

@@ -361,6 +361,12 @@ def origin_number(origin: Origin) -> NumberKey | None:
     return NumberKey(number, carrier_family(origin.carrier or detect_carrier(number)))
 
 
+def _number_text(origin: Origin) -> str | None:
+    """Return an origin's tracking number as compared, without its carrier."""
+    key = origin_number(origin)
+    return key.number if key is not None else None
+
+
 def parcel_numbers(parcel: Parcel) -> set[NumberKey]:
     """Return every tracking number a parcel is known by.
 
@@ -2865,6 +2871,13 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
                 id=parcel.id,
                 created=parcel.created,
                 origins=tuple(sorted(own)),
+                numbers=tuple(
+                    sorted(
+                        (oid, number)
+                        for oid in own
+                        if (number := _number_text(parcel.origins[oid]))
+                    )
+                ),
                 status=parcel.state.news_status,
                 private=parcel.private,
                 archived=parcel.archived,
@@ -2886,6 +2899,36 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
             )
         )
     return tuple(shells)
+
+
+def contribution_shells(
+    shells: Sequence[ParcelShell], contributions: Sequence[Contribution]
+) -> list[ParcelShell | None]:
+    """Return the shell that each contribution of an e-mail read again uses.
+
+    A contribution goes back to the parcel that held its tracking number.
+    Otherwise it goes back to the parcel that held its origin ID, which is
+    its place in the e-mail's list. That place isn't followed when it held
+    a number the new reading names for another contribution: the list
+    changed, e.g. a parcel the e-mail named first is no longer read.
+    """
+    by_origin = {oid: shell for shell in shells for oid in shell.origins}
+    by_number: dict[str, ParcelShell] = {}
+    for shell in shells:
+        for _, number in shell.numbers:
+            by_number.setdefault(number, shell)
+    numbers = [_number_text(contribution.origin) for contribution in contributions]
+    named = {number for number in numbers if number}
+    picked: list[ParcelShell | None] = []
+    for contribution, number in zip(contributions, numbers, strict=True):
+        shell = by_origin.get(contribution.origin.id)
+        held = dict(shell.numbers).get(contribution.origin.id) if shell else None
+        if number is not None and number != held and number in by_number:
+            shell = by_number[number]
+        elif held is not None and held != number and held in named:
+            shell = None
+        picked.append(shell)
+    return picked
 
 
 def revive_shell(

@@ -51,6 +51,12 @@ note (``NOTE_RECEIPT``), which keeps the local AI out too. An invoice
 whose body brings news keeps its reading, at a confidence too low to
 apply unchecked. A survey or a seller's message that no parser could
 read becomes ``NOT_PARCEL`` too, so the local AI isn't asked about it.
+A carrier's e-mail that gainsays itself, such as a subject saying that a
+parcel was collected over a body saying that it, or another parcel the
+e-mail names by its number, still waits at its point, comes from its
+parser as that wait, below ``CONFIDENCE_APPLY``, with the
+``kinds_differ`` note (``NOTE_KINDS_DIFFER``): it waits in Needs review,
+and the local AI is kept out too.
 
 Last, ``add_details`` (``parsers.details``) adds what the e-mail says
 besides the status: the last day to collect a parcel at its pickup point,
@@ -81,6 +87,7 @@ from . import (
     tracking,
 )
 from .base import MailMessage, ParseResult, SenderVerdict
+from .carriers._common import NOTE_KINDS_DIFFER
 from .details import add_details
 from .lang import fold
 
@@ -88,10 +95,11 @@ _LOGGER = logging.getLogger(__name__)
 
 NOTE_KNOWN_SENDER_UNPARSED = "known_sender_unparsed"
 # A reading held for Needs review, which the local AI isn't asked about: a
-# survey's, or a carrier's receipt whose subject also gives a status.
+# survey's, a carrier's receipt whose subject also gives a status, or a
+# carrier's e-mail that gainsays itself (NOTE_KINDS_DIFFER).
 NOTE_SURVEY = "survey"
 NOTE_RECEIPT = "receipt"
-HELD_NOTES = frozenset({NOTE_SURVEY, NOTE_RECEIPT})
+HELD_NOTES = frozenset({NOTE_SURVEY, NOTE_RECEIPT, NOTE_KINDS_DIFFER})
 NOT_PARCEL_CONFIDENCE = 0.9
 # Below CONFIDENCE_APPLY: an invoice's news goes to the AI or Needs review.
 INVOICE_CONFIDENCE = 0.6

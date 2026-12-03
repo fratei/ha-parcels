@@ -76,7 +76,7 @@ from collections.abc import Iterable
 import re
 
 from .generic import detect_kind
-from .lang import fold
+from .lang import fold, fold_aligned
 from .senders import lookup, organizational_domain
 
 # Only this much of subject + preview is looked at.
@@ -966,18 +966,42 @@ SURVEY_ACTIONS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Statuses in a subject that the parsers' wording may not read: a parcel
-# collected or delivered ("Encomenda levantada", "Levantou a sua
-# encomenda", "Zustellung abgeschlossen"), or waiting for its owner ("Your
-# parcel is waiting"). A subject with one is news, whatever else it asks
-# ("Paket abgeholt: bewerten Sie uns").
-SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
+# A parcel collected, in a subject ("Encomenda levantada", "Levantou a
+# sua encomenda", "Paket abgeholt"): part of ``SUBJECT_STATUSES``.
+SUBJECT_PICKUPS: dict[str, tuple[str, ...]] = {
     "pt": (
         r"levantad[oa]s?",
         r"levant(?:ou|aste|aram)",
         r"recolhid[oa]s?",
         r"recolh(?:eu|este|eram)",
         r"retir(?:ou|aste|aram)",
+    ),
+    "es": (
+        r"recogid[oa]s?",
+        r"retirad[oa]s?",
+        r"recog(?:iste|io|isteis|ieron)",
+        r"retir(?:aste|asteis|aron)",
+    ),
+    "en": ("picked up", "collected"),
+    "de": ("abgeholt",),
+    "fr": (
+        r"(?:colis|commande|envoi|paquet)s? (?:(?:a|ont) (?:bien |deja )?ete )?"
+        r"(?:recupere|retire)e?s?",
+        r"(?:avez|as) (?:bien |deja )?(?:recupere|retire) (?:votre|vos|ton|tes) "
+        r"(?:colis|commande|envoi|paquet)s?",
+    ),
+    "it": (r"ritirat[oaie]",),
+    "nl": ("opgehaald",),
+}
+
+# Statuses in a subject that the parsers' wording may not read: a parcel
+# collected (``SUBJECT_PICKUPS``) or delivered ("Zustellung
+# abgeschlossen"), or waiting for its owner ("Your parcel is waiting"). A
+# subject with one is news, whatever else it asks ("Paket abgeholt:
+# bewerten Sie uns").
+SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
+    "pt": (
+        *SUBJECT_PICKUPS["pt"],
         r"entrega (?:concluida|realizada|efetuada|efectuada|completa|feita)",
         r"aguarda(?:m)? (?:o (?:seu |teu )?)?levantamento",
         r"(?:encomenda|objeto|envio|pacote|artigo)s? (?:ja )?(?:aguarda|aguardam|espera"
@@ -985,42 +1009,35 @@ SUBJECT_STATUSES: dict[str, tuple[str, ...]] = {
         r"(?:esta|estao) a (?:sua|tua) espera",
     ),
     "es": (
-        r"recogid[oa]s?",
-        r"retirad[oa]s?",
-        r"recog(?:iste|io|isteis|ieron)",
-        r"retir(?:aste|asteis|aron)",
+        *SUBJECT_PICKUPS["es"],
         r"entrega (?:completada|realizada|efectuada|completa|finalizada)",
         r"(?:paquete|pedido|envio|encomienda)s? (?:ya )?(?:te|le|les) esperan?",
         r"(?:esta|estan) esperandote",
     ),
     "en": (
-        "picked up",
-        "collected",
+        *SUBJECT_PICKUPS["en"],
         r"delivery (?:complete|completed|done|successful)",
         r"(?:parcel|package|order|item|shipment)s? (?:is|are) (?:still )?waiting",
         "waiting for you",
     ),
     "de": (
-        "abgeholt",
+        *SUBJECT_PICKUPS["de"],
         r"(?:zustellung|lieferung) (?:abgeschlossen|erfolgt|erfolgreich)",
         r"(?:paket|packchen|sendung|bestellung)e? (?:wartet|warten)",
         r"wartet auf (?:sie|dich)",
     ),
     "fr": (
-        r"(?:colis|commande|envoi|paquet)s? (?:(?:a|ont) (?:bien |deja )?ete )?"
-        r"(?:recupere|retire)e?s?",
-        r"(?:avez|as) (?:bien |deja )?(?:recupere|retire) (?:votre|vos|ton|tes) "
-        r"(?:colis|commande|envoi|paquet)s?",
+        *SUBJECT_PICKUPS["fr"],
         r"livraison (?:effectuee|terminee|reussie)",
         r"(?:colis|commande|envoi|paquet)s? (?:vous attend|t'attend)(?:ent)?",
     ),
     "it": (
-        r"ritirat[oaie]",
+        *SUBJECT_PICKUPS["it"],
         r"consegna (?:completata|effettuata|avvenuta)",
         r"(?:pacco|ordine|spedizione|pacchi|ordini) (?:ti|la|vi) (?:aspetta|attende)(?:no)?",
     ),
     "nl": (
-        "opgehaald",
+        *SUBJECT_PICKUPS["nl"],
         r"(?:bezorging|levering) (?:voltooid|afgerond|geslaagd)",
         r"(?:pakket|pakketje|bestelling|zending) (?:ligt|staat) (?:voor (?:je|u) )?klaar",
         r"(?:pakket|pakketje|bestelling|zending) wacht",
@@ -1355,6 +1372,7 @@ _TOPIC_RE = _compile(
 _FEEDBACK_RE = _compile(FEEDBACK_TOPICS.values())
 _SURVEY_ACTION_RE = _compile(SURVEY_ACTIONS.values())
 _SUBJECT_STATUS_RE = _compile(SUBJECT_STATUSES.values())
+_SUBJECT_PICKUP_RE = _compile(SUBJECT_PICKUPS.values())
 _MESSAGE_RE = _compile(MESSAGE_TOPICS.values())
 _COURIER_RE = _compile([_COURIERS])
 _SENT_RECEIPT_RE = _compile([SENT_RECEIPT_TOPICS])
@@ -1453,9 +1471,48 @@ def not_shipping_topic(subject: str) -> bool:
     return _TOPIC_RE.search(_topic_text(subject)) is not None and _no_status(subject)
 
 
+def asks_feedback(subject: str) -> bool:
+    """Return True when a subject asks for feedback or a review.
+
+    A status in the same subject doesn't count against it: "Levantou a sua
+    encomenda: diga-nos o que achou" asks too.
+    """
+    return _FEEDBACK_RE.search(_topic_text(subject)) is not None
+
+
 def feedback_topic(subject: str) -> bool:
     """Return True when a subject asks for feedback or a review, no status."""
-    return _FEEDBACK_RE.search(_topic_text(subject)) is not None and _no_status(subject)
+    return asks_feedback(subject) and _no_status(subject)
+
+
+def pickup_spans(subject: str) -> list[tuple[int, int]]:
+    """Return where a subject says that a parcel was collected.
+
+    The spans of ``SUBJECT_PICKUPS`` ("Levantou a sua encomenda: diga-nos
+    o que achou", "Paket abgeholt"), though the parsers' wording may read
+    no status there, in the subject folded one character per character;
+    none in a product's name in quotes. Whether one tells the pickup, or
+    asks it, denies it or offers it ("Já levantou a sua encomenda?",
+    "Disponível para ser levantada"), is for the parsers to read.
+    """
+    text = subject[:MAX_CHARS].translate(_QUOTES)
+    quoted = [found.span() for found in _QUOTED_RE.finditer(text)]
+    return [
+        found.span()
+        for found in _SUBJECT_PICKUP_RE.finditer(fold_aligned(text))
+        if not any(low <= found.start() < high for low, high in quoted)
+    ]
+
+
+def pickup_at(folded: str, pos: int, end: int) -> int | None:
+    """Return where a pickup wording that opens at ``pos`` ends, if one does.
+
+    The wordings of ``SUBJECT_PICKUPS`` ("Levantada", "Collected",
+    "Abgeholt"), as a step of a parcel's history, in text folded one
+    character per character; the wording ends by ``end``.
+    """
+    found = _SUBJECT_PICKUP_RE.match(folded, pos, end)
+    return found.end() if found else None
 
 
 def survey_request(subject: str, text: str) -> bool:

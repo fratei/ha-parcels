@@ -112,6 +112,7 @@ from .dedup import (
     amazon_shipment_id_counts,
     apply_contribution,
     archive_parcel,
+    contribution_shells,
     dismiss_suggestion,
     fill_shop,
     fold_known_orders,
@@ -2251,8 +2252,9 @@ class ParcelsEngine:
         they stay as they were. ``use_ai`` False keeps the local AI out: it
         doesn't read the e-mail or fill in or check what the parsers read;
         what they can't read goes to review. A reading held back
-        (``HELD_NOTES``: a survey's, or a carrier's receipt whose subject
-        gives a status) goes to review too. With ``keep_closed``, a parcel
+        (``HELD_NOTES``: a survey's, a carrier's receipt whose subject
+        gives a status, or a carrier's e-mail whose subject and body
+        disagree) goes to review too. With ``keep_closed``, a parcel
         put away or closed stays so.
         """
         org = organizational_domain(message.sender_domain)
@@ -2480,9 +2482,7 @@ class ParcelsEngine:
             record.state = MessageState.APPLIED
             return moved
         remove_return_origins(self.data, record.hash, now)
-        by_origin = {oid: shell for shell in shells for oid in shell.origins}
-        touched: set[str] = set()
-        for contribution in result_contributions(
+        contributions = result_contributions(
             result,
             message_hash=record.hash,
             time=time,
@@ -2490,13 +2490,17 @@ class ParcelsEngine:
             label=label,
             owner=owners[0] if owners else None,
             confirmed=confirmed,
+        )
+        touched: set[str] = set()
+        for contribution, shell in zip(
+            contributions, contribution_shells(shells, contributions), strict=True
         ):
             # Every mailbox's owner at once: a guess must not show a private
             # parcel to any of them (see dedup.hold_guess()).
             contribution.origin.owners = tuple(
                 sorted({*contribution.origin.owners, *owners})
             )
-            if (shell := by_origin.get(contribution.origin.id)) is not None:
+            if shell is not None:
                 if shell.lost:
                     pid, back = revive_shell(self.data, shell, now)
                     if back and shell.status is not None:

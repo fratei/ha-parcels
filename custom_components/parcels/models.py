@@ -2156,7 +2156,10 @@ class ParcelShell:
     Reading an e-mail again takes its origins out of their parcels, then adds
     the new reading. The shell takes the new reading back to the same parcel,
     with its ID, privacy and flags, instead of a new one. ``origins`` are the
-    e-mail's origins that the parcel held.
+    e-mail's origins that the parcel held, and ``numbers`` their tracking
+    numbers by origin ID, as deduplication compares them: a new reading that
+    names the e-mail's parcels in another order, or only some of them, takes
+    each one back to its own parcel.
 
     ``lost`` is set when nothing else, or only the user's edits, held the
     parcel: it went with the e-mail's origins, and comes back with the edits
@@ -2174,6 +2177,7 @@ class ParcelShell:
     lost: bool = False
     kept_origins: tuple[Origin, ...] = ()
     kept_events: tuple[ParcelEvent, ...] = ()
+    numbers: tuple[tuple[str, str], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """Serialise the shell."""
@@ -2182,6 +2186,7 @@ class ParcelShell:
                 "id": self.id,
                 "created": dt_to_str(self.created),
                 "origins": list(self.origins),
+                "numbers": dict(self.numbers),
                 "status": self.status.value if self.status else None,
                 "private": self.private,
                 "archived": dt_to_str(self.archived),
@@ -2215,7 +2220,15 @@ class ParcelShell:
             kept_events=tuple(
                 ParcelEvent.from_dict(item) for item in data.get("kept_events", ())
             ),
+            numbers=_shell_numbers(data.get("numbers")),
         )
+
+
+def _shell_numbers(value: Any) -> tuple[tuple[str, str], ...]:
+    """Read a shell's numbers by origin ID; older shells have none."""
+    if not isinstance(value, Mapping):
+        return ()
+    return tuple(sorted((str(oid), str(number)) for oid, number in value.items()))
 
 
 def _shells(value: Any) -> tuple[ParcelShell, ...]:

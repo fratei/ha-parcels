@@ -30,6 +30,7 @@ from custom_components.parcels.parsers.base import (
     ParseResult,
     SenderVerdict,
 )
+from custom_components.parcels.parsers.carriers._common import NOTE_KINDS_DIFFER
 from custom_components.parcels.parsers.returns import (
     NOTE_PICKUP_NEXT_WORKING_DAY,
     NOTE_REFUND,
@@ -1865,24 +1866,6 @@ def test_a_stated_pickup_isnt_asked(
             "jusqu'au 24 novembre.",
             MailKind.READY_FOR_PICKUP,
         ),
-        # So does a wait whose own sentence gives its last day, though it
-        # names neither the parcel nor its number.
-        (
-            "notificacoes@ctt.pt",
-            "ctt",
-            "Encomenda levantada \u2013 diga-nos o que achou",
-            "Referência RR123456785PT. Aguarda levantamento no Ponto CTT Papelaria "
-            "Sol até 24/11.",
-            MailKind.READY_FOR_PICKUP,
-        ),
-        (
-            "mcinfo@ups.com",
-            "ups",
-            "You collected your parcel \u2013 tell us how it went",
-            "Tracking: 1Z999AA10123456784. It is still waiting at the UPS Access "
-            "Point Papelaria Exemplo until 24 November.",
-            MailKind.READY_FOR_PICKUP,
-        ),
         # Without a day to collect it by too, and in a reminder that it still
         # waits: a pickup in the subject is often a survey's template.
         (
@@ -2193,6 +2176,1627 @@ def test_a_statement_opening_with_a_verb(
     result = parse_message(message, _verdict(message), tz)
     assert result.kind is kind
     assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "text", "waiting"),
+    [
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "O objeto RR000984018PT foi levantado hoje às 08:12 no Ponto CTT "
+            "Papelaria Sol. O objeto RR000984021PT continua à sua espera no "
+            "mesmo ponto.",
+            "RR000984021PT",
+            id="pt",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "O objeto RR000984018PT foi levantado hoje às 08:12 no Ponto CTT "
+            "Papelaria Sol. A outra encomenda, RR000984021PT, continua à sua "
+            "espera no mesmo ponto.",
+            "RR000984021PT",
+            id="pt-another",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Your package 1Z999AA10123456784 was collected today at 08:12 at the "
+            "UPS Access Point Papelaria Sol.\nYour package 1Z999AA10123456793 is "
+            "still waiting for you at the same Access Point.",
+            "1Z999AA10123456793",
+            id="en",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel",
+            "Your package 1Z999AA10123456784 is still waiting for you at the UPS "
+            "Access Point.\nYour package 1Z999AA10123456793 was collected at the "
+            "UPS Access Point.",
+            "1Z999AA10123456784",
+            id="en-wait-first",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Ihre Sendung 00340434618273591202 wurde heute um 08:12 Uhr in der "
+            "Filiale Hauptstraße 5 abgeholt. Ihre Sendung 00340434618273591219 "
+            "wartet noch in der Filiale auf Sie.",
+            "00340434618273591219",
+            id="de",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt",
+            "Ihre Sendung 00340434618273591202 wurde in der Filiale abgeholt.\n"
+            "Ihre Sendung 00340434618273591219 wartet noch in der Packstation 123 "
+            "auf Sie.",
+            "00340434618273591219",
+            id="de-packstation",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Votre colis 12345678912 a été retiré aujourd'hui à 08h12 au Relais "
+            "Colis Tabac du Centre.\nVotre colis 12345678929 vous attend toujours "
+            "au même relais.",
+            "12345678929",
+            id="fr",
+        ),
+        pytest.param(
+            "noreply@gls-italy.com",
+            "gls",
+            "Hai ritirato il tuo pacco",
+            "Il tuo pacco 12345678920 è stato ritirato nel punto GLS.\nIl tuo "
+            "pacco 12345678913 ti aspetta ancora nel punto GLS.",
+            "12345678913",
+            id="it",
+        ),
+        # The body's wait beats the subject, and the other parcel's pickup
+        # holds it.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda",
+            "O objeto RR000984021PT continua à sua espera no Cacifo CTT Bloco B.\n"
+            "O objeto RR000984018PT foi levantado no Cacifo CTT Bloco B.",
+            "RR000984021PT",
+            id="pt-wait-first",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "seur",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904321 fue recogido en Pickup Tabacos Sol. Tu envío "
+            "12345678904338 sigue esperándote en Pickup Tabacos Sol.",
+            "12345678904338",
+            id="es",
+        ),
+        # A subject that opens with the pickup and then tells the wait.
+        pytest.param(
+            "notificaciones@seur.com",
+            "seur",
+            "Recogiste tu pedido, otro está disponible para recoger",
+            "Tu envío 12345678904321 fue recogido. Tu envío 12345678904338 sigue "
+            "esperándote en Pickup Tabacos Sol.",
+            "12345678904338",
+            id="es-both-in-subject",
+        ),
+    ],
+)
+def test_one_parcel_collected_another_still_waiting(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, text: str, waiting: str
+) -> None:
+    """An e-mail that tells one parcel's pickup and another's wait is held.
+
+    It goes to review with only the waiting parcel, suggested as ready for
+    pickup: nothing is marked delivered, by the e-mail or by Accept.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, MailKind.READY_FOR_PICKUP)
+    assert [(s.tracking_number, s.kind) for s in result.shipments] == [
+        (waiting, MailKind.READY_FOR_PICKUP)
+    ]
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text"),
+    [
+        # Not collected yet, or only able or due to be.
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904338 sigue esperándote en Pickup Tabacos Sol. Tu "
+            "envío 12345678904321 no ha sido recogido todavía.",
+            id="es-not-yet",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel",
+            "Your package 1Z999AA10123456784 is still waiting for you at the UPS "
+            "Access Point. Your package 1Z999AA10123456793 hasn't been collected "
+            "yet.",
+            id="en-not-yet",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel",
+            "Your package 1Z999AA10123456784 is still waiting for you at the UPS "
+            "Access Point. Your package 1Z999AA10123456793 hasn\u2019t been "
+            "collected yet.",
+            id="en-not-yet-curly",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904338 sigue esperándote en Pickup Tabacos Sol. Tu "
+            "envío 12345678904321 puede ser recogido hasta el 05/12.",
+            id="es-can",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "Sie haben Ihr Paket abgeholt",
+            "Ihre Sendung 00340434618273591219 wartet noch in der Packstation 123 "
+            "auf Sie. Ihre Sendung 00340434618273591202 kann bis 05.12. abgeholt "
+            "werden.",
+            id="de-can",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904338 sigue esperándote en Pickup Tabacos Sol. Tu "
+            "envío 12345678904321 está pendiente de ser recogido.",
+            id="es-pending",
+        ),
+        # Under a condition.
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904338 sigue esperándote en Pickup Tabacos Sol. Si "
+            "tu envío 12345678904321 ya fue recogido, ignora este mensaje.",
+            id="es-if",
+        ),
+        # A noun's, not a pickup told.
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904338 sigue esperándote en Pickup Tabacos Sol. Tu "
+            "envío 12345678904321 está disponible en el punto de recogida Pickup "
+            "Tabacos Sol.",
+            id="es-point",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904338 sigue esperándote en Pickup Tabacos Sol. Tu "
+            "envío 12345678904321 está disponible en el mismo punto, horario de "
+            "recogida de 9:00 a 20:00.",
+            id="es-hours",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Tu envío 12345678904338 sigue esperándote en Pickup Tabacos Sol. Tu "
+            "envío 12345678904321 está listo para su recogida en Pickup Tabacos "
+            "Sol.",
+            id="es-for-pickup",
+        ),
+        # The carrier's pickup from the sender, not the user's.
+        pytest.param(
+            "mcinfo@ups.com",
+            "Your package was picked up",
+            "Package 1Z999AA10123456793 was picked up from the sender and is now "
+            "waiting for you at the UPS Access Point. Package 1Z999AA10123456784 "
+            "is waiting for you at the UPS Access Point too.",
+            id="en-from-sender",
+        ),
+    ],
+)
+def test_waits_beside_a_pickup_that_isnt_told(
+    tz: ZoneInfo, sender: str, subject: str, text: str
+) -> None:
+    """A pickup that's negated, possible, pending or conditional isn't told.
+
+    Nor is a noun's ("punto de recogida") or the carrier's from the sender.
+    Both parcels wait, as the body says, and nothing goes to review.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert len(result.shipments) == 2
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "text"),
+    [
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Continua à sua espera. Levante-a até 05/12.\nNúmero: RR000984018PT",
+            id="pt",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada",
+            "Ainda está à sua espera no Ponto CTT Papelaria Sol.\n"
+            "Número: RR000984018PT",
+            id="pt-no-survey",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Sie wartet noch in der Packstation 123 auf Sie.\n"
+            "Sendungsnummer: 00340434618273591202",
+            id="de",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "It is still waiting at the UPS Access Point. Collect it by 5 "
+            "December.\nTracking: 1Z999AA10123456784",
+            id="en",
+        ),
+        # The parcel noun is the point's: "Relais Colis", "parcel locker".
+        pytest.param(
+            "noreply@gls-group.com",
+            "gls",
+            "Votre colis a été retiré",
+            "Il vous attend toujours au Relais Colis Tabac du Centre.\n"
+            "Colis : 12345678912",
+            id="fr-point",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "Your package was collected",
+            "It is still waiting at the parcel locker.\nTracking: 1Z999AA10123456784",
+            id="en-point",
+        ),
+        # A subject that tells the pickup in words the parsers don't read.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Continua à sua espera.\nNúmero: RR000984018PT",
+            id="pt-unread",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Continua à sua espera no Cacifo CTT Bloco B.\nNúmero: RR000984018PT",
+            id="pt-unread-point",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Ainda está à sua espera.\nNúmero: RR000984018PT",
+            id="pt-unread-pronoun",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Levante-a até 05/12.\nNúmero: RR000984018PT",
+            id="pt-unread-last-day",
+        ),
+        # A waiting line with a last day of its own is held too: with no
+        # subject, or only a pronoun, it may be another parcel's or a gift's.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Referência RR123456785PT. Aguarda levantamento no Ponto CTT Papelaria "
+            "Sol até 24/11.",
+            id="pt-until",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Aguarda levantamento no Cacifo CTT Bloco B até 05/12.\n"
+            "Número: RR000984018PT",
+            id="pt-unread-until",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Tracking: 1Z999AA10123456784. It is still waiting at the UPS Access "
+            "Point Papelaria Exemplo until 24 November.",
+            id="en-until",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Il vous attend toujours au Relais Colis Tabac du Centre jusqu'au 5 "
+            "décembre.\nColis : 12345678912",
+            id="fr-until",
+        ),
+        # A subject that only tells the pickup, with no survey.
+        pytest.param(
+            "notificaciones@seur.com",
+            "seur",
+            "Tu envío ha sido recogido",
+            "Sigue esperándote en Pickup Tabacos Sol.\nNúmero de envío: 12345678904338",
+            id="es-statement",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Paket abgeholt",
+            "Sie wartet noch in der Packstation 123 auf Sie.\n"
+            "Sendungsnummer: 00340434618273591202",
+            id="de-statement",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "Your parcel was picked up",
+            "It is still waiting for you at the UPS Access Point.\n"
+            "Tracking: 1Z999AA10123456784",
+            id="en-statement",
+        ),
+        # However short the line, when it stands on its own.
+        pytest.param(
+            "noreply@gls-group.com",
+            "gls",
+            "Votre colis a été retiré",
+            "Il vous attend.\nColis : 12345678912",
+            id="fr-short",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "seur",
+            "Recogiste tu pedido \u2013 danos tu opinión",
+            "Sigue esperándote.\nNúmero de envío: 12345678904338",
+            id="es-short",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Aguarda levantamento.\nNúmero: RR000984018PT",
+            id="pt-unread-short",
+        ),
+        # A date and a clock that open the line aren't its subject.
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "30/11/2026 10:00 Ready for pickup.\nTracking: 1Z999AA10123456784",
+            id="en-dated",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Mo, 30.11.2026, 10:00 Uhr - Abholbereit.\n"
+            "Sendungsnummer: 00340434618273591202",
+            id="de-dated",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "30/11/2026 10:00 Aguarda levantamento.\nNúmero: RR000984018PT",
+            id="pt-unread-dated",
+        ),
+        # A history that doesn't end with the pickup, that no other step
+        # orders, or whose pickup step asks, denies or says who took it.
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "Collected. In transit. Ready for pickup.\nTracking: 1Z999AA10123456784",
+            id="en-history-goes-on",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "29/11/2026 08:00 Shipped\n30/11/2026 10:00 Collected\n"
+            "01/12/2026 14:25 Ready for pickup\nTracking: 1Z999AA10123456784",
+            id="en-history-ready-last",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "Ready for pickup. Collected.\nTracking: 1Z999AA10123456784",
+            id="en-history-two-steps",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "Shipped. Ready for pickup. Collected?\nTracking: 1Z999AA10123456784",
+            id="en-history-asked",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "Shipped. Ready for pickup. Not collected yet.\n"
+            "Tracking: 1Z999AA10123456784",
+            id="en-history-denied",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "Shipped. Ready for pickup. Collected by courier.\n"
+            "Tracking: 1Z999AA10123456784",
+            id="en-history-courier",
+        ),
+        # A status label gives the status now; it's no subject of its own.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Estado: Aguarda levantamento\nNúmero: RR000984018PT",
+            id="pt-label",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Encomenda levantada",
+            "30/11/2026 10:00 Estado: Aguarda levantamento até 05/12.\n"
+            "Número: RR000984018PT",
+            id="pt-label-dated",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "Status: Ready for pickup\nTracking: 1Z999AA10123456784",
+            id="en-label",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Paket abgeholt",
+            "Status: Abholbereit\nSendungsnummer: 00340434618273591202",
+            id="de-label",
+        ),
+    ],
+)
+def test_pickup_subject_over_a_wait_that_names_no_parcel(
+    tz: ZoneInfo, sender: str, parser: str, subject: str, text: str
+) -> None:
+    """A pickup subject over "it's still waiting" is held.
+
+    The waiting line has a pronoun or no subject, so neither it nor the
+    subject wins, even when the line gives its own last day, is as short
+    as "Il vous attend." or opens with a date and a clock or a status
+    label ("Estado: Aguarda levantamento"): the parcel goes to review,
+    suggested as ready for pickup. So does a last day to collect it under
+    CTT's survey, whose subject the parsers don't read as a pickup. A
+    parcel's history doesn't settle the wait when it goes on past the
+    pickup, when no other step gives it its order, or when its pickup step
+    asks, denies or says who took the parcel.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, MailKind.READY_FOR_PICKUP)
+    assert [s.kind for s in result.shipments] == [MailKind.READY_FOR_PICKUP]
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text", "kind"),
+    [
+        # This parcel's own wait beats the subject.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "A sua encomenda continua à sua espera.\nNúmero: RR000984018PT",
+            MailKind.READY_FOR_PICKUP,
+            id="pt-own",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "Votre colis a été retiré",
+            "Votre colis vous attend toujours au Relais Colis Tabac du Centre.\n"
+            "Colis : 12345678912",
+            MailKind.READY_FOR_PICKUP,
+            id="fr-own",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "A sua encomenda continua à sua espera no Cacifo CTT Bloco B.\n"
+            "Número: RR000984018PT",
+            MailKind.READY_FOR_PICKUP,
+            id="pt-unread-own",
+        ),
+        # An offer whose only parcel noun is a point's name keeps its reading.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "A sua encomenda foi levantada",
+            "Já pode levantar no Parcel Locker Bloco B.\nNúmero: RR000984018PT",
+            MailKind.READY_FOR_PICKUP,
+            id="pt-offer-point",
+        ),
+        # A wait that's over, or one for next time, leaves the pickup.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Esteve à sua espera no Cacifo CTT Bloco B.\nNúmero: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-past",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 rate us",
+            "It was waiting at the UPS Access Point since Saturday.\n"
+            "Tracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-past",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Da próxima vez, escolha um Ponto CTT: fica à sua espera até 10 "
+            "dias.\nNúmero: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-next-time",
+        ),
+        # Delivered to a neighbour or a reception, where it waits.
+        pytest.param(
+            "mcinfo@ups.com",
+            "Your package was delivered to your neighbour",
+            "It is waiting for you at number 12.\nTracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-neighbour",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "A sua encomenda foi entregue",
+            "Ela está à sua espera na portaria.\nNúmero: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-reception",
+        ),
+        # Another parcel's wait, without its number.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada",
+            "Continua à sua espera outra encomenda no Ponto CTT.\n"
+            "Número: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-another",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido",
+            "Sigue esperándote otro envío en Pickup Tabacos Sol.\n"
+            "Número de envío: 12345678904338",
+            MailKind.DELIVERED,
+            id="es-another",
+        ),
+        # Someone, not the parcel, waits for you.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "A equipa CTT continua à sua espera.\nNúmero: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-team",
+        ),
+        # A voucher in the sentence before is what waits, until its last day.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Tem um vale de desconto de 5 euros. Continua à sua espera até "
+            "05/12.\nNúmero: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-voucher",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 tell us how it went",
+            "You have earned a voucher. It is still waiting for you until 5 "
+            "December.\nTracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-voucher",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Vous avez gagné un bon de réduction. Il vous attend toujours "
+            "jusqu'au 5 décembre.\nColis : 12345678912",
+            MailKind.DELIVERED,
+            id="fr-voucher",
+        ),
+        # "You can collect" with no last day of its own: an offer.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "A sua encomenda foi levantada",
+            "Obrigado por utilizar os CTT.\nPode levantar as suas encomendas em "
+            "qualquer Loja CTT.\nNúmero: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-offer",
+        ),
+        # A step in a list of short lines, which the next one, unread, ends.
+        pytest.param(
+            "mcinfo@ups.com",
+            "Your parcel was collected",
+            "Shipped.\nReady for pickup.\nCollected.\nTracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-steps",
+        ),
+        # A step of a parcel's history whose latest step is the pickup.
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 rate us",
+            "Shipped. Ready for pickup. Collected.\nTracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-history",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 rate us",
+            "Collected. Ready for pickup. Shipped.\nTracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-history-newest-first",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 rate us",
+            "29/11/2026 08:00 Shipped Lisboa\n"
+            "30/11/2026 10:00 Ready for pickup Lisboa\n"
+            "01/12/2026 14:25 Collected Lisboa\nTracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-history-dated",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 rate us",
+            "01/12/2026 14:25\tCollected\n30/11/2026 10:00\tReady for pickup\n"
+            "29/11/2026 08:00\tShipped\nTracking: 1Z999AA10123456784",
+            MailKind.DELIVERED,
+            id="en-history-dated-newest-first",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "Vous avez retiré votre colis : donnez votre avis",
+            "Expédié. Disponible en point relais. Retiré.\nColis : 12345678912",
+            MailKind.DELIVERED,
+            id="fr-history",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "Recogiste tu pedido \u2013 danos tu opinión",
+            "Enviado. Listo para recoger. Recogido.\nNúmero de envío: 12345678904338",
+            MailKind.DELIVERED,
+            id="es-history",
+        ),
+        # A label that names this parcel, and a history of labels whose
+        # latest status is the delivery.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada \u2013 diga-nos o que achou",
+            "Estado da encomenda: Aguarda levantamento\nNúmero: RR000984018PT",
+            MailKind.READY_FOR_PICKUP,
+            id="pt-label-own",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda levantada",
+            "Estado: Em trânsito\nEstado: Aguarda levantamento\nEstado: Entregue\n"
+            "Número: RR000984018PT",
+            MailKind.DELIVERED,
+            id="pt-label-history",
+        ),
+    ],
+)
+def test_pickup_subject_over_a_wait_that_settles(
+    tz: ZoneInfo, sender: str, subject: str, text: str, kind: MailKind
+) -> None:
+    """A wait about this parcel now, or one that's over, settles the subject.
+
+    So do a wait for next time, a wait at the neighbour's or a reception the
+    parcel was delivered to, another parcel's wait, a voucher's, someone's
+    who isn't a parcel, a step in a list of statuses and a step of a
+    parcel's history that tells the pickup as its latest step, dated or
+    not, oldest or newest first: none of them goes to review.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is kind
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text"),
+    [
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Encomenda disponível para ser levantada",
+            "Continua à sua espera no Cacifo CTT Bloco B.\nNúmero: RR000984018PT",
+            id="pt-to-be",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Já levantou a sua encomenda?",
+            "Continua à sua espera no Cacifo CTT Bloco B.\nNúmero: RR000984018PT",
+            id="pt-question",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Ainda não levantou a sua encomenda?",
+            "Continua à sua espera no Cacifo CTT Bloco B.\nNúmero: RR000984018PT",
+            id="pt-not-yet",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "Tu envío puede ser recogido",
+            "Sigue esperándote en Pickup Tabacos Sol.\nNúmero de envío: 12345678904338",
+            id="es-can",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "¿Has recogido tu pedido?",
+            "Sigue esperándote en Pickup Tabacos Sol.\nNúmero de envío: 12345678904338",
+            id="es-question",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "Ihr Paket kann abgeholt werden",
+            "Sie wartet noch in der Packstation 123 auf Sie.\n"
+            "Sendungsnummer: 00340434618273591202",
+            id="de-can",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "Your parcel is ready to be collected",
+            "It is still waiting for you at the UPS Access Point.\n"
+            "Tracking: 1Z999AA10123456784",
+            id="en-to-be",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "Have you collected your parcel? Rate us",
+            "Status: Ready for pickup\nTracking: 1Z999AA10123456784",
+            id="en-question-label",
+        ),
+    ],
+)
+def test_wait_under_a_subject_that_tells_no_pickup(
+    tz: ZoneInfo, sender: str, subject: str, text: str
+) -> None:
+    """A subject that asks about the pickup, denies it or offers it isn't held.
+
+    "Já levantou a sua encomenda?", "Ainda não levantou…?", "Encomenda
+    disponível para ser levantada" or "Tu envío puede ser recogido" don't
+    say that the parcel was collected: it waits, as the body says, and
+    nothing goes to review.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "text", "kind", "number"),
+    [
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "O objeto RR000984018PT foi levantado no Cacifo CTT Bloco B. O objeto "
+            "RR000984021PT está em trânsito.",
+            MailKind.DELIVERED,
+            "RR000984018PT",
+            id="pt",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "O objeto RR000984018PT foi levantado no Cacifo CTT Bloco B. O objeto "
+            "RR000984021PT foi devolvido ao remetente.",
+            MailKind.RETURN,
+            "RR000984021PT",
+            id="pt-return",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 rate us",
+            "Your package 1Z999AA10123456784 was collected at the UPS Access "
+            "Point. Your package 1Z999AA10123456793 is on its way.",
+            MailKind.DELIVERED,
+            "1Z999AA10123456784",
+            id="en",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Ihre Sendung 00340434618273591202 wurde in der Packstation 123 "
+            "abgeholt. Ihre Sendung 00340434618273591219 ist unterwegs.",
+            MailKind.DELIVERED,
+            "00340434618273591202",
+            id="de",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "seur",
+            "Recogiste tu pedido \u2013 danos tu opinión",
+            "Tu envío 12345678904321 fue recogido en Pickup Tabacos Sol. Tu envío "
+            "12345678904338 está en tránsito.",
+            MailKind.DELIVERED,
+            "12345678904321",
+            id="es",
+        ),
+        # Only the subject says it was collected.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "A sua encomenda foi levantada",
+            "O objeto RR000984018PT saiu do Cacifo CTT Bloco B a 16/11. O objeto "
+            "RR000984021PT está em trânsito.",
+            MailKind.DELIVERED,
+            "RR000984018PT",
+            id="pt-subject",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "Your package was collected",
+            "Your package 1Z999AA10123456784 left the UPS Access Point with you on "
+            "16 November. Your package 1Z999AA10123456793 is on its way.",
+            MailKind.DELIVERED,
+            "1Z999AA10123456784",
+            id="en-subject",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Ihre Sendung wurde abgeholt",
+            "Ihre Sendung 00340434618273591202: Entnahme aus der Packstation 123 "
+            "am 16.11. Ihre Sendung 00340434618273591219 ist unterwegs.",
+            MailKind.DELIVERED,
+            "00340434618273591202",
+            id="de-subject",
+        ),
+    ],
+)
+def test_pickup_beside_another_parcels_status(
+    tz: ZoneInfo,
+    sender: str,
+    parser: str,
+    subject: str,
+    text: str,
+    kind: MailKind,
+    number: str,
+) -> None:
+    """A pickup e-mail that gives another parcel another status is held.
+
+    It goes to review with the numbers of the status Parcels chose, so the
+    other parcel isn't marked delivered, by the e-mail or by Accept.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, kind)
+    assert [s.tracking_number for s in result.shipments] == [number]
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text", "numbers"),
+    [
+        # Both parcels were collected.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "O objeto RR000984018PT foi levantado no Cacifo CTT Bloco B. A outra "
+            "encomenda, RR000984021PT, também já foi levantada.",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-both",
+        ),
+        # The parcel's own other number.
+        pytest.param(
+            "noreply@gls-italy.com",
+            "Hai ritirato il tuo pacco \u2013 dicci la tua",
+            "Il tuo pacco 12345678913 è stato ritirato presso il GLS ParcelShop "
+            "Tabacchi Sole.\nTrack ID: ZK4F9P2X",
+            ["12345678913", "ZK4F9P2X"],
+            id="it-track-id",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns",
+            "Ihre Sendung 00340434618273591202 wurde in der Packstation 123 "
+            "abgeholt.\nSendungsnummer: JJD000390007283946521",
+            ["00340434618273591202", "JJD000390007283946521"],
+            id="de-jjd",
+        ),
+        # Under a subject that only tells the pickup, every number, as before.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "A sua encomenda foi levantada",
+            "O objeto RR000984018PT foi levantado no Cacifo CTT Bloco B.\n"
+            "Volumes: RR000984018PT, RR000984021PT",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-statement",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "Your package was collected",
+            "Your package 1Z999AA10123456784 was collected at the UPS Access "
+            "Point.\nPackages in this shipment: 1Z999AA10123456784, "
+            "1Z999AA10123456793",
+            ["1Z999AA10123456784", "1Z999AA10123456793"],
+            id="en-statement",
+        ),
+    ],
+)
+def test_pickup_with_numbers_that_agree(
+    tz: ZoneInfo, sender: str, subject: str, text: str, numbers: list[str]
+) -> None:
+    """A pickup told for every number, or for one parcel's numbers, applies.
+
+    So does one under a subject that only tells the pickup, for every number
+    the body gives, as before 0.1.30.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is MailKind.DELIVERED
+    assert [s.tracking_number for s in result.shipments] == numbers
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "parser", "subject", "text", "numbers"),
+    [
+        # With no subject of its own, or only a pronoun.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "A sua encomenda RR000984018PT foi levantada.\nContinua à sua espera "
+            "no Cacifo CTT Bloco B até 05/12.",
+            ["RR000984018PT"],
+            id="pt-bare",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objeto: RR000984018PT\nContinua à sua espera no Cacifo CTT Bloco B. "
+            "A sua encomenda foi levantada.",
+            ["RR000984018PT"],
+            id="pt-bare-first",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis \u2013 donnez-nous votre avis",
+            "Colis : 12345678912\nVotre colis a été retiré aujourd'hui.\nIl vous "
+            "attend toujours au Relais Colis Tabac du Centre.",
+            ["12345678912"],
+            id="fr-bare",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objeto: RR000984018PT\nA sua encomenda foi levantada.\nEla está no "
+            "Cacifo CTT Bloco B e continua à sua espera.",
+            ["RR000984018PT"],
+            id="pt-pronoun",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis \u2013 donnez-nous votre avis",
+            "Colis : 12345678912\nVotre colis a été retiré aujourd'hui.\nIl est "
+            "toujours au Relais Colis Tabac du Centre et vous attend.",
+            ["12345678912"],
+            id="fr-pronoun",
+        ),
+        # "You can collect", with a last day of its own.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objeto: RR000984018PT\nA sua encomenda foi levantada.\nJá pode "
+            "levantar no Cacifo CTT Bloco B até 05/12.",
+            ["RR000984018PT"],
+            id="pt-you-can",
+        ),
+        # In the pickup's own clause.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Os objetos RR000984018PT e RR000984021PT: o primeiro foi levantado, "
+            "o segundo continua à sua espera.",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-same-clause",
+        ),
+        # By its place.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objetos: RR000984018PT, RR000984021PT\nO primeiro foi levantado. O "
+            "segundo continua à sua espera.",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-place",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objetos: RR000984018PT, RR000984021PT\nA sua encomenda foi levantada. "
+            "A outra encomenda continua à sua espera.",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-the-other",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Packages: 1Z999AA10123456784, 1Z999AA10123456793\nThe first package "
+            "was collected today. The other one is still waiting for you at the "
+            "UPS Access Point.",
+            ["1Z999AA10123456784", "1Z999AA10123456793"],
+            id="en-place",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Ihr Paket wurde abgeholt \u2013 bewerten Sie uns",
+            "Sendungsnummern: 00340434618273591202, 00340434161094042557\nEine "
+            "Sendung wurde heute abgeholt. Die andere wartet noch in der "
+            "Packstation 123 auf Sie.",
+            ["00340434618273591202", "00340434161094042557"],
+            id="de-place",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "gls",
+            "Vous avez retiré votre colis \u2013 donnez-nous votre avis",
+            "Colis : 12345678912\nColis : 12345678913\nUn colis a été retiré "
+            "aujourd'hui. L'autre vous attend toujours au Relais Colis Tabac du "
+            "Centre.",
+            ["12345678912", "12345678913"],
+            id="fr-place",
+        ),
+        pytest.param(
+            "notificaciones@seur.com",
+            "seur",
+            "Recogiste tu pedido \u2013 valóranos",
+            "Envíos: 12345678904321, 12345678904338\nUn envío fue recogido hoy. El "
+            "otro sigue esperándote en Pickup Tabacos Sol.",
+            ["12345678904321", "12345678904338"],
+            id="es-place",
+        ),
+        # Another parcel, beside one parcel's pickup by no number.
+        pytest.param(
+            "noreply@dhl.de",
+            "dhl",
+            "Ihr Paket wurde abgeholt \u2013 bewerten Sie uns",
+            "Sendungsnummern: 00340434618273591202, 00340434161094042557\nIhre "
+            "Sendung wurde heute abgeholt. Eine weitere Sendung wartet noch in der "
+            "Packstation 123 auf Sie.",
+            ["00340434618273591202", "00340434161094042557"],
+            id="de-another",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "ups",
+            "You collected your parcel \u2013 tell us how it went",
+            "Packages: 1Z999AA10123456784, 1Z999AA10123456793\nYour package was "
+            "collected today. Another package is still waiting for you at the UPS "
+            "Access Point.",
+            ["1Z999AA10123456784", "1Z999AA10123456793"],
+            id="en-another",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "ctt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objetos: RR000984018PT, RR000984021PT\nA sua encomenda foi levantada. "
+            "Outra encomenda continua à sua espera.",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-another",
+        ),
+    ],
+)
+def test_pickup_survey_over_a_wait_by_no_number(
+    tz: ZoneInfo,
+    sender: str,
+    parser: str,
+    subject: str,
+    text: str,
+    numbers: list[str],
+) -> None:
+    """A pickup survey over a wait that names no parcel by its number is held.
+
+    The parcel that waits has no subject of its own or only a pronoun, is in
+    the pickup's own clause, is named by its place ("O segundo", "The other
+    one") or, beside one parcel's pickup, is another parcel. "You can
+    collect" waits only with a last day of its own ("Já pode levantar …
+    até 05/12"). One status can't tell both, so the e-mail goes to review
+    with every number, suggested as ready for pickup: nothing is marked
+    delivered.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert (result.parser, result.kind) == (parser, MailKind.READY_FOR_PICKUP)
+    assert [(s.tracking_number, s.kind) for s in result.shipments] == [
+        (number, MailKind.READY_FOR_PICKUP) for number in numbers
+    ]
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text", "numbers"),
+    [
+        # Every parcel was collected.
+        pytest.param(
+            "noreply@dhl.de",
+            "Ihr Paket wurde abgeholt \u2013 bewerten Sie uns",
+            "Sendungsnummern: 00340434618273591202, 00340434161094042557\nIhre "
+            "Sendungen wurden heute abgeholt. Eine weitere Sendung wartet noch in "
+            "der Packstation 123 auf Sie.",
+            ["00340434618273591202", "00340434161094042557"],
+            id="de-all",
+        ),
+        pytest.param(
+            "noreply@gls-group.com",
+            "Vous avez retiré votre colis \u2013 donnez-nous votre avis",
+            "Colis : 12345678912\nColis : 12345678913\nVos colis ont été retirés. "
+            "Un autre colis vous attend toujours au Relais Colis.",
+            ["12345678912", "12345678913"],
+            id="fr-all",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 tell us how it went",
+            "Packages: 1Z999AA10123456784, 1Z999AA10123456793\nPackage "
+            "1Z999AA10123456784 was collected. Package 1Z999AA10123456793 was "
+            "collected. Another package is still waiting for you.",
+            ["1Z999AA10123456784", "1Z999AA10123456793"],
+            id="en-each",
+        ),
+        # The e-mail's only number.
+        pytest.param(
+            "noreply@dhl.de",
+            "Ihr Paket wurde abgeholt \u2013 bewerten Sie uns",
+            "Sendungsnummer: 00340434618273591202\nIhre Sendung wurde heute "
+            "abgeholt. Eine weitere Sendung wartet noch in der Packstation 123 auf "
+            "Sie.",
+            ["00340434618273591202"],
+            id="de-one",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objeto: RR000984018PT\nA sua encomenda foi levantada.\nEstá à sua "
+            "espera outra encomenda no Cacifo CTT Bloco B.",
+            ["RR000984018PT"],
+            id="pt-one-another-after",
+        ),
+        # Numbers of two formats, of one parcel.
+        pytest.param(
+            "noreply@gls-italy.com",
+            "Hai ritirato il tuo pacco \u2013 valutaci",
+            "Pacco: 12345678912\nTrack ID: ZK4F9P2X\nIl tuo pacco è stato ritirato "
+            "oggi. Un altro pacco ti aspetta presso il GLS Point Tabaccheria Roma.",
+            ["12345678912", "ZK4F9P2X"],
+            id="it-track-id",
+        ),
+        # Other parcels, a point or a shop, not one by its place.
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 tell us how it went",
+            "Packages: 1Z999AA10123456784, 1Z999AA10123456793\nYour packages were "
+            "collected today. The other parcels in your order are ready for pickup "
+            "next week.",
+            ["1Z999AA10123456784", "1Z999AA10123456793"],
+            id="en-other-parcels",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objetos: RR000984018PT, RR000984021PT\nAs suas encomendas foram "
+            "levantadas. A loja continua à sua espera.",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-shop",
+        ),
+        # An offer, or a line about all parcels.
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 tell us how it went",
+            "Packages: 1Z999AA10123456784, 1Z999AA10123456793\nYour package was "
+            "collected today. Your 10% discount is still waiting for you.",
+            ["1Z999AA10123456784", "1Z999AA10123456793"],
+            id="en-discount",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "Ihr Paket wurde abgeholt \u2013 bewerten Sie uns",
+            "Sendungsnummern: 00340434618273591202, 00340434161094042557\nIhre "
+            "Sendung wurde heute abgeholt.\nGut zu wissen: Sendungen liegen 7 Tage "
+            "in der Packstation für Sie bereit.",
+            ["00340434618273591202", "00340434161094042557"],
+            id="de-footer",
+        ),
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Os objetos RR000984018PT e RR000984021PT foram levantados. Os Cacifos "
+            "CTT estão sempre à sua espera.",
+            ["RR000984018PT", "RR000984021PT"],
+            id="pt-lockers",
+        ),
+        pytest.param(
+            "mcinfo@ups.com",
+            "You collected your parcel \u2013 tell us how it went",
+            "Packages: 1Z999AA10123456784, 1Z999AA10123456793\nYour package was "
+            "collected today.\nParcels are ready for pickup at any UPS Access Point "
+            "for 7 days.",
+            ["1Z999AA10123456784", "1Z999AA10123456793"],
+            id="en-footer",
+        ),
+        # "You can collect" with no last day of its own: an offer.
+        pytest.param(
+            "notificacoes@ctt.pt",
+            "Levantou a sua encomenda \u2013 diga-nos o que achou",
+            "Objeto: RR000984018PT\nA sua encomenda foi levantada.\nPode levantar "
+            "as suas encomendas em qualquer Loja CTT.",
+            ["RR000984018PT"],
+            id="pt-offer",
+        ),
+        pytest.param(
+            "noreply@gls-italy.com",
+            "Hai ritirato il tuo pacco \u2013 valutaci",
+            "Pacco: 12345678912\nIl tuo pacco è stato ritirato oggi.\nPuoi ritirare "
+            "i tuoi pacchi in qualsiasi GLS Point.",
+            ["12345678912"],
+            id="it-offer",
+        ),
+    ],
+)
+def test_pickup_survey_beside_a_wait_of_no_parcel_given(
+    tz: ZoneInfo, sender: str, subject: str, text: str, numbers: list[str]
+) -> None:
+    """A pickup survey beside a wait for no parcel the e-mail gives applies.
+
+    Beside a pickup of every parcel or of the e-mail's only parcel, another
+    parcel's wait is about one the e-mail doesn't give, even with numbers of
+    two formats; other parcels, a point or a shop that wait aren't one of
+    them. An offer ("Pode levantar … em qualquer Loja CTT", with no last
+    day) and a line about all parcels aren't about one. The pickup applies
+    to every number.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is MailKind.DELIVERED
+    assert [s.tracking_number for s in result.shipments] == numbers
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+_SURVEY_SUBJECTS = {
+    "de": ("noreply@dhl.de", "Sie haben Ihr Paket abgeholt \u2013 bewerten Sie uns"),
+    "fr": ("noreply@gls-group.com", "Vous avez retiré votre colis : donnez votre avis"),
+    "es": ("notificaciones@seur.com", "Recogiste tu pedido \u2013 danos tu opinión"),
+    "en": ("mcinfo@ups.com", "You collected your parcel \u2013 tell us how it went"),
+    "nl": (
+        "noreply@dhl.com",
+        "Je hebt je pakket opgehaald \u2013 laat ons weten hoe het ging",
+    ),
+}
+_SURVEY_NUMBERS = {
+    "de": "Sendungsnummer: 00340434618273591202",
+    "fr": "Colis : 12345678912",
+    "es": "Envío: 12345678904338",
+    "en": "Tracking: 1Z999AA10123456784",
+    "nl": "Zending: 00340434618273591202",
+}
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        pytest.param(
+            "de",
+            "Sie liegt bis 24.11. in der Packstation 123 für Sie bereit.",
+            id="de-point",
+        ),
+        pytest.param(
+            "fr",
+            "Retirez-le au Relais Colis Tabac du Centre avant le 24 novembre.",
+            id="fr-point",
+        ),
+        pytest.param(
+            "es", "Recógelo en Pickup Tabacos Sol hasta el 24/11.", id="es-point"
+        ),
+        pytest.param(
+            "en", "Collect it at the UPS Access Point by 24 November.", id="en-point"
+        ),
+        pytest.param(
+            "nl",
+            "Haal het op bij het DHL ServicePoint Bloemenwinkel voor 24 november.",
+            id="nl-place",
+        ),
+        pytest.param(
+            "de",
+            "Bitte holen Sie Ihr Paket bis zum 24.11. ab.",
+            id="de-parcel",
+        ),
+        pytest.param(
+            "en", "Please collect 1Z999AA10123456784 by 24 November.", id="en-number"
+        ),
+        pytest.param(
+            "en", "Pick it up at the UPS Access Point by 24 November.", id="en-pick-it"
+        ),
+        pytest.param(
+            "es", "Retíralo en Pickup Tabacos Sol antes del 24/11.", id="es-retiralo"
+        ),
+        pytest.param(
+            "fr",
+            "Notez qu'il faut le retirer au Relais Colis Tabac du Centre avant le 24 "
+            "novembre.",
+            id="fr-notez-que",
+        ),
+        pytest.param(
+            "fr",
+            "Veuillez noter : retirez-le au Relais Colis Tabac du Centre avant le 24 "
+            "novembre.",
+            id="fr-noter-colon",
+        ),
+        pytest.param(
+            "de",
+            "Sie liegt an der Packstation 123 bis 24.11. für Sie bereit.",
+            id="de-an-der",
+        ),
+        pytest.param(
+            "nl",
+            "Haal het op tijd op bij het DHL ServicePoint, uiterlijk 24 november.",
+            id="nl-op-tijd-op",
+        ),
+    ],
+)
+def test_pickup_survey_over_a_last_day_to_collect(
+    tz: ZoneInfo, lang: str, line: str
+) -> None:
+    """A pickup survey over a last day to collect goes to review.
+
+    The subject says the parcel was collected and asks for feedback; the
+    body gives this parcel, its number or "it" with a collect verb a last
+    day to collect, after the e-mail's day, in wording not read as a wait.
+    One of them is wrong, so the e-mail is suggested as ready for pickup,
+    not applied. French "notez que" and "noter :" ask for no rating.
+    """
+    sender, subject = _SURVEY_SUBJECTS[lang]
+    text = f"Hello,\n\n{line}\n{_SURVEY_NUMBERS[lang]}\n"
+    message = _message(sender, subject, text=text)
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        pytest.param(
+            "en",
+            "If you don't collect it by 24 November, we'll return it to the sender.",
+            id="en-condition",
+        ),
+        pytest.param(
+            "en",
+            "Can you collect it at the UPS Access Point by 24 November?",
+            id="en-question",
+        ),
+        pytest.param(
+            "de",
+            "Sie müssen Ihr Paket nicht bis 24.11. in der Packstation abholen.",
+            id="de-negation",
+        ),
+        pytest.param(
+            "en",
+            "Alternatively, collect your parcel at the UPS Access Point by 24 "
+            "November.",
+            id="en-option",
+        ),
+        pytest.param(
+            "nl",
+            "Bedankt voor het ophalen van je pakket voor 24 november.",
+            id="nl-thanks",
+        ),
+        pytest.param(
+            "en",
+            "Collect double points on your next order until 24 November.",
+            id="en-points",
+        ),
+        pytest.param(
+            "de",
+            "Holen Sie Ihren Gutschein bis 24.11. in der Filiale ab.",
+            id="de-voucher",
+        ),
+        pytest.param(
+            "de",
+            "Eine weitere Sendung liegt bis 24.11. in der Packstation 123 für Sie "
+            "bereit.",
+            id="de-another",
+        ),
+        pytest.param(
+            "en",
+            "Next time, collect your parcel at a UPS Access Point by 24 November "
+            "and save.",
+            id="en-next-time",
+        ),
+        pytest.param(
+            "de",
+            "Bewerten Sie uns bis zum 24.11. und gewinnen Sie einen Gutschein.",
+            id="de-survey",
+        ),
+        pytest.param(
+            "en", "Collect it at the UPS Access Point by today.", id="en-today"
+        ),
+        pytest.param(
+            "de",
+            "Sie lag bis 16.11. in der Packstation 123 für Sie bereit.",
+            id="de-past",
+        ),
+        pytest.param(
+            "en",
+            "You collected your parcel at the UPS Access Point on 16 November, "
+            "well before the last day to collect it, 24 November.",
+            id="en-collected",
+        ),
+        pytest.param(
+            "en",
+            "Rate by 24 November how easy it was to collect it at the UPS Access "
+            "Point.",
+            id="en-rate",
+        ),
+        pytest.param(
+            "fr",
+            "Notez avant le 24 novembre la facilité pour le retirer au Relais Colis.",
+            id="fr-notez",
+        ),
+        pytest.param(
+            "en",
+            "Collect it all: double points for every pickup at a UPS Access Point "
+            "until 24 November.",
+            id="en-idiom",
+        ),
+        pytest.param(
+            "de",
+            "Es liegt an Ihnen: Abholung bis 24.11. in der Packstation 123 möglich.",
+            id="de-idiom",
+        ),
+        pytest.param(
+            "nl",
+            "Haal het op tijd: tot 24 november dubbele punten bij elke afhaling bij "
+            "een DHL ServicePoint.",
+            id="nl-idiom",
+        ),
+        pytest.param(
+            "nl",
+            "Haal het meeste uit het ophalen bij een DHL ServicePoint: tot 24 "
+            "november dubbele punten.",
+            id="nl-haal-het-meeste",
+        ),
+        pytest.param(
+            "en",
+            "Collect them all: double points for every pickup at a UPS Access Point "
+            "until 24 November.",
+            id="en-plural",
+        ),
+        pytest.param(
+            "fr",
+            "Vos points fidélité : pensez à les récupérer au Relais Colis avant le "
+            "24 novembre.",
+            id="fr-point-name",
+        ),
+        pytest.param(
+            "en",
+            "Your gift is waiting: collect it at the UPS Access Point until 24 "
+            "November.",
+            id="en-gift",
+        ),
+        pytest.param(
+            "es",
+            "Valora la recogida de tu pedido en Pickup Tabacos Sol antes del 24/11.",
+            id="es-survey",
+        ),
+        pytest.param(
+            "es",
+            "Tu envío 12345678904338, que te esperaba en Pickup Tabacos Sol "
+            "hasta el 24 de noviembre, fue recogido hoy a las 14:25.",
+            id="es-waited",
+        ),
+    ],
+)
+def test_pickup_survey_over_a_day_that_isnt_a_last_day(
+    tz: ZoneInfo, lang: str, line: str
+) -> None:
+    """A pickup survey over a day that isn't this parcel's last day applies.
+
+    A condition, a question, a negation, an option, a thank-you, a line
+    about points, a voucher, a gift or another parcel, an offer for next
+    time, a survey's own day, a rating request, today and a past day give
+    no last day to collect; nor does a body that confirms the collection.
+    An idiom ("Collect it all", "Es liegt an Ihnen"), a plural pronoun and
+    a point's name alone ("Relais Colis") don't stand for this parcel, and
+    a wait that is over ("que te esperaba … hasta") gives no last day.
+    """
+    sender, subject = _SURVEY_SUBJECTS[lang]
+    text = f"Hello,\n\n{line}\n{_SURVEY_NUMBERS[lang]}\n"
+    message = _message(sender, subject, text=text)
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is MailKind.DELIVERED
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text"),
+    [
+        pytest.param(
+            "mcinfo@ups.com",
+            "Your parcel was delivered \u2013 tell us how it went",
+            "Collect it at the UPS Access Point by 24 November.\n"
+            "Tracking: 1Z999AA10123456784",
+            id="en-delivered-survey",
+        ),
+        pytest.param(
+            "noreply@dhl.de",
+            "Sie haben Ihr Paket abgeholt",
+            "Sie liegt bis 24.11. in der Packstation 123 für Sie bereit.\n"
+            "Sendungsnummer: 00340434618273591202",
+            id="de-no-survey",
+        ),
+    ],
+)
+def test_last_day_to_collect_only_against_a_pickup_survey(
+    tz: ZoneInfo, sender: str, subject: str, text: str
+) -> None:
+    """Only a survey's "you collected it" subject is held against a last day.
+
+    A delivered survey and a bare "collected" subject keep their reading,
+    as in 0.1.27.
+    """
+    message = _message(sender, subject, text=f"Hello,\n\n{text}\n")
+    result = parse_message(message, _verdict(message), tz)
+    assert result.kind is MailKind.DELIVERED
+    assert NOTE_KINDS_DIFFER not in result.notes
 
 
 def test_already_delivered_under_a_condition(tz: ZoneInfo) -> None:
