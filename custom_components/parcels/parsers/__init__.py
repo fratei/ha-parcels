@@ -53,10 +53,12 @@ apply unchecked. A survey or a seller's message that no parser could
 read becomes ``NOT_PARCEL`` too, so the local AI isn't asked about it.
 A carrier's e-mail that gainsays itself, such as a subject saying that a
 parcel was collected over a body saying that it, or another parcel the
-e-mail names by its number, still waits at its point, comes from its
-parser as that wait, below ``CONFIDENCE_APPLY``, with the
-``kinds_differ`` note (``NOTE_KINDS_DIFFER``): it waits in Needs review,
-and the local AI is kept out too.
+e-mail names by its number, still waits at its point, or, under such a
+subject that asks for feedback, that the parcel has another status, as
+on its way or sent back, comes from its parser as that wait or status,
+below ``CONFIDENCE_APPLY``, with the ``kinds_differ`` note
+(``NOTE_KINDS_DIFFER``): it waits in Needs review, and the local AI is
+kept out too.
 
 Last, ``add_details`` (``parsers.details``) adds what the e-mail says
 besides the status: the last day to collect a parcel at its pickup point,

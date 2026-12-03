@@ -3799,6 +3799,157 @@ def test_last_day_to_collect_only_against_a_pickup_survey(
     assert NOTE_KINDS_DIFFER not in result.notes
 
 
+_COLLECTED_SURVEYS = {
+    "pt": (
+        "notificacoes@ctt.pt",
+        "A sua encomenda foi levantada \u2013 diga-nos o que achou",
+        "Objeto RR123456785PT",
+    ),
+    "en": (
+        "mcinfo@ups.com",
+        "Your parcel was collected \u2013 rate us",
+        _SURVEY_NUMBERS["en"],
+    ),
+    "de": (
+        "noreply@dhl.de",
+        "Ihr Paket wurde abgeholt \u2013 bewerten Sie uns",
+        _SURVEY_NUMBERS["de"],
+    ),
+    "fr": (
+        "noreply@gls-group.com",
+        "Votre colis a été retiré \u2013 donnez-nous votre avis",
+        _SURVEY_NUMBERS["fr"],
+    ),
+    "es": (*_SURVEY_SUBJECTS["es"], _SURVEY_NUMBERS["es"]),
+    "it": (
+        "noreply@gls-italy.com",
+        "Il tuo pacco è stato ritirato \u2013 valutaci",
+        "Pacco: 12345678913",
+    ),
+    "nl": (
+        "noreply@dhl.com",
+        "Je pakket is opgehaald \u2013 beoordeel ons",
+        _SURVEY_NUMBERS["nl"],
+    ),
+}
+
+
+def _collected_survey(tz: ZoneInfo, lang: str, line: str) -> ParseResult:
+    """Read a "you collected it, rate us" survey whose text says ``line``."""
+    sender, subject, number = _COLLECTED_SURVEYS[lang]
+    message = _message(sender, subject, text=f"Hello,\n\n{line}\n{number}\n")
+    return parse_message(message, _verdict(message), tz)
+
+
+@pytest.mark.parametrize(
+    ("lang", "line", "kind"),
+    [
+        ("en", "It is on its way to you.", MailKind.IN_TRANSIT),
+        ("en", "It is out for delivery today.", MailKind.OUT_FOR_DELIVERY),
+        ("en", "Your package is held at customs.", MailKind.CUSTOMS),
+        ("en", "Your package is delayed.", MailKind.DELAYED),
+        (
+            "en",
+            "We tried to deliver your package today but no one was home.",
+            MailKind.ATTEMPTED,
+        ),
+        ("en", "It was returned to the sender.", MailKind.RETURN),
+        ("en", "Status: In transit", MailKind.IN_TRANSIT),
+        ("en", "Shipped. Collected.", MailKind.SHIPPED),
+        ("de", "Sie wurde am 25.11. versandt.", MailKind.SHIPPED),
+        ("de", "Sie ist unterwegs zu Ihnen.", MailKind.IN_TRANSIT),
+        ("pt", "Está a caminho.", MailKind.IN_TRANSIT),
+        ("pt", "Está em distribuição.", MailKind.OUT_FOR_DELIVERY),
+        ("fr", "Il a été expédié le 25 novembre.", MailKind.SHIPPED),
+        ("es", "Tu envío fue devuelto al remitente.", MailKind.RETURN),
+        ("it", "È in viaggio.", MailKind.IN_TRANSIT),
+        ("nl", "Het is onderweg.", MailKind.IN_TRANSIT),
+        ("nl", "Je pakket kon niet worden bezorgd.", MailKind.ATTEMPTED),
+        # Wordings read only against a pickup survey.
+        ("pt", "O estafeta tentou entregar a sua encomenda hoje.", MailKind.ATTEMPTED),
+        (
+            "es",
+            "Intentamos entregar tu pedido, pero no había nadie.",
+            MailKind.ATTEMPTED,
+        ),
+        (
+            "de",
+            "Wir haben versucht, Ihre Sendung zuzustellen, aber niemand war da.",
+            MailKind.ATTEMPTED,
+        ),
+        ("en", "Your package was sent back to the sender.", MailKind.RETURN),
+    ],
+)
+def test_pickup_survey_gainsaid_by_another_status(
+    tz: ZoneInfo, lang: str, line: str, kind: MailKind
+) -> None:
+    """A pickup survey whose text gives the parcel another status waits in review.
+
+    Since 0.1.29 a "you collected it, rate us" subject is read as delivered;
+    a text that says the parcel is on its way, delayed, back with its sender
+    or only shipped, by name, by pronoun, with no subject or labelled,
+    contradicts it. The user decides, with the text's status suggested.
+    """
+    result = _collected_survey(tz, lang, line)
+    assert result.kind is kind
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        pytest.param("en", "We hope you enjoy it.", id="en-no-status"),
+        pytest.param(
+            "en",
+            "We'll let you know when your next parcel is on its way.",
+            id="en-next-parcel",
+        ),
+        pytest.param(
+            "de", "Ihre nächste Sendung ist bereits unterwegs.", id="de-next-parcel"
+        ),
+        pytest.param("en", "Your 10% discount is on its way.", id="en-discount"),
+        pytest.param(
+            "en", "Track your parcel on its way with the UPS app.", id="en-tracking-ad"
+        ),
+        pytest.param(
+            "pt", "Acompanhe a sua encomenda a caminho na app CTT.", id="pt-tracking-ad"
+        ),
+        pytest.param(
+            "en", "If it is delayed, we will let you know.", id="en-condition"
+        ),
+        pytest.param(
+            "en", "Shipped. Ready for pickup. Collected.", id="en-settled-history"
+        ),
+        pytest.param(
+            "pt",
+            "Se o estafeta tentou entregar a sua encomenda enquanto estava fora, "
+            "diga-nos como correu.",
+            id="pt-tried-condition",
+        ),
+        pytest.param(
+            "de",
+            "Hat unser Zusteller zuerst versucht, Ihr Paket zuzustellen?",
+            id="de-tried-question",
+        ),
+        pytest.param(
+            "en", "We tried to deliver your other package today.", id="en-tried-other"
+        ),
+    ],
+)
+def test_pickup_survey_over_no_other_status(tz: ZoneInfo, lang: str, line: str) -> None:
+    """A pickup survey keeps its delivery when its text gives no other status.
+
+    A line about another parcel or a discount, an offer to track parcels, a
+    condition, a question and a history that a wait and the pickup end don't
+    gainsay it.
+    """
+    result = _collected_survey(tz, lang, line)
+    assert result.kind is MailKind.DELIVERED
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
 def test_already_delivered_under_a_condition(tz: ZoneInfo) -> None:
     """Nothing was delivered in "if already delivered, ignore this"."""
     message = _message(

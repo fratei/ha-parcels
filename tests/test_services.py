@@ -1303,6 +1303,52 @@ async def test_an_email_read_again_takes_each_parcel_back_to_its_own(
     } == {(parcels[number], status, "delivered") for number, status in statuses.items()}
 
 
+async def test_a_pickup_survey_gainsaid_by_its_text_waits_in_review(
+    hass: HomeAssistant, persons: None, freezer: FrozenDateTimeFactory
+) -> None:
+    """A "you collected it, rate us" survey whose text says the parcel is
+    on its way waits in review, suggesting what the text says. The parcel
+    keeps its status and nothing is told as delivered."""
+    client = FakeMailClient()
+    add_hub(hass)
+    add_mailbox(hass)
+    survey = dataclasses.replace(
+        load_message(CTT_MAIL),
+        subject="A sua encomenda foi levantada \u2013 diga-nos o que achou",
+        text=f"Olá Alex,\n\nEstá a caminho.\nObjeto {CTT_NUMBER}\n",
+        links=(),
+        message_id="<survey@mail.example.com>",
+        provider_id="survey",
+        date=datetime(2026, 11, 17, 9, 0, tzinfo=dt_util.UTC),
+        received=datetime(2026, 11, 17, 9, 1, tzinfo=dt_util.UTC),
+    )
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+        client.add(CTT_MAIL)
+        await call(hass, "refresh")
+        await hass.async_block_till_done()
+        (parcel,) = engine.data.parcels.values()
+        assert parcel.state.status is ParcelStatus.IN_TRANSIT
+        events = [
+            async_capture_events(hass, event)
+            for event in (EVENT_STATUS_CHANGED, EVENT_DELIVERED)
+        ]
+        client.add(survey)
+        freezer.tick(timedelta(minutes=1))
+        async_fire_time_changed(hass)
+        await call(hass, "refresh")
+        await hass.async_block_till_done()
+
+    assert parcel.state.status is ParcelStatus.IN_TRANSIT
+    (review,) = engine.data.review.values()
+    assert review.suggestion is not None
+    assert (review.suggestion.kind, review.suggestion.tracking_numbers) == (
+        MailKind.IN_TRANSIT,
+        (CTT_NUMBER,),
+    )
+    assert events == [[], []]
+
+
 # CTT's surveys about a delivery on an earlier day, which they name.
 SURVEYS = {
     "day": "O objeto RR123456785PT foi entregue a 4 de novembro. "

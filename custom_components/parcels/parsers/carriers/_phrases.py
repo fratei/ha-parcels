@@ -1380,6 +1380,99 @@ WAITING_LEAD_WORDS: Final[frozenset[str]] = WAITING_PRONOUNS | frozenset(
         "e",
     }
 )
+# What may come before a status with no subject of its own, or only a
+# pronoun, past the words that may lead a wait: past and perfect
+# auxiliaries, and a numeric date's "am" or "op". "It was returned to the
+# sender", "È stato spedito il 25 novembre", "Sie wurde am 25.11. versandt".
+STATUS_LEAD_WORDS: Final[frozenset[str]] = WAITING_LEAD_WORDS | frozenset(
+    {
+        "was",
+        "has",
+        "had",
+        "been",
+        "foi",
+        "tem",
+        "sido",
+        "fue",
+        "ha",
+        "a",
+        "ete",
+        "wurde",
+        "worden",
+        "hat",
+        "am",
+        "stato",
+        "stata",
+        "werd",
+        "heeft",
+        "op",
+    }
+)
+# Verbs that open an offer to follow a parcel rather than its status:
+# "Track your parcel on its way with the UPS app", "Acompanhe a sua
+# encomenda a caminho na app CTT", "Verfolgen Sie Ihr Paket unterwegs".
+TRACKING_VERBS: Final[frozenset[str]] = frozenset(
+    {
+        "track",
+        "follow",
+        "acompanhe",
+        "acompanha",
+        "siga",
+        "rastreie",
+        "verfolgen",
+        "verfolge",
+        "suivez",
+        "segui",
+        "traccia",
+        "monitora",
+        "volg",
+    }
+)
+# Statuses read only to gainsay a survey's pickup subject, never as an
+# e-mail's own: a delivery the carrier tried and a parcel sent back, in
+# wordings ``KIND_PHRASES`` lacks ("O estafeta tentou entregar a sua
+# encomenda", "Your package was sent back to the sender"). German and
+# Dutch put words between theirs ("versucht, Ihre Sendung zuzustellen"),
+# which ``_common`` reads apart.
+GAINSAYING_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
+    MailKind.ATTEMPTED: (
+        "tentamos entregar",
+        "tentamos efetuar a entrega",
+        "tentou entregar",
+        "tentou efetuar a entrega",
+        "tentaram entregar",
+        "intentamos entregar",
+        "intentado entregar",
+        "intento entregar",
+        "intentaron entregar",
+        "tried to deliver",
+        "attempted to deliver",
+        "tente de livrer",
+        "tente de vous livrer",
+        "essaye de livrer",
+        "essaye de vous livrer",
+        "tentato di consegnare",
+        "tentato la consegna",
+        "provato a consegnare",
+        "cercato di consegnare",
+    ),
+    MailKind.RETURN: (
+        "enviada de volta ao remetente",
+        "enviado de volta ao remetente",
+        "esta a ser devolvida ao remetente",
+        "esta a ser devolvido ao remetente",
+        "enviado de vuelta al remitente",
+        "enviada de vuelta al remitente",
+        "sent back to the sender",
+        "sent back to sender",
+        "en cours de retour",
+        "rispedito al mittente",
+        "rispedita al mittente",
+        "in fase di restituzione",
+        "geretourneerd naar de afzender",
+        "geretourneerd aan de afzender",
+    ),
+}
 # Pickup wordings whose subject is the reader: the parcel, if any, comes
 # after them, so no word before them names it. Without a last day of its
 # own, such a line offers a service ("Pode levantar as suas encomendas em

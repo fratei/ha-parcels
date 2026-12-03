@@ -2326,8 +2326,10 @@ actions:
   encomenda – diga-nos o que achou", "Recolheu a sua encomenda…",
   "Recogiste tu pedido…", "Retiraste tu paquete…", "Vous avez retiré votre
   colis : donnez votre avis" or "Votre colis a bien été retiré…" for a
-  survey. After the update, such an e-mail marks its parcel delivered. The
-  Portuguese "Levantou…" and "Recolheu…" do so only over a text that tells
+  survey. After the update, such an e-mail marks its parcel delivered,
+  unless its text gives the parcel another status (see **A pickup survey
+  marked a parcel on its way delivered** below). The Portuguese
+  "Levantou…" and "Recolheu…" do so only over a text that tells
   the pickup, as in "O objeto … foi levantado hoje": Parcels doesn't read
   them as a pickup by themselves, so over a text without a status such an
   e-mail waits in **Needs review**, where you can select **Dismiss**, and
@@ -2461,6 +2463,45 @@ actions:
   copy its **Parcel ID** from the details, and run `parcels.reprocess`
   with that `parcel_id`: the parcel goes back to ready for pickup, and
   `parcels_status_changed` fires.
+- **A pickup survey marked a parcel on its way delivered.** In 0.1.29, an
+  e-mail whose subject said you had collected the parcel and asked for
+  your opinion, as "A sua encomenda foi levantada – diga-nos o que achou",
+  "Your parcel was collected – rate us" or "Ihr Paket wurde abgeholt –
+  bewerten Sie uns", marked it delivered and fired `parcels_delivered`,
+  even when its text gave the parcel another status, as "It is on its way
+  to you.", "O estafeta tentou entregar a sua encomenda hoje.", "We tried
+  to deliver your package today but no one was home." or "Your package was
+  returned to the sender.". 0.1.27 and 0.1.28 took most of these for no
+  parcel, but marked the parcel delivered under some subjects, as "Je
+  pakket is opgehaald – laat ons weten hoe het ging". Under "Recogiste tu
+  pedido – danos tu opinión", 0.1.29 gave the parcel the text's status.
+  After the update, such an e-mail waits in **Needs review**, suggesting
+  the text's status: select **Accept** if that's where the parcel is; if
+  you collected it, select **Dismiss**, then **Mark delivered** in the
+  parcel's details. A text that tells of a delivery the carrier tried
+  before you collected the parcel, as "Our driver tried to deliver your
+  package on Monday, so we left it at the UPS Access Point for you.",
+  waits there too: select **Dismiss**, then **Mark delivered**. A text
+  that tells the pickup, as "Your package … was collected today at
+  14:25.", marks the parcel delivered. Parcels still marks it delivered,
+  as 0.1.29 did, under such a subject over a text that opens with thanks,
+  as "Thank you for choosing us, your package is on its way." or "Obrigado
+  por escolher os CTT, a sua encomenda está a caminho.", or over "Je
+  pakket wordt teruggestuurd naar de afzender.". As 0.1.27 did, it also
+  marks it delivered over a text that says the parcel is on its way, late,
+  missed or returned under "Il tuo pacco è stato ritirato – dicci la tua",
+  which it doesn't read as asking for your opinion, or under a subject
+  that only says the parcel was collected or delivered, as "Encomenda
+  levantada" or "Encomenda entregue". After an update from 0.1.27 or
+  0.1.28, the one-time check in **A delivery that asked for a review was
+  missed** or in **A delivery e-mail that asked for a rating or invited
+  you to a survey was missed** above reads again, by this rule, those that
+  release took for no parcel. For a parcel such an e-mail marked
+  delivered, copy its **Parcel ID** from the details and run
+  `parcels.reprocess` with that `parcel_id`: the e-mail waits in **Needs
+  review**, and the parcel stays delivered until you select **Accept**
+  there, which takes it back with `parcels_status_changed`; **Dismiss**
+  keeps it delivered.
 - **A pickup e-mail about two parcels marked both delivered.** In 0.1.27
   to 0.1.29, an e-mail that told one parcel collected and named another,
   by its number, as still waiting, as in "Your package 1Z… was collected
@@ -2491,12 +2532,17 @@ actions:
   you to a survey was missed** above reads again, within the limits given
   there, those that release took for no parcel, by these rules. Parcels
   doesn't read again those 0.1.29 took for no parcel, nor undo what such
-  an e-mail did before. For one that marked both parcels delivered, an
-  administrator can open **E-mails** in either parcel's details and select
-  **Remove from Parcels** on it: both parcels are worked out again without
-  it, and one that nothing else made is deleted. Then, or for one taken
-  for no parcel, select **Mark delivered** in the details of the one you
-  collected.
+  an e-mail did before. For one that marked both parcels delivered, copy
+  either parcel's **Parcel ID** from the details and run
+  `parcels.reprocess` with that `parcel_id`: the e-mail waits in **Needs
+  review**, and both parcels stay as they are until you select **Accept**
+  there, which puts the waiting one back to ready for pickup and the other
+  to what its other e-mails say, with `parcels_status_changed`. An
+  administrator can instead open **E-mails** in either parcel's details
+  and select **Remove from Parcels** on it: both parcels are worked out
+  again without it, and one that nothing else made is deleted. After
+  either, or for one taken for no parcel, select **Mark delivered** in the
+  details of the one you collected.
 - **A survey or a carrier's receipt added a parcel, or waited in Needs
   review.** Before 0.1.30, a survey asking for a grade, as in "Que nota de
   0 a 10 dá à entrega?", about a delivery on an earlier day whose tracking
