@@ -343,7 +343,7 @@ changes what Parcels does with two kinds of answer:
 | Answer | What Parcels does |
 |---|---|
 | Pieces of a shop's promotion or footer as items, such as "Recomende", "e ganhe", "virtual", "Presentes" or "para compra" | They name no product, so they're dropped, with the note `item_fragment`. The rest of the answer is used. Updating to 0.1.31 drops them from the local AI's stored answers too. Until then, a shipment's items differed from its order's, and the shipment showed as a second package of the order. |
-| A shop's e-mail about its order, which isn't a delivery, with items that differ from those of the order's only parcel, while it's open | Items that only the local AI read no longer keep the two apart: the e-mail joins that parcel, marked as a guess the user can undo. Items that Parcels' own parsers read on both sides still do. A delivery still gets a parcel of its own, with a suggestion in **Needs review**, as in 0.1.24. |
+| A shop's e-mail about its order, which isn't a delivery, with items that differ from those of the order's only parcel, while it's open and has no tracking number or shipment | Items that only the local AI read no longer keep the two apart: the e-mail joins that parcel, marked as a guess the user can undo. Items that Parcels' own parsers read on both sides still do. Once the parcel has a tracking number, an e-mail without one stays apart, as in 0.1.30: it may be another package. A delivery still gets a parcel of its own, with a suggestion in **Needs review**, as in 0.1.24. |
 
 ## Check codes
 

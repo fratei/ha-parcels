@@ -891,7 +891,9 @@ def _misread_items(
     take a shop's promotions or footer for items. Only for an open parcel,
     the only one of each of the news's orders that isn't cancelled, and news
     that doesn't say it was delivered, returned or cancelled: such news must
-    still name its package.
+    still name its package. Callers ask it only of a parcel without a
+    tracking number or shipment: news without a number may be another
+    package than a tracked one.
     """
     if (
         parcel.state.terminal
@@ -1924,8 +1926,10 @@ def _order_package(
     "delivered" belongs to the package that the news of the same order
     (sub-order) said was out for delivery, with the same carrier: the first
     value, a guess to flag. So is the order's only parcel, for other news,
-    when only the local AI read the items that differ (see
-    :func:`_misread_items`). Otherwise, news that closes a package
+    when it has no tracking number or shipment and only the local AI read
+    the items that differ (see :func:`_misread_items`): news without a
+    number may be another package than a tracked one, which its carrier's
+    delivery would then close too. Otherwise, news that closes a package
     (delivered or returned) may still be about the order's only open
     package: the second value, which the user decides on (see
     :func:`_live_held`).
@@ -1952,8 +1956,10 @@ def _order_package(
         ]
         if len(out) == 1:
             return out[0], None
-    if len(candidates) == 1 and _misread_items(
-        data, origin, events, only := next(iter(candidates.values()))
+    if (
+        len(candidates) == 1
+        and _untracked(only := next(iter(candidates.values())))
+        and _misread_items(data, origin, events, only)
     ):
         return only.id, None
     closing = bool(statuses & {ParcelStatus.DELIVERED, ParcelStatus.RETURNED})
@@ -4260,9 +4266,9 @@ def _merge_by_order(
     order belongs to the order's only other open parcel when that one has a
     tracking number or shipment and their items don't differ: read in time
     order, its e-mails would have joined it. Items only the local AI read
-    don't count when they're the order's only two parcels (see
-    :func:`_misread_items`). Orders without news since
-    ``since`` are left alone; None looks at every order.
+    still count here: the other parcel's number doesn't say that the open
+    one is the same package. Orders without news since ``since`` are left
+    alone; None looks at every order.
     """
     noise = _noise_items(data.parcels.values())
     several: list[tuple[Parcel, list[Parcel]]] = []
@@ -4318,16 +4324,6 @@ def _merge_one_by_order(
             and when >= first
             and recent(parcel, other)
             and mergeable(parcel, other)
-        )
-
-    def misread(parcel: Parcel, other: Parcel, keys: Collection[str]) -> bool:
-        # Items only the local AI read don't keep an order's only two
-        # parcels apart while both are open (see _misread_items()).
-        return (
-            not other.state.terminal
-            and (_ai_items(parcel) or _ai_items(other))
-            and {each.id for key in keys for each in by_order[key]}
-            == {parcel.id, other.id}
         )
 
     # News left to the user here doesn't join a package by its items below
@@ -4485,13 +4481,8 @@ def _merge_one_by_order(
         other = next(iter(others.values()))
         if (
             _tracked(other)
-            and (
-                not _different_items(
-                    _item_keys(parcel.state.items),
-                    _item_keys(other.state.items),
-                    noise,
-                )
-                or misread(parcel, other, keys)
+            and not _different_items(
+                _item_keys(parcel.state.items), _item_keys(other.state.items), noise
             )
             and recent(parcel, other)
             and mergeable(other, parcel)

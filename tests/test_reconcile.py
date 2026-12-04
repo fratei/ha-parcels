@@ -2232,7 +2232,12 @@ def test_ai_items_dont_keep_a_shipment_from_the_orders_only_parcel(
 
 @pytest.mark.parametrize("number", [None, CTT_1], ids=["no-number", "number"])
 def test_order_read_after_an_ai_shipment_joins_it(number: str | None) -> None:
-    """The order's e-mail read after the shipment's joins it, undoably."""
+    """The order's e-mail read after the shipment's joins it, undoably.
+
+    While the shipment has no number it joins on reading. With a number
+    the AI's other items keep it apart on reading, and the merchant's
+    rule joins it, as before 0.1.31.
+    """
     data = ParcelsData()
     shipped = _apply(
         data,
@@ -2253,6 +2258,14 @@ def test_order_read_after_an_ai_shipment_joins_it(number: str | None) -> None:
         _nov(11, 10),
     )
 
+    if number:
+        assert applied.parcel_id != shipped
+        assert applied.auto_merged is None
+        reconcile(data, _nov(11, 11))
+        [parcel] = data.parcels.values()
+        assert parcel.auto_merged is not None
+        assert parcel.auto_merged.reason == REASON_SAME_MERCHANT_DOMAIN
+        return
     assert applied.parcel_id == shipped
     assert applied.auto_merged == REASON_SAME_ORDER
     assert list(data.parcels) == [shipped]
@@ -2325,24 +2338,83 @@ def test_parser_items_still_keep_a_shipment_apart() -> None:
     assert not reconcile(data, _nov(11, 10)).removed
 
 
+@pytest.mark.parametrize(
+    ("source", "item"),
+    [(Source.AI, PERFUME), (Source.PARSER, CREAM)],
+    ids=["ai-order", "parser-order"],
+)
+def test_ai_items_dont_join_news_without_a_number_to_a_tracked_parcel(
+    source: Source, item: str
+) -> None:
+    """A second shipment without a number may be another package.
+
+    Once a shipment gave the order's parcel a number, the local AI's
+    reading of another one with other items stays apart: that number's
+    delivery would show it delivered too. A delivery naming either one's
+    items goes to that one.
+    """
+    data = ParcelsData()
+    order = _perfume_order(data, source)
+    mails = [
+        _perfumery(
+            "msg:s1#0",
+            MailKind.SHIPPED,
+            _nov(11, 9),
+            items=(PERFUME,),
+            number=CTT_1,
+            source=source,
+        ),
+        _perfumery("msg:s2#0", MailKind.SHIPPED, _nov(11, 10), items=(CREAM,)),
+        _perfumery("msg:d1#0", MailKind.DELIVERED, _nov(12, 9), items=(item,)),
+    ]
+    placed = []
+    for mail in mails:
+        applied = apply_contribution(data, mail, mail.origin.time)
+        assert applied.auto_merged is None
+        placed.append(applied.parcel_id)
+        assert not reconcile(data, mail.origin.time + timedelta(minutes=5)).removed
+    result = reconcile(data, _nov(13, 12))
+
+    first, second, delivered = placed
+    assert first == order
+    assert second != order
+    assert delivered == (order if item == PERFUME else second)
+    assert not result.removed
+    assert not result.suggestions
+    assert {pid: parcel.state.status for pid, parcel in data.parcels.items()} == {
+        delivered: ParcelStatus.DELIVERED,
+        ({order, second} - {delivered}).pop(): ParcelStatus.SHIPPED,
+    }
+
+
+@pytest.mark.parametrize(
+    ("items", "joins"), [(FRAGMENTS, True), (MISREAD, False)], ids=["pieces", "other"]
+)
 @pytest.mark.parametrize("source", [Source.PARSER, Source.AI])
 def test_repair_joins_a_stored_ai_shipment_to_the_orders_only_parcel(
-    source: Source,
+    source: Source, items: tuple[str, ...], joins: bool
 ) -> None:
-    """A shipment that earlier versions kept apart by its AI items joins."""
+    """A shipment that earlier versions kept apart by AI fragments joins.
+
+    Other items only the local AI read still keep a tracked shipment apart
+    from the order's parcel, as before 0.1.31.
+    """
     data = ParcelsData()
     order = _perfume_order(data, source)
     alone = ParcelsData()
     shipped = _apply(
         alone,
         _perfumery(
-            "msg:s1#0", MailKind.SHIPPED, _nov(11, 9), items=MISREAD, number=CTT_1
+            "msg:s1#0", MailKind.SHIPPED, _nov(11, 9), items=items, number=CTT_1
         ),
     )
     data.parcels.update(alone.parcels)
 
-    changed = repair_store(data, _nov(12, 8), since=REPAIR_VERSION)
+    changed = repair_store(data, _nov(12, 8), since=5)
 
+    if not joins:
+        assert set(data.parcels) == {order, shipped}
+        return
     assert list(data.parcels) == [shipped]
     assert shipped in changed
     parcel = data.parcels[shipped]

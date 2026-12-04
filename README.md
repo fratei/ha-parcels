@@ -112,10 +112,12 @@ api.parcel.app, which Parcels contacts itself with your API key.
   package that the order's own news sent out for delivery, when only one fits
   and their carriers don't differ, marked as a guess. Nor do items that
   only the local AI read keep news apart from its order's only parcel
-  while it's open, as the AI may take a shop's promotions or footer for items:
-  news that doesn't tell a delivery, a return or a cancellation joins it,
-  and of an order's only two parcels, both open, the one without a tracking
-  number or shipment joins the other, marked as a guess. Another delivery or
+  while it's open and has no tracking number or shipment, as the AI may
+  take a shop's promotions or footer for items: news that doesn't tell a
+  delivery, a return or a cancellation joins it, marked as a guess. Once
+  that parcel has a tracking number, they still keep news without one
+  apart: it may be another package, which that number's delivery would
+  show delivered too. Another delivery or
   return without a tracking number, whose items differ from those of the
   order's only open parcel, gets a parcel of its own, and Parcels asks in
   **Needs review** whether to merge the two. A late order e-mail joins its
@@ -3034,10 +3036,14 @@ actions:
   shipping e-mail apart from its order's parcel. After the update, the
   AI's checks drop such pieces (the note `item_fragment` under **Notes on
   the AI answer**), and items only the local AI read no longer keep an
-  order's news apart from its only parcel, if open (see **Each parcel once**
-  in [What it does](#what-it-does)). As it first starts after the update,
+  order's news apart from its only parcel, if open and without a tracking
+  number or shipment (see **Each parcel once** in
+  [What it does](#what-it-does)). As it first starts after the update,
   Parcels drops the pieces it stored, also from the answers waiting in
-  **Needs review**, and joins such parcels, marked so you can undo it.
+  **Needs review**. Where those pieces were the only items that kept a
+  shipment with a tracking number apart from its order's parcel, it joins
+  the two, marked so you can undo it. For parcels that stay apart, select
+  **Merge with…** in either one's details.
   What you typed stays. The hub's diagnostics count the parcels and
   answers that changed (`fragment_items_repaired`).
 - **Amazon shows as the carrier, but didn't deliver.** Before 0.1.8, Amazon
