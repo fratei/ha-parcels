@@ -136,6 +136,266 @@ def is_placeholder_item(title: str) -> bool:
     return _PLACEHOLDER_RE.fullmatch(item_key(title)) is not None
 
 
+# --- Fragments ---------------------------------------------------------------
+
+# Single words that promotions and footers put on a line of their own, which
+# a local AI may give as items: "Testador virtual", "Recomende e ganhe",
+# "Presentes para compra", the social and help links. Folded; only a title of
+# this one word is a fragment.
+_FRAGMENT_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        # Testers and samples.
+        "testador",
+        "testadores",
+        "tester",
+        "testers",
+        "testeur",
+        "testeurs",
+        "probador",
+        "probadores",
+        # Virtual (try-on, gift card).
+        "virtual",
+        "virtuel",
+        "virtuelle",
+        "virtuale",
+        "virtueel",
+        # Recommend a friend.
+        "recomende",
+        "recomenda",
+        "recomendar",
+        "recomienda",
+        "recommend",
+        "empfehlen",
+        "recommandez",
+        "raccomanda",
+        "consiglia",
+        "aanbevelen",
+        # Win or earn.
+        "ganhe",
+        "ganha",
+        "ganhar",
+        "gana",
+        "ganar",
+        "win",
+        "earn",
+        "gewinnen",
+        "gagnez",
+        "gagner",
+        "vinci",
+        "verdien",
+        # Gifts.
+        "presentes",
+        "presente",
+        "prendas",
+        "ofertas",
+        "regalos",
+        "regalo",
+        "regali",
+        "gift",
+        "gifts",
+        "geschenk",
+        "geschenke",
+        "cadeau",
+        "cadeaux",
+        "cadeaus",
+        # Discounts, coupons and sales.
+        "desconto",
+        "descontos",
+        "descuento",
+        "descuentos",
+        "discount",
+        "rabatt",
+        "remise",
+        "sconto",
+        "korting",
+        "cupao",
+        "cupom",
+        "cupon",
+        "coupon",
+        "coupons",
+        "gutschein",
+        "voucher",
+        "promo",
+        "promocao",
+        "promocoes",
+        "promocion",
+        "promociones",
+        "promotion",
+        "promotions",
+        "angebote",
+        "offres",
+        "offerte",
+        "sale",
+        "saldos",
+        "rebajas",
+        "soldes",
+        "saldi",
+        "newsletter",
+        # Social links.
+        "facebook",
+        "instagram",
+        "twitter",
+        "youtube",
+        "tiktok",
+        "pinterest",
+        "linkedin",
+        "whatsapp",
+        # Help and contact.
+        "ajuda",
+        "help",
+        "ayuda",
+        "hilfe",
+        "aide",
+        "aiuto",
+        "contacto",
+        "contactos",
+        "contact",
+        "kontakt",
+        "contatti",
+    }
+)
+
+# Words a phrase goes on with ("e ganhe", "para compra"), in pt, es, en, de,
+# fr, it and nl. Folded.
+_CONTINUATION_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        # Portuguese.
+        "e",
+        "ou",
+        "para",
+        "de",
+        "do",
+        "da",
+        "dos",
+        "das",
+        "com",
+        "em",
+        "no",
+        "na",
+        "por",
+        "a",
+        "o",
+        "os",
+        "as",
+        "ao",
+        # Spanish.
+        "y",
+        "del",
+        "con",
+        "en",
+        "el",
+        "la",
+        "los",
+        "las",
+        # English.
+        "and",
+        "or",
+        "for",
+        "to",
+        "of",
+        "with",
+        "in",
+        "on",
+        "the",
+        "an",
+        # German ("das" above).
+        "und",
+        "oder",
+        "fur",
+        "zu",
+        "von",
+        "mit",
+        "im",
+        "der",
+        "die",
+        # French.
+        "et",
+        "pour",
+        "du",
+        "des",
+        "avec",
+        "le",
+        "les",
+        # Italian ("e", "la", "in" above).
+        "per",
+        "di",
+        "della",
+        "il",
+        # Dutch ("en", "of", "de" above).
+        "voor",
+        "van",
+        "met",
+        "het",
+    }
+)
+
+# The rest of a phrase cut into items has at most this many words.
+_FRAGMENT_MAX_WORDS = 4
+
+# A single lowercase word is a fragment up to this length ("virtual").
+_LOWER_WORD_MAX_CHARS = 15
+
+_EDGE_RE = re.compile(r"^\W+|\W+$")
+
+
+def _goes_on(title: str) -> bool:
+    """Return True for the rest of a phrase cut into items ("e ganhe")."""
+    words = title.split()
+    return (
+        title.islower()
+        and 1 < len(words) <= _FRAGMENT_MAX_WORDS
+        and fold(_EDGE_RE.sub("", words[0])) in _CONTINUATION_WORDS
+    )
+
+
+def _single_word(title: str) -> str | None:
+    words = title.split()
+    if len(words) != 1:
+        return None
+    return _EDGE_RE.sub("", words[0]) or None
+
+
+def is_fragment_item(title: str) -> bool:
+    """Return True for a piece of a promotion or a footer given as an item.
+
+    A single word that promotions and footers use (``"Testador"``,
+    ``"Presentes"``, ``"Instagram"``), a single lowercase word
+    (``"virtual"``), or the lowercase rest of a phrase (``"e ganhe"``, ``"para
+    compra"``). ``"de Buyer Mineral B Pan"``, ``"iPhone 15"`` and ``"x200"``
+    aren't.
+    """
+    word = _single_word(title)
+    if word is None:
+        return _goes_on(title.strip())
+    return fold(word) in _FRAGMENT_WORDS or (
+        word.isalpha() and word.islower() and len(word) <= _LOWER_WORD_MAX_CHARS
+    )
+
+
+def _is_head(title: str) -> bool:
+    word = _single_word(title)
+    return word is not None and word.isalpha() and word.istitle()
+
+
+def drop_fragments(items: Iterable[str]) -> list[str]:
+    """Drop the pieces of promotions and footers that a list of items holds.
+
+    Each fragment goes (see ``is_fragment_item``), and so does a single
+    capitalised word just before the rest of its phrase: ``"Indique"``
+    before ``"e ganhe"``.
+    """
+    items = list(items)
+    kept: list[str] = []
+    for index, item in enumerate(items):
+        if is_fragment_item(item):
+            continue
+        following = items[index + 1] if index + 1 < len(items) else None
+        if following is not None and _is_head(item) and _goes_on(following.strip()):
+            continue
+        kept.append(item)
+    return kept
+
+
 # --- Recommendations ---------------------------------------------------------
 
 # Headings of the products a shop recommends under the order ("Inspired by

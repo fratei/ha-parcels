@@ -94,7 +94,11 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
         "scheduled delivery",
         "arrived at the depot",
         "arrived at facility",
+        "arrived in the destination country",
         "unterwegs",
+        "im zielland angekommen",
+        "in das zielland weitergeleitet",
+        "ins zielland weitergeleitet",
         "auf dem weg",
         "im paketzentrum",
         "im zielpaketzentrum",
@@ -487,6 +491,10 @@ KIND_PHRASES: Final[dict[MailKind, tuple[str, ...]]] = {
         "teruggestuurd naar de afzender",
     ),
 }
+
+# A tracker's words for the van leaving that no carrier's e-mail uses:
+# Amazon's tracking says "Entrega em curso, <town>, PT".
+TRACKER_OUT_FOR_DELIVERY: Final[tuple[str, ...]] = ("entrega em curso",)
 
 # Ready-for-pickup wordings added after 0.1.27. They fit a discount, a
 # voucher or another parcel as well as this one ("Your 10% discount is still
@@ -1250,6 +1258,209 @@ PAST_WORDS: Final[frozenset[str]] = frozenset(
         "werd",
         "zijn",
         "heeft",
+    }
+)
+# Words that tell a delivery is only expected, before its participle and
+# agent without an auxiliary: "It is expected to arrive in 4-5 business days
+# delivered by our local delivery partner".
+EXPECTED_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "expected",
+        "estimated",
+        "scheduled",
+        "voraussichtlich",
+        "erwartet",
+        "previsto",
+        "prevista",
+        "previsiblemente",
+        "prevu",
+        "prevue",
+        "verwacht",
+    }
+)
+# The words that bring a delivery's agent: "delivered by", "zugestellt von".
+DELIVERY_AGENT_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "by",
+        "von",
+        "vom",
+        "durch",
+        "por",
+        "pelo",
+        "pela",
+        "pelos",
+        "pelas",
+        "par",
+        "da",
+        "dal",
+        "dalla",
+        "dai",
+        "dagli",
+        "door",
+    }
+)
+# Who takes a parcel over for its last leg. A parcel "delivered to our
+# delivery partner" or "dem Zustellpartner zugestellt" was handed over, not
+# delivered. No compounds such as "Partnerfiliale": they're pickup points.
+HANDOVER_PARTNER_WORDS: Final[tuple[str, ...]] = (
+    "partner",
+    "partners",
+    "partnern",
+    "partnerunternehmen",
+    "zustellpartner",
+    "zustellpartnern",
+    "lieferpartner",
+    "logistikpartner",
+    "versandpartner",
+    "transportpartner",
+    "zustellorganisation",
+    "postal company",
+    "postal operator",
+    "parceiro",
+    "parceiros",
+    "parceira",
+    "partenaire",
+    "partenaires",
+)
+# Countries a parcel is "delivered to" on its way: "delivered to the
+# destination country", "nach Portugal zugestellt".
+HANDOVER_COUNTRY_WORDS: Final[tuple[str, ...]] = (
+    "destination country",
+    "country of destination",
+    "zielland",
+    "bestimmungsland",
+    "pais de destino",
+    "pays de destination",
+    "paese di destinazione",
+    "land van bestemming",
+    "portugal",
+    "spain",
+    "espanha",
+    "espana",
+    "spanien",
+    "espagne",
+    "spagna",
+    "spanje",
+    "germany",
+    "deutschland",
+    "alemanha",
+    "alemania",
+    "allemagne",
+    "germania",
+    "duitsland",
+    "france",
+    "franca",
+    "francia",
+    "frankreich",
+    "frankrijk",
+    "italy",
+    "italia",
+    "italien",
+    "italie",
+    "netherlands",
+    "nederland",
+    "niederlande",
+    "holanda",
+)
+# What brings the partner: "delivered to our partner", "an den Partner".
+HANDOVER_TO_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "to",
+        "into",
+        "an",
+        "ao",
+        "aos",
+        "a",
+        "al",
+        "au",
+        "aux",
+        "alla",
+        "allo",
+        "ai",
+        "agli",
+        "aan",
+        "bij",
+    }
+)
+# What brings a country; "in" or "em Portugal" tells where it was delivered.
+HANDOVER_COUNTRY_TO_WORDS: Final[frozenset[str]] = frozenset(
+    {"to", "into", "nach", "ins", "naar", "vers", "verso", "para", "hacia"}
+)
+# Words between those and the partner or the country.
+HANDOVER_FILLER_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "the",
+        "our",
+        "a",
+        "an",
+        "its",
+        "local",
+        "delivery",
+        "shipping",
+        "final",
+        "international",
+        "den",
+        "dem",
+        "die",
+        "das",
+        "einen",
+        "einem",
+        "unseren",
+        "unserem",
+        "unsere",
+        "lokalen",
+        "internationalen",
+        "o",
+        "os",
+        "um",
+        "nosso",
+        "nossa",
+        "el",
+        "la",
+        "un",
+        "nuestro",
+        "le",
+        "notre",
+        "il",
+        "lo",
+        "nostro",
+        "de",
+        "het",
+        "onze",
+        "een",
+    }
+)
+# Dative words that make the partner before a German participle its
+# receiver: "dem Zustellpartner zugestellt".
+HANDOVER_DATIVE_WORDS: Final[frozenset[str]] = frozenset({"dem", "einem", "unserem"})
+# Words that tell where the partner is: "in Portugal", "im Zielland".
+HANDOVER_WHERE_WORDS: Final[frozenset[str]] = frozenset(
+    {"in", "im", "em", "no", "na", "en", "dans", "nel", "nella"}
+)
+# A partner's place is a pickup point: "delivered to our partner shop".
+HANDOVER_PLACE_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "shop",
+        "shops",
+        "store",
+        "stores",
+        "point",
+        "points",
+        "location",
+        "locations",
+        "locker",
+        "lockers",
+        "filiale",
+        "loja",
+        "lojas",
+        "tienda",
+        "tiendas",
+        "punto",
+        "ponto",
+        "magasin",
+        "relais",
+        "negozio",
+        "winkel",
     }
 )
 # Past forms of "to be", "to lie" and "to wait" before a pickup phrase: the

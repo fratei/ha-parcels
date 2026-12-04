@@ -590,6 +590,72 @@ async def test_parcel_app_day_only_delivery(
     ] == [("parser", False, False), ("parcelapp", True, True)]
 
 
+async def test_timeline_shows_each_scan_once(
+    engine: ParcelsEngine, ws: MockHAClientWebSocket
+) -> None:
+    """A scan that two trackers of the parcel repeat shows once.
+
+    After a merge, 17TRACK's and the Parcel app's origins, or one for each of
+    a shipment's numbers, give the same scans. Rows that show something else,
+    or that an e-mail gave, still show.
+    """
+    (parcel_id,) = engine.data.parcels
+    now = dt_util.utcnow()
+    (email,) = (
+        event
+        for event in engine.data.parcels[parcel_id].events
+        if event.source is Source.PARSER and event.status is not None
+    )
+    hub = "Centro Operacional Exemplo"
+    scans = [
+        (email.time, ParcelStatus.IN_TRANSIT, None),
+        (now - timedelta(hours=1), ParcelStatus.IN_TRANSIT, hub),
+        (now, ParcelStatus.OUT_FOR_DELIVERY, "Em distribuição"),
+    ]
+    trackers = {
+        PARCELAPP_PREFIX + CTT_NUMBER: (Source.PARCELAPP, scans),
+        f"17t:{CTT_NUMBER}": (
+            Source.SEVENTEENTRACK,
+            [*scans[1:], (now - timedelta(hours=1), ParcelStatus.IN_TRANSIT, "Lisboa")],
+        ),
+    }
+    for origin_id, (source, said) in trackers.items():
+        origin = Origin(
+            id=origin_id,
+            source=source,
+            time=now,
+            carrier="ctt",
+            tracking_number=CTT_NUMBER,
+        )
+        news = Contribution(
+            origin=origin,
+            events=[
+                ParcelEvent(time=when, source=source, status=status, label=label)
+                for when, status, label in said
+            ],
+        )
+        assert apply_contribution(engine.data, news, now).parcel_id == parcel_id
+
+    details = await result(ws, "parcels/get", parcel_id=parcel_id)
+
+    rows = [
+        (entry["time"], entry["status"], entry["label"])
+        for entry in details["timeline"]
+    ]
+    assert sorted(rows) == [
+        ("2026-11-17T08:05:00+00:00", "in_transit", ""),
+        ("2026-11-17T08:05:00+00:00", "in_transit", ""),
+        ("2026-11-17T09:00:00+00:00", "in_transit", hub),
+        ("2026-11-17T09:00:00+00:00", "in_transit", "Lisboa"),
+        ("2026-11-17T10:00:00+00:00", "out_for_delivery", "Em distribuição"),
+    ]
+    assert sorted(
+        entry["source"]
+        for entry in details["timeline"]
+        if entry["time"] == "2026-11-17T08:05:00+00:00"
+    ) == ["parcelapp", "parser"]
+
+
 async def test_marketplace_seller(
     hass: HomeAssistant,
     engine: ParcelsEngine,

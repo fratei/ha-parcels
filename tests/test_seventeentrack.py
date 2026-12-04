@@ -430,6 +430,12 @@ def logged_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
         ("In Transit", "Centro operacional 3", ParcelStatus.IN_TRANSIT),
         ("In Transit", "Em distribuição", ParcelStatus.OUT_FOR_DELIVERY),
         ("In Transit", "En reparto", ParcelStatus.OUT_FOR_DELIVERY),
+        # Amazon's order tracking in the Parcel app, with the town and country.
+        (
+            "In Transit",
+            "Entrega em curso, Vila Exemplo, PT",
+            ParcelStatus.OUT_FOR_DELIVERY,
+        ),
         ("In Transit", "Aguarda levantamento na loja", ParcelStatus.READY_FOR_PICKUP),
         ("Alert", "Devolvido ao remetente", ParcelStatus.RETURNED),
         ("Alert", "Out for delivery", ParcelStatus.OUT_FOR_DELIVERY),

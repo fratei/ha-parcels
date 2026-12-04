@@ -87,7 +87,12 @@ from ..parsers.generic import (
     detect_kind,
     text_kinds,
 )
-from ..parsers.items import drop_recommended, is_placeholder_item, unique_items
+from ..parsers.items import (
+    drop_fragments,
+    drop_recommended,
+    is_placeholder_item,
+    unique_items,
+)
 from ..parsers.lang import (
     MONTHS,
     WEEKDAY_ABBREVIATIONS,
@@ -141,6 +146,7 @@ LABEL_WINDOW_CHARS = 40
 NOTE_ADDED_BY_DETECTOR = "tracking_added_by_detector"
 NOTE_CODE_FROM_TEXT = "pickup_code_from_text"
 NOTE_ITEM_RECOMMENDED = "item_recommended"
+NOTE_ITEM_FRAGMENT = "item_fragment"
 NOTE_ITEM_IS_NUMBER = "item_is_number"
 NOTE_ITEM_PLACEHOLDER = "item_placeholder"
 NOTE_KIND_FROM_TEXT = "kind_from_text"
@@ -1215,10 +1221,15 @@ class _Checker:
         named = [item for item in items if not is_placeholder_item(item)]
         if len(named) < len(items):
             self.notes.append(NOTE_ITEM_PLACEHOLDER)
+        # Pieces of a promotion or a footer ("Recomende", "e ganhe") are no
+        # products.
+        products = drop_fragments(named)
+        if len(products) < len(named):
+            self.notes.append(NOTE_ITEM_FRAGMENT)
         # Products the e-mail only lists under "Buy again" or "Recommended
         # for you" weren't ordered.
-        kept = drop_recommended(named, self.item_text, buttons=self.buttons)
-        if len(kept) < len(named):
+        kept = drop_recommended(products, self.item_text, buttons=self.buttons)
+        if len(kept) < len(products):
             self.notes.append(NOTE_ITEM_RECOMMENDED)
         return tuple(unique_items(kept))
 

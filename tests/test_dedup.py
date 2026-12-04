@@ -232,6 +232,68 @@ def test_agency_slash_does_not_split_a_parcel() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("shipment", "label"),
+    [
+        ("9314159265358975", "63141592653589701828207"),
+        ("9271828182845900", "62718281828459001828204"),
+    ],
+)
+@pytest.mark.parametrize("label_first", [False, True])
+def test_correos_express_label_number_is_its_shipment(
+    shipment: str, label: str, label_first: bool
+) -> None:
+    """Correos Express's 23-digit label number names its 16-digit shipment."""
+    data = ParcelsData()
+    numbers = (label, shipment) if label_first else (shipment, label)
+    first = apply_contribution(
+        data,
+        contribution("msg:a#0", carrier="correos_express", number=numbers[0]),
+        T0,
+    )
+    second = apply_contribution(
+        data,
+        contribution(
+            "msg:b#0",
+            kind=MailKind.IN_TRANSIT,
+            time=at(hours=2),
+            carrier="correos_express",
+            number=numbers[1],
+        ),
+        at(hours=2),
+    )
+    assert second.parcel_id == first.parcel_id
+    assert second.auto_merged is None
+    assert len(data.parcels) == 1
+    for number in numbers:
+        assert [p.id for p in find_parcels_by_number(data, number)] == [first.parcel_id]
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "63141592653589701828208",  # wrong check digit
+        "63141592653589701828313",  # another code in the middle
+    ],
+)
+def test_other_long_numbers_are_not_the_shipment(label: str) -> None:
+    """Only a valid label number of that shape names the shipment."""
+    data = ParcelsData()
+    first = apply_contribution(
+        data,
+        contribution("msg:a#0", carrier="correos_express", number="9314159265358975"),
+        T0,
+    )
+    second = apply_contribution(
+        data,
+        contribution(
+            "msg:b#0", kind=MailKind.IN_TRANSIT, carrier="correos_express", number=label
+        ),
+        T0,
+    )
+    assert second.parcel_id != first.parcel_id
+
+
 def test_international_postal_numbers_cross_carriers() -> None:
     """An S10 number keeps its identity when the carrier changes at the border."""
     data = ParcelsData()

@@ -6,7 +6,9 @@ import pytest
 
 from custom_components.parcels.parsers.items import (
     before_recommendations,
+    drop_fragments,
     drop_recommended,
+    is_fragment_item,
     is_placeholder_item,
     item_key,
     loose_same_key,
@@ -231,3 +233,58 @@ def test_placeholder_items(title: str) -> None:
 def test_named_items_are_no_placeholders(title: str) -> None:
     """A title with a product in it, or a long reference, is an item."""
     assert not is_placeholder_item(title)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Testador",
+        "virtual",
+        "Recomende",
+        "e ganhe",
+        "Presentes",
+        "para compra",
+        "Instagram",
+        "Gutschein",
+        "and save more",
+    ],
+)
+def test_fragment_items(title: str) -> None:
+    """A piece of a promotion or a footer is no item."""
+    assert is_fragment_item(title)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Eau de Parfum 100ml",
+        "Kindle",
+        "Sérum",
+        "iPhone 15",
+        "x200",
+        "de Buyer Mineral B Pan",
+        "充電器",
+        "Gift Card 50€",
+        "Creme de mãos e pés",
+    ],
+)
+def test_named_items_are_no_fragments(title: str) -> None:
+    """A product's title stays, also a single capitalised word."""
+    assert not is_fragment_item(title)
+
+
+@pytest.mark.parametrize(
+    ("items", "kept"),
+    [
+        (
+            ["Testador", "virtual", "Recomende", "e ganhe", "Presentes", "para compra"],
+            [],
+        ),
+        (["Indique", "e ganhe", "Kindle Paperwhite"], ["Kindle Paperwhite"]),
+        (["Kindle", "Instagram"], ["Kindle"]),
+        (["Sérum", "Eau de Parfum 100ml"], ["Sérum", "Eau de Parfum 100ml"]),
+    ],
+)
+def test_drop_fragments(items: list[str], kept: list[str]) -> None:
+    """Fragments go, with the capitalised word their phrase started with."""
+    assert drop_fragments(items) == kept

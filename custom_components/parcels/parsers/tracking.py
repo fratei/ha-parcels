@@ -3,9 +3,10 @@
 Public API (stable; used by the parsers, the engine and the AI checks):
 ``normalize_tracking_number``, ``s10_check_digit``, ``is_s10``,
 ``ups_check_digit_ok``, ``check_digit_ok``, ``validate_tracking_number``,
-``detect_carrier``, ``find_tracking_numbers``, ``numbers_from_url`` and
-``tracking_url``, plus the tables ``S10_CARRIERS``, ``CARRIER_PATTERNS``,
-``URL_TEMPLATES`` and ``SEARCH_PAGES`` and the pattern ``PAACK_ID_RE``.
+``detect_carrier``, ``correos_express_shipment``, ``find_tracking_numbers``,
+``numbers_from_url`` and ``tracking_url``, plus the tables ``S10_CARRIERS``,
+``CARRIER_PATTERNS``, ``URL_TEMPLATES`` and ``SEARCH_PAGES`` and the pattern
+``PAACK_ID_RE``.
 
 Paack's order IDs ("Ab3dE7gH9_1": nine letters and digits in mixed case,
 "_" and the package number) are the only numbers kept as written: Paack's
@@ -43,6 +44,9 @@ _UPS_RE = re.compile(r"1Z[0-9A-Z]{15}\d")
 _SSCC_RE = re.compile(r"00\d{18}")
 _USPS_RE = re.compile(r"9[2-5]\d{20}")
 _FEDEX96_RE = re.compile(r"96\d{20}")
+# Correos Express's label number: "6", the shipment's 14 digits, "0182820"
+# and a check digit.
+_CEX_LABEL_RE = re.compile(r"6(\d{14})0182820\d")
 _GENERIC_RE = re.compile(r"[0-9A-Z]{8,35}")
 # Paack's order ID: the shop's reference (nine letters and digits, case
 # significant), "_" and the package number.
@@ -162,13 +166,41 @@ def ups_check_digit_ok(number: str) -> bool:
     return (10 - total % 10) % 10 == int(number[17])
 
 
+def _gs1_digit(body: str) -> str:
+    """Return the GS1 mod 10 check digit (weights 3, 1 from the right) of digits."""
+    total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(body[::-1]))
+    return str(-total % 10)
+
+
 def _gs1_ok(number: str) -> bool:
     """GS1 mod 10 (weights 3, 1 from the right), as in SSCC and USPS IMpb."""
     if len(number) < 2 or not number.isdigit():
         return False
-    body = number[-2::-1]
-    total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(body))
-    return (10 - total % 10) % 10 == int(number[-1])
+    return _gs1_digit(number[:-1]) == number[-1]
+
+
+def correos_express_shipment(number: str) -> str | None:
+    """Return the shipment number that a Correos Express label number holds.
+
+    Correos Express tells a shipment by "9", 14 digits and a check digit, and
+    labels it "6", the same 14 digits, "0182820" and a check digit, both GS1
+    mod 10. Returns None for any other number.
+    """
+    if not (match := _CEX_LABEL_RE.fullmatch(number)) or not _gs1_ok(number):
+        return None
+    shipment = "9" + match.group(1)
+    return shipment + _gs1_digit(shipment)
+
+
+def number_key_text(value: str) -> str:
+    """Return a tracking number as compared for deduplication.
+
+    Some carriers write "agency/number" (Nacex, MRW) and drop the slash in
+    links, so the slash doesn't count. A Correos Express label number counts
+    as the shipment number it holds (see correos_express_shipment()).
+    """
+    number = normalize_tracking_number(value).replace("/", "")
+    return correos_express_shipment(number) or number
 
 
 def _mod7_ok(number: str) -> bool:

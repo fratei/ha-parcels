@@ -988,6 +988,143 @@ def test_cancelling_doesnt_stop_a_parcel_on_its_way(current: ParcelStatus) -> No
     assert in_transit.state.status is S.CANCELLED
 
 
+DHL = "CO402173968DE"
+
+
+def _handed_over(*scans: ParcelEvent, number: str | None = DHL, **kwargs) -> Parcel:
+    """Return a parcel an e-mail told delivered at T0, with a tracker's scans.
+
+    The tracker follows ``number``; its scans are of origin "o2".
+    """
+    source = scans[0].source if scans else Source.PARCELAPP
+    return _parcel(
+        _event(S.SHIPPED, at(days=-1)),
+        _event(S.DELIVERED, at(), id="told"),
+        *scans,
+        origins=(
+            _origin(label="dhl.de", tracking_number=DHL, **kwargs),
+            _origin("o2", source=source, time=at(days=-1), tracking_number=number),
+        ),
+    )
+
+
+def _scan(
+    status: ParcelStatus, when: datetime, source: Source = Source.PARCELAPP, **kwargs
+) -> ParcelEvent:
+    """Return a tracker's scan."""
+    return _event(status, when, source=source, origin="o2", **kwargs)
+
+
+@pytest.mark.parametrize("source", [Source.PARCELAPP, Source.SEVENTEENTRACK])
+def test_the_trackers_later_scan_takes_back_an_emails_delivery(source: Source) -> None:
+    """An e-mail's delivery stands not when the carrier's tracking of its own
+    number had the parcel on its way well after the e-mail was sent.
+
+    As when a hand-over to a partner is worded as a delivery. The parcel
+    follows the tracker, whose own delivery dates it later.
+    """
+    parcel = _handed_over(_scan(S.IN_TRANSIT, at(hours=0.9), source))
+    state = parcel.state
+    assert state.status is S.IN_TRANSIT
+    assert state.status_time == at(hours=0.9)
+    assert state.delivered_at is None
+    assert state.held_deliveries == {"told"}
+    assert [
+        (entry.status, entry.accepted)
+        for entry in state.timeline
+        if entry.source is Source.PARSER
+    ] == [(S.SHIPPED, True), (S.DELIVERED, False)]
+
+    parcel.events.append(_scan(S.DELIVERED, at(days=2), source))
+    parcel.touch(at(days=2))
+    state = parcel.state
+    assert state.status is S.DELIVERED
+    assert state.delivered_at == at(days=2)
+    assert state.held_deliveries == {"told"}
+
+
+@pytest.mark.parametrize(
+    "scans",
+    [
+        # Late news of a scan before the e-mail, or a clock a little off.
+        [_scan(S.IN_TRANSIT, at(hours=-3))],
+        [_scan(S.OUT_FOR_DELIVERY, at(hours=0.5))],
+        # A scan whose time the tracker didn't give.
+        [_scan(S.IN_TRANSIT, at(hours=2), undated=True)],
+        [_scan(S.IN_TRANSIT, at(hours=2), undated=True, timeless=True)],
+        # What the tracker tells after its own delivery.
+        [_scan(S.DELIVERED, at(hours=-1)), _scan(S.IN_TRANSIT, at(hours=3))],
+    ],
+)
+def test_earlier_or_undated_scans_leave_the_delivery(scans: list[ParcelEvent]) -> None:
+    """Only a dated scan of an earlier stage, timed after the e-mail, holds it."""
+    state = _handed_over(*scans).state
+    assert state.status is S.DELIVERED
+    assert state.held_deliveries == frozenset()
+    assert all(entry.accepted for entry in state.timeline if entry.origin == "o1")
+
+
+@pytest.mark.parametrize(
+    ("number", "kwargs"),
+    [
+        # Another number, or none: the tracker isn't the e-mail's own.
+        ("CO402173971DE", {}),
+        (None, {}),
+        # The reading he accepted in Needs review.
+        (DHL, {"confirmed": True}),
+    ],
+)
+def test_another_numbers_scan_or_his_reading_leaves_the_delivery(
+    number: str | None, kwargs: dict
+) -> None:
+    """The scans of another number don't, nor those against his reading."""
+    state = _handed_over(
+        _scan(S.IN_TRANSIT, at(hours=2)), number=number, **kwargs
+    ).state
+    assert state.status is S.DELIVERED
+    assert state.delivered_at == at()
+    assert state.held_deliveries == frozenset()
+
+
+def test_his_mark_stands_against_the_trackers_scan() -> None:
+    """A delivery he marked isn't held, though the e-mail's still is."""
+    parcel = _handed_over(_scan(S.IN_TRANSIT, at(hours=2)))
+    parcel.origins["m1"] = _origin("m1", source=Source.MANUAL, time=at(hours=5))
+    parcel.events.append(
+        _event(
+            S.DELIVERED,
+            at(hours=5),
+            source=Source.MANUAL,
+            origin="m1",
+            kind=MailKind.DELIVERED,
+            force=True,
+        )
+    )
+    parcel.touch(at(hours=5))
+    state = parcel.state
+    assert state.status is S.DELIVERED
+    assert state.delivered_at == at(hours=5)
+    assert state.held_deliveries == {"told"}
+
+
+def test_a_label_number_scan_holds_its_shipments_delivery() -> None:
+    """A tracker of Correos Express's label number follows the shipment's."""
+    parcel = _parcel(
+        _event(S.DELIVERED, at(), id="told"),
+        _scan(S.IN_TRANSIT, at(hours=2)),
+        origins=(
+            _origin(tracking_number="9314159265358975"),
+            _origin(
+                "o2",
+                source=Source.SEVENTEENTRACK,
+                tracking_number="63141592653589701828207",
+            ),
+        ),
+    )
+    assert parcel.state.held_deliveries == {"told"}
+    assert parcel.state.status is S.IN_TRANSIT
+
+
 def _guessed(news: ParcelStatus, when, by, origin: str = "o2", **kwargs):
     """Return news that gave no time, placed by a guess."""
     return _event(

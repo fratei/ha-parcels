@@ -66,12 +66,22 @@ from ._phrases import (
     CONDITIONAL_PHRASES,
     DEADLINE_WORDS,
     DEFINITE_ARTICLES,
+    DELIVERY_AGENT_WORDS,
     ELIDED_ARTICLES,
     ETA_LABELS,
     EVENT_LABELS,
+    EXPECTED_WORDS,
     FUTURE_WORDS,
     GAINSAYING_PHRASES,
     GUARDED_READY_PHRASES,
+    HANDOVER_COUNTRY_TO_WORDS,
+    HANDOVER_COUNTRY_WORDS,
+    HANDOVER_DATIVE_WORDS,
+    HANDOVER_FILLER_WORDS,
+    HANDOVER_PARTNER_WORDS,
+    HANDOVER_PLACE_WORDS,
+    HANDOVER_TO_WORDS,
+    HANDOVER_WHERE_WORDS,
     KIND_EXCLUSIONS,
     KIND_PHRASES,
     MARKETING_WORDS,
@@ -761,6 +771,143 @@ def _future(tokens: list[str]) -> bool:
     return False
 
 
+_DELIVERY_AGENT_RE = re.compile(
+    r"[ \t]*(?:" + "|".join(sorted(DELIVERY_AGENT_WORDS)) + r")\b"
+)
+_FIRST_CHAR_RE = re.compile(r"\S")
+# How many lines above a sentence may hold its start, and how far.
+_WRAPPED_LINES = 3
+_WRAPPED_REACH = 200
+
+
+def _wrapped_start(s: str, text: str, start: int) -> int:
+    """Return where a sentence wrapped over lines starts, from its line at ``start``.
+
+    A line that opens with a small letter goes on with the line above it,
+    unless that one ends a sentence: "It is expected to arrive\nin 4-5
+    business days\ndelivered by our local delivery partner".
+    """
+    low = max(0, start - _WRAPPED_REACH)
+    for _ in range(_WRAPPED_LINES):
+        if start <= low or s[start - 1] != "\n":
+            break
+        first = _FIRST_CHAR_RE.search(text, start)
+        if first is None or not text[first.start()].islower():
+            break
+        above = s.rfind("\n", 0, start - 1) + 1
+        line = s[above : start - 1].rstrip()
+        if above < low or not line or line[-1] in ".!?:;":
+            break
+        start = above
+    return start
+
+
+def _expected_delivery(s: str, text: str, match: _KindMatch, clause_start: int) -> bool:
+    """Return True for a delivery told as expected, with who will deliver it.
+
+    A participle without an auxiliary, followed by its agent, is a future
+    delivery after words that tell it's expected, even over wrapped lines:
+    "It is expected to arrive\nin 4-5 business days\ndelivered by our
+    local delivery partner", "Sie wird voraussichtlich\nin 4-5
+    Werktagen\nzugestellt von unserem lokalen Zustellpartner". "Your
+    parcel was delivered by our driver" was delivered.
+    """
+    if not _DELIVERY_AGENT_RE.match(s, match.end):
+        return False
+    start = _wrapped_start(s, text, clause_start)
+    for token in reversed(_tokens_before(s, start, match.start)[-12:]):
+        if token in FUTURE_WORDS or token in EXPECTED_WORDS:
+            return True
+        if token in PAST_WORDS:
+            return False
+    return False
+
+
+# How far a hand-over's partner or country may be from its participle, and
+# how many words may come in between.
+_HANDOVER_REACH = 60
+_HANDOVER_WORDS = 5
+_HANDOVER_WHERE = 3
+_GAP_RE = re.compile(r"[a-z' ]*")
+_LAST_WORDS_RE = re.compile(r"[a-z' ]*\Z")
+_NEXT_WORD_RE = re.compile(r" *([a-z']+)")
+
+
+def _handover_lead(words: list[str], leads: frozenset[str], *, dative: bool) -> bool:
+    """Return True when ``words`` end with a word in ``leads``, then fillers.
+
+    With ``dative``, a dative word after an auxiliary leads too: "wurde dem
+    Zustellpartner".
+    """
+    for index in range(len(words) - 1, -1, -1):
+        word = words[index]
+        if word in leads:
+            return True
+        if (
+            dative
+            and word in HANDOVER_DATIVE_WORDS
+            and index > 0
+            and words[index - 1] in PAST_WORDS
+        ):
+            return True
+        if word not in HANDOVER_FILLER_WORDS:
+            return False
+    return False
+
+
+def _handed_over(s: str, match: _KindMatch, clause_start: int, clause_end: int) -> bool:
+    """Return True for a delivery to a partner or a country: a hand-over.
+
+    "Delivered to our delivery partner in Portugal", "an unseren
+    Zustellpartner in Portugal zugestellt", "dem Zustellpartner im Zielland
+    zugestellt", "nach Portugal zugestellt" and "delivered to the
+    destination country" tell the parcel went on to its last carrier.
+    "Delivered by our partner", "von unserem Partner zugestellt", "in
+    Portugal zugestellt" and "delivered to our partner shop" don't.
+    """
+    countries = phrase_regex(HANDOVER_COUNTRY_WORDS)
+    targets = (
+        (phrase_regex(HANDOVER_PARTNER_WORDS), HANDOVER_TO_WORDS, True),
+        (countries, HANDOVER_COUNTRY_TO_WORDS, False),
+    )
+    after = s[match.end : min(clause_end, match.end + _HANDOVER_REACH)]
+    before = s[max(clause_start, match.start - _HANDOVER_REACH) : match.start]
+    for regex, leads, partner in targets:
+        target = regex.search(after)
+        if target is not None:
+            gap = after[: target.start()]
+            words = gap.split()
+            place = _NEXT_WORD_RE.match(after, target.end())
+            if (
+                _GAP_RE.fullmatch(gap)
+                and 0 < len(words) <= _HANDOVER_WORDS
+                and words[0] in leads
+                and all(word in HANDOVER_FILLER_WORDS for word in words[1:])
+                and (place is None or place.group(1) not in HANDOVER_PLACE_WORDS)
+            ):
+                return True
+        # German puts the participle last: "an unseren Zustellpartner in
+        # Portugal zugestellt", "nach Portugal zugestellt".
+        for target in reversed(list(regex.finditer(before))):
+            gap = countries.sub(" ", before[target.end() :])
+            words = gap.split()
+            if not (
+                _GAP_RE.fullmatch(gap)
+                and len(words) <= _HANDOVER_WHERE
+                and (not words or words[0] in HANDOVER_WHERE_WORDS)
+                and all(
+                    word in HANDOVER_WHERE_WORDS or word in HANDOVER_FILLER_WORDS
+                    for word in words
+                )
+            ):
+                continue
+            head = _LAST_WORDS_RE.search(before, 0, target.start())
+            lead = head.group(0).split() if head is not None else []
+            if _handover_lead(lead, leads, dative=partner):
+                return True
+    return False
+
+
 def _match_ok(
     s: str,
     text: str,
@@ -797,8 +944,13 @@ def _match_ok(
         # A headline states the status itself: only a negation undoes it.
         if _negated(tokens):
             return False
-    elif (match.kind in AUX_CHECKED_KINDS or match.collected) and (
-        _negated(tokens) or _future(tokens)
+    elif (
+        (match.kind in AUX_CHECKED_KINDS or match.collected)
+        and (_negated(tokens) or _future(tokens))
+    ) or (
+        match.kind is MailKind.DELIVERED
+        and not match.collected
+        and _expected_delivery(s, text, match, clause_start)
     ):
         return False
     return not (
@@ -901,6 +1053,13 @@ def _kind_matches(
                 s, text, match, exclusions.get(match.kind, []), lang, subject=subject
             ):
                 continue
+        elif (
+            match.kind is MailKind.DELIVERED
+            and not match.collected
+            and _handed_over(s, match, clause_start, clause_end)
+        ):
+            # Delivered to a partner or a country: it goes on with them.
+            match = _KindMatch(MailKind.IN_TRANSIT, match.start, match.end)
         result.append(match)
     # A guarded wording next to a delivery is another parcel's, or an offer:
     # "Your package was delivered. Another one is still waiting for you".
@@ -996,7 +1155,49 @@ def _progress_lines(doc: _Doc, matches: list[_KindMatch]) -> set[int]:
     kinds: dict[int, set[MailKind]] = {}
     for match in matches:
         kinds.setdefault(doc.line_index(match.start), set()).add(match.kind)
-    return {line for line, found in kinds.items() if len(found) >= 3}
+    found = {line for line, named in kinds.items() if len(named) >= 3}
+    return found | _bar_lines(doc, kinds)
+
+
+# A step of a progress bar laid out one per line: a label of a few words,
+# maybe ticked ("In Transport ✓"), with no digit and no stop.
+_BAR_STEP_RE = re.compile(r"[^0-9.,!?:;]+")
+_BAR_STEP_WORDS = 4
+_BAR_STEPS = 3
+
+
+def _bar_step(doc: _Doc, start: int, end: int) -> bool:
+    line = doc.folded[start:end].strip()
+    return (
+        _BAR_STEP_RE.fullmatch(line) is not None
+        and 1 <= len(_WORDS_RE.findall(line)) <= _BAR_STEP_WORDS
+    )
+
+
+def _bar_lines(doc: _Doc, kinds: dict[int, set[MailKind]]) -> set[int]:
+    """Return the lines of progress bars laid out one step per line.
+
+    "Shipment information received / In transit / Out for delivery /
+    Delivered": three labels or more in a row, with no blank line, that
+    name two statuses or more and end with the delivery. A bar lists every
+    step, done or still to come, so none of them is the parcel's status.
+    """
+    found: set[int] = set()
+    run: list[int] = []
+    for index, start, end in [*doc.lines(), (-1, 0, 0)]:
+        if index >= 0 and _bar_step(doc, start, end):
+            run.append(index)
+            continue
+        named = [kinds[line] for line in run if line in kinds]
+        if (
+            len(run) >= _BAR_STEPS
+            and len(named) >= 2
+            and len(set().union(*named)) >= 2
+            and MailKind.DELIVERED in named[-1]
+        ):
+            found.update(run)
+        run = []
+    return found
 
 
 def _sentence_line(doc: _Doc, index: int) -> bool:

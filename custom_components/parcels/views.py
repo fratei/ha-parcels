@@ -693,22 +693,24 @@ def _timeline_source(entry: TimelineEntry) -> str:
     return _INFERRED_SOURCES[inference_reason(entry.kind, entry.label)]
 
 
-def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, Any]:
-    """Return a parcel with its timeline, orders and origins.
+# 17TRACK and the Parcel app, each following a number of the shipment.
+_TRACKERS = frozenset({Source.SEVENTEENTRACK, Source.PARCELAPP})
 
-    "merged_items_differ" says that the e-mails an automatic merge joined
-    list other items than the rest of the parcel's e-mails.
-    "contradicted" lists the parcels the viewer may see that Amazon's
-    tracking rules out as the same package: one is an Amazon shipment and
-    the other a carrier's package delivered at another time. "elsewhere"
-    lists the others its tracking points away from: the packages that don't
-    repeat a shipment's times when some do, or the shipments whose times
-    some other package repeats. Callers check ``viewer.can_see`` first.
+
+def _timeline_rows(entries: Iterable[TimelineEntry]) -> list[dict[str, Any]]:
+    """Return a parcel's accepted timeline entries as the page shows them.
+
+    Each row shows once. After a merge, the trackers' origins of one
+    shipment, such as one for each of its numbers, give every scan twice: a
+    row with the same time, status and label as an earlier one, from the
+    same source or both from 17TRACK or the Parcel app, is left out.
     """
-    data = engine.data
-    state = parcel.state
-    timeline = [
-        {
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for entry in entries:
+        if not entry.accepted:
+            continue
+        row = {
             "time": dt_to_str(entry.time),
             "status": (
                 entry.status.value
@@ -722,9 +724,35 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
             "undated": entry.undated,
             "timeless": entry.timeless,
         }
-        for entry in state.timeline
-        if entry.accepted
-    ]
+        tracker = not entry.inferred and entry.source in _TRACKERS
+        key = (
+            entry.time,
+            row["status"],
+            row["label"].strip(),
+            entry.undated,
+            entry.timeless,
+            "tracker" if tracker else row["source"],
+        )
+        if key not in seen:
+            seen.add(key)
+            rows.append(row)
+    return rows
+
+
+def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, Any]:
+    """Return a parcel with its timeline, orders and origins.
+
+    "merged_items_differ" says that the e-mails an automatic merge joined
+    list other items than the rest of the parcel's e-mails.
+    "contradicted" lists the parcels the viewer may see that Amazon's
+    tracking rules out as the same package: one is an Amazon shipment and
+    the other a carrier's package delivered at another time. "elsewhere"
+    lists the others its tracking points away from: the packages that don't
+    repeat a shipment's times when some do, or the shipments whose times
+    some other package repeats. Callers check ``viewer.can_see`` first.
+    """
+    data = engine.data
+    timeline = _timeline_rows(parcel.state.timeline)
     orders = []
     for key in sorted(parcel_order_keys(parcel)):
         if (order := data.orders.get(key)) is None:

@@ -280,6 +280,15 @@ CASES = (
         pickup_point="DHL ServicePoint Estanco Ejemplo, Calle Ejemplo 1, 28001 Madrid",
         merchant="Massimo Dutti",
     ),
+    # "Expected to arrive … delivered by our local delivery partner" is a
+    # delivery ahead, not a done one.
+    Case(
+        "dhl_international_en",
+        "dhl",
+        MailKind.IN_TRANSIT,
+        "CO402173968DE",
+        eta=eta("2026-12-10", until="2026-12-11"),
+    ),
 )
 NEGATIVE = (
     "dpd_marketing_en",
@@ -520,3 +529,106 @@ def test_capital_after_an_english_date_starts_a_new_sentence() -> None:
     result = parse_carrier(message, verdict, LISBON, "ups")
     assert result is not None
     assert result.kind is MailKind.DELIVERED
+
+
+DHL_DE = SenderVerdict(domain="dhl.de", authenticated=True, known=True)
+INTERNATIONAL = "CO402173968DE"
+
+
+def _dhl_notice(body: str, subject: str = "Your DHL shipment") -> MailMessage:
+    return MailMessage(
+        message_id="<20261204094600.intl@dhl.de>",
+        provider_id="test",
+        provider="google",
+        mailbox="alex@example.com",
+        sender="noreply@dhl.de",
+        sender_name="DHL",
+        subject=subject,
+        date=datetime(2026, 12, 4, 9, 46, tzinfo=UTC),
+        text=f"Hello Alex,\n\n{body}\n",
+    )
+
+
+@pytest.mark.parametrize("subject", ["Your DHL shipment", "Ihre DHL Sendung"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            "Sendungsnummer {n}\n\nElektronisch angekündigt ✓\nIn Transport ✓\n"
+            "Zustellung\nZugestellt\n\n"
+            "Die Sendung wurde in das Zielland weitergeleitet.",
+            id="de",
+        ),
+        pytest.param(
+            "Your shipment {n}\n\nShipment information received\nIn transit\n"
+            "Out for delivery\nDelivered\n\n"
+            "The shipment has arrived in the destination country.",
+            id="en",
+        ),
+    ],
+)
+def test_progress_bar_steps_are_not_the_status(body: str, subject: str) -> None:
+    """The step labels of a tracking bar don't tell where the parcel is."""
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.tracking_number == INTERNATIONAL
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your shipment {n} has been delivered to our delivery partner in Portugal.",
+        "The shipment {n} has been delivered to the partner for final delivery.",
+        "The shipment {n} was delivered to the destination country.",
+        "Ihre Sendung {n} wurde an unseren Zustellpartner in Portugal zugestellt.",
+        "Ihre Sendung {n} wurde dem Zustellpartner im Zielland zugestellt.",
+        "Ihre Sendung {n} wurde nach Portugal zugestellt.",
+        "Zugestellt an Partner: Ihre Sendung {n} wurde an CTT übergeben.",
+    ],
+)
+def test_hand_over_to_a_partner_or_a_country_is_no_delivery(line: str) -> None:
+    """A parcel "delivered" to a partner or a country goes on with them."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your shipment {n} was delivered by our partner.",
+        "Ihre Sendung {n} wurde von unserem Zustellpartner zugestellt.",
+        "Ihre Sendung {n} wurde in Portugal zugestellt.",
+        "Unser Partner hat Ihre Sendung {n} zugestellt.",
+        "Ihre Sendung {n} wurde zugestellt.",
+    ],
+)
+def test_delivery_by_a_partner_stays_delivered(line: str) -> None:
+    """A delivery by a partner, or in a country, is still a delivery."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "It is expected to arrive in 4-5 business days delivered by our local"
+        " delivery partner .",
+        "Sie wird voraussichtlich in 4-5 Werktagen zugestellt von unserem lokalen"
+        " Zustellpartner.",
+    ],
+)
+def test_expected_delivery_by_a_partner_is_ahead(line: str) -> None:
+    """ "Expected … delivered by" a partner, with no auxiliary, is to come."""
+    message = _dhl_notice(f"Sendung {INTERNATIONAL}\n\n{line}")
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.eta == eta("2026-12-10", until="2026-12-11")

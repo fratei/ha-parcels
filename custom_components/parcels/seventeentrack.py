@@ -55,7 +55,11 @@ from .models import (
     dt_to_str,
 )
 from .parsers.carriers._common import fold_text, phrase_regex
-from .parsers.carriers._phrases import KIND_PHRASES, PICKUP_PLACES
+from .parsers.carriers._phrases import (
+    KIND_PHRASES,
+    PICKUP_PLACES,
+    TRACKER_OUT_FOR_DELIVERY,
+)
 from .parsers.details import tracker_details
 from .parsers.tracking import PAACK_ID_RE, detect_carrier, normalize_tracking_number
 from .quiet import is_quiet
@@ -309,6 +313,7 @@ def _text_status(info: str | None) -> ParcelStatus | None:
 def _today(text: str) -> Iterator[re.Match[str]]:
     """Yield the places in folded text that tell of a delivery today."""
     yield from phrase_regex(KIND_PHRASES[MailKind.OUT_FOR_DELIVERY]).finditer(text)
+    yield from phrase_regex(TRACKER_OUT_FOR_DELIVERY).finditer(text)
     yield from _DELIVERY_TODAY_APART.finditer(text)
 
 

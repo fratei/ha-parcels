@@ -95,6 +95,7 @@ from .customer_returns import (
 from .dedup import (
     AMAZON_LINKS_KEY,
     AMAZON_REPAIR_KEY,
+    FRAGMENT_REPAIR_KEY,
     HELD_GUESSES,
     ORDER_FOLD_KEY,
     PLACEHOLDER_REPAIR_KEY,
@@ -4772,6 +4773,7 @@ class ParcelsEngine:
             "repair": data.engine.get(REPAIR_KEY),
             "amazon_carrier_repaired": data.engine.get(AMAZON_REPAIR_KEY),
             "placeholder_items_repaired": data.engine.get(PLACEHOLDER_REPAIR_KEY),
+            "fragment_items_repaired": data.engine.get(FRAGMENT_REPAIR_KEY),
             "parcel_app_dates_repaired": data.engine.get(DATES_REPAIR_KEY),
             "seventeentrack_pickups_repaired": data.engine.get(PICKUPS_REPAIR_KEY),
             "seventeentrack_pickups_restored": data.engine.get(PICKUP_PLACES_KEY),
@@ -4845,10 +4847,16 @@ def _delivery_keys(parcel: Parcel) -> Iterator[tuple[str, datetime]]:
     A report keeps its origin, and its event, wherever Parcels places it, and
     an e-mail or a carrier's record read again reports the same delivery.
     Each mark by hand is a delivery of its own: marking a parcel delivered
-    again after taking it back is news.
+    again after taking it back is news. An e-mail's delivery the carrier's
+    tracking took back reports none: the carrier's delivery is news.
     """
+    held = parcel.state.held_deliveries
     for event in parcel.events:
-        if event.status is not ParcelStatus.DELIVERED or event.inferred:
+        if (
+            event.status is not ParcelStatus.DELIVERED
+            or event.inferred
+            or event.id in held
+        ):
             continue
         origin = parcel.origins.get(event.origin) if event.origin else None
         if origin is not None and origin.source is not Source.MANUAL:

@@ -1,0 +1,52 @@
+Return-Path: <bounce-3f71c2d9a0@bounces.dhl.de>
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@dhl.de header.s=sel1 header.b=5c2e91aa;
+       spf=pass (google.com: domain of bounce-3f71c2d9a0@bounces.dhl.de
+ designates 192.0.2.194 as permitted sender) smtp.mailfrom=bounce-3f71c2d9a0@bounces.dhl.de;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=dhl.de
+From: DHL <noreply@dhl.de>
+To: Alex Doe <alex@example.com>
+Subject: Your Lumen Goods shipment is on its way
+Date: Fri, 04 Dec 2026 09:46:00 +0000
+Message-ID: <20261204094600.3f71@mail.example.com>
+MIME-Version: 1.0
+Content-Language: en
+Content-Type: multipart/alternative; boundary="b1_6a0c4e2d71f3"
+
+--b1_6a0c4e2d71f3
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hello,
+
+your Lumen Goods package has been handed over to us and is in preparation for shipment to Portugal.
+
+It is expected to arrive
+in 4-5 business days
+delivered by our local delivery partner .
+
+View shipment status at DHL [https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=CO402173968DE]
+CO402173968DE
+
+Deutsche Post AG · Beispielstraße 1, 53113 Bonn
+
+--b1_6a0c4e2d71f3
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Your Lumen Goods shipment is on its way</title>
+</head>
+<body>
+<p>Hello,</p>
+<p>your Lumen Goods package has been handed over to us and is in preparation for shipment to Portugal.</p>
+<p>It is expected to arrive<br>in 4-5 business days<br>delivered by our local delivery partner .</p>
+<p><a href="https://www.dhl.de/en/privatkunden/pakete-empfangen/verfolgen.html?piececode=CO402173968DE">View shipment status at DHL</a><br>CO402173968DE</p>
+<p>Deutsche Post AG · Beispielstraße 1, 53113 Bonn</p>
+</body>
+</html>
+
+--b1_6a0c4e2d71f3--

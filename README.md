@@ -110,7 +110,12 @@ api.parcel.app, which Parcels contacts itself with your API key.
   row. As the local AI may misread
   items, its reading of a delivery with other items updates the order's
   package that the order's own news sent out for delivery, when only one fits
-  and their carriers don't differ, marked as a guess. Another delivery or
+  and their carriers don't differ, marked as a guess. Nor do items that
+  only the local AI read keep news apart from its order's only parcel
+  while it's open, as the AI may take a shop's promotions or footer for items:
+  news that doesn't tell a delivery, a return or a cancellation joins it,
+  and of an order's only two parcels, both open, the one without a tracking
+  number or shipment joins the other, marked as a guess. Another delivery or
   return without a tracking number, whose items differ from those of the
   order's only open parcel, gets a parcel of its own, and Parcels asks in
   **Needs review** whether to merge the two. A late order e-mail joins its
@@ -247,7 +252,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
   that could also fit doesn't undo the join. The joined parcel keeps the
   shop's name, and the carrier, tracking number and delivery time from
   the carrier's news; its details show the agent as "Sent by".
-  Parcels with different tracking numbers are never merged.
+  Parcels with different tracking numbers are never merged. Correos
+  Express's two numbers for one shipment count as one: the 16-digit one
+  ("9", 14 digits and a check digit) and the 23-digit one on its label
+  ("6", the same 14 digits, "0182820" and a check digit).
 - **Statuses**: a parcel shows the status of its newest news, by the time of
   the event, whether an e-mail, 17TRACK or the Parcel app brought it. News
   that arrives late never moves a parcel back; newer news can. A parcel out
@@ -274,6 +282,15 @@ api.parcel.app, which Parcels contacts itself with your API key.
     can read, such as 17TRACK's news without a time or some of the Parcel
     app's events (see [Parcel app](#parcel-app)), unless the same delivery
     lists it after the news that set the status, or it's from a later day.
+
+  An e-mail's delivery doesn't count when 17TRACK or the Parcel app,
+  following the e-mail's own tracking number, has the parcel at an earlier
+  stage at a time more than 30 minutes after the e-mail was sent, and
+  before any delivery it tells itself: such an e-mail told a hand-over to
+  another carrier as a delivery. The parcel follows the tracker, and the
+  carrier's own delivery is the news then. A scan timed before the e-mail,
+  or without a time, is only late news. A delivery you marked, or an e-mail
+  you accepted in **Needs review**, always counts.
 
   An e-mail's news counts from when the e-mail was sent, unless it gives an
   earlier time: a day with its time on a line that tells the news or the
@@ -1202,17 +1219,34 @@ only that it had come by then. Parcels doesn't guess that package, the
 shipment doesn't ride along in it, and **Merge with…** marks it. Parcels
 never joins parcels you kept apart with **Not this one**.
 
-Before that link, Amazon's tracking already narrows the packages a shipment
-rides along with, and merges nothing. When some of the day's packages repeat
-its times as above, the van leaving apart, it rides along only with those
-repeating the most of them, even if another package names its shop.
-Otherwise the shop and the carrier decide, as above, but a package delivered
-while Amazon's tracking still shows the shipment on its way didn't carry it,
-once the Parcel app had shown that delivery: the same read of the shipment,
-or an earlier one, showed another shipment delivered with that package,
-their times agreeing as above, or news in Amazon's tracking at least an hour
-after the package came. Parcel updates Amazon's tracking on your phone (see
-[Parcel app](#parcel-app)), so the time of a read alone proves nothing.
+A shipment still on its way can join its package too. Amazon's tracking
+repeats the carrier's scans on the way, as when the package reached a hub
+and left it. So a package carried a shipment that Amazon's tracking doesn't
+show delivered yet when two of the package's scans, from 17TRACK or the
+Parcel app, repeat two of the shipment's at two different times, each to
+the minute as above. The van leaving, the carrier's e-mails and times at
+midnight, which give only the day, don't count, and when both name a place,
+it must be the same one. A package delivered more than two hours before the
+shipment's latest news didn't carry it. Packages that travel together
+share their scans, so the shipment joins the package, marked as
+merged automatically, with **Undo**, only when it's the only package that
+agrees, no other shipment agrees with that package, no other package of the
+same carrier repeats even one of the shipment's scans, and the package
+isn't delivered and carries no shipment yet. Otherwise **Needs review** and
+the details suggest each package that agrees, to merge or rule out.
+
+Short of such a link, Amazon's tracking still narrows the packages a
+shipment rides along with, which merges nothing. When some of the day's
+packages repeat its times as above, the van leaving apart, it rides along
+only with those repeating the most of them, even if another package names
+its shop. Otherwise the shop and the carrier decide, as above, but a
+package delivered while Amazon's tracking still shows the shipment on its
+way didn't carry it, once the Parcel app had shown that delivery: the same
+read of the shipment, or an earlier one, showed another shipment delivered
+with that package, their times agreeing as above, or news in Amazon's
+tracking at least an hour after the package came. Parcel updates Amazon's
+tracking on your phone (see [Parcel app](#parcel-app)), so the time of a
+read alone proves nothing.
 
 The same times narrow the suggestions and the guesses. When some packages
 repeat a shipment's times, also packages still on their way,
@@ -2303,6 +2337,45 @@ actions:
   day; when Parcels isn't sure, the e-mail waits in **Needs review** and
   the parcel stays delivered until you select **Accept** there. Either
   way, `parcels_status_changed` fires, however old the parcel's news.
+- **An e-mail about a parcel on its way marked it delivered.** Before
+  0.1.31, Parcels read these as a delivery, and fired `parcels_delivered`:
+  - the steps of a tracking bar laid out one per line, which list every
+    step, done or to come, as in "Shipment information received / In
+    transit / Out for delivery / Delivered" or "Elektronisch angekündigt ✓
+    / In Transport ✓ / Zustellung / Zugestellt";
+  - a hand-over to a partner or a country worded as a delivery, as in "has
+    been delivered to our delivery partner in Portugal", "The shipment was
+    delivered to the destination country", "wurde an unseren
+    Zustellpartner in Portugal zugestellt" or "wurde nach Portugal
+    zugestellt";
+  - a delivery to come, told with who will make it and no verb before, as
+    in "It is expected to arrive in 4-5 business days delivered by our
+    local delivery partner" or "Sie wird voraussichtlich in 4-5 Werktagen
+    zugestellt von unserem lokalen Zustellpartner".
+
+  After the update, a bar's steps don't give the status, a hand-over keeps
+  the parcel in transit, and a delivery to come gives its expected days. A
+  delivery by a partner, as in "was delivered by our partner", or in a
+  country, as in "wurde in Portugal zugestellt", is still one. When such an
+  e-mail is still read as a delivery and 17TRACK or the Parcel app follows
+  its number, a later scan takes it back (see **Statuses** in
+  [What it does](#what-it-does)), also in parcels read before the update,
+  as Parcels starts, which fires no events: if the parcel did come, select
+  **Mark delivered** in its details. Otherwise, as Parcels doesn't read the
+  e-mails it read before again by itself, run `parcels.reprocess` with the
+  parcel's `parcel_id`, as in the item above.
+- **A Correos Express parcel showed twice.** Before 0.1.31, the 16-digit
+  number in Correos Express's e-mails and the 23-digit one on its label,
+  which 17TRACK or the Parcel app may follow, counted as two parcels, each
+  with its own Live Activity. After the update, they count as one (see
+  **Each parcel once** in [What it does](#what-it-does)), and Parcels
+  joins such parcels when it next reads news of either number. For a
+  parcel with no news to come, select **Merge with…** in its details.
+- **A parcel's timeline showed each scan twice.** Before 0.1.31, a parcel
+  that both 17TRACK and the Parcel app followed, as after a merge, showed
+  their news of each scan twice: same time, status and words. After the
+  update, its details show it once. Rows that differ in status or words,
+  and an e-mail's news at the same time as a scan, still show apart.
 - **A delivery "yesterday at 18:40" showed as today's.** Before 0.1.30, an
   e-mail sent after 18:40 that said a parcel was delivered "ontem às
   18:40", "yesterday at 18:40" or the like marked it delivered today at
@@ -2657,11 +2730,17 @@ actions:
   e-mails rarely name the carrier's number. With the Parcel app, Parcels
   links a shipment to its package by the times in Amazon's tracking (see
   [How the day is counted](#how-the-day-is-counted)); otherwise, or when
-  several packages fit, select one and merge them. The hub's diagnostics
-  count the last 30 days' Amazon e-mails by site and by whether they gave a
-  shipment ID, with each ID's length and kinds of characters only, without
-  the package's number (`amazon_shipment_ids`, such as `len9:Aa0` for nine
-  capitals, small letters and digits), and the links Amazon's tracking made
+  several packages fit, select one and merge them. Before 0.1.31, only
+  Amazon's delivery linked them, so the shipment and its package showed
+  apart while on their way, even when they repeated the same scans; after
+  the update, two scans in common link them, or suggest the package, also
+  for the parcels Parcels already has. Also before 0.1.31, Amazon's
+  tracking in Portuguese, "Entrega em curso", read as in transit; it's out
+  for delivery now. The hub's diagnostics count the last 30 days' Amazon
+  e-mails by site and by whether they gave a shipment ID, with each ID's
+  length and kinds of characters only, without the package's number
+  (`amazon_shipment_ids`, such as `len9:Aa0` for nine capitals, small
+  letters and digits), and the links Amazon's tracking made
   (`amazon_links`).
 - **A parcel was merged into the wrong package.** Select **Undo** on a merge
   Parcels made, or **Split…** on one you made. With the Parcel app, Parcels
@@ -2949,6 +3028,18 @@ actions:
   parcel once** in [What it does](#what-it-does)). What you typed stays. The
   hub's diagnostics count the parcels and answers that changed
   (`placeholder_items_repaired`).
+- **A shop's order showed twice, one with odd items.** Before 0.1.31, the
+  local AI could take pieces of a shop's promotions and footer for items,
+  such as "Recomende" or "e ganhe", and those items kept the shop's
+  shipping e-mail apart from its order's parcel. After the update, the
+  AI's checks drop such pieces (the note `item_fragment` under **Notes on
+  the AI answer**), and items only the local AI read no longer keep an
+  order's news apart from its only parcel, if open (see **Each parcel once**
+  in [What it does](#what-it-does)). As it first starts after the update,
+  Parcels drops the pieces it stored, also from the answers waiting in
+  **Needs review**, and joins such parcels, marked so you can undo it.
+  What you typed stays. The hub's diagnostics count the parcels and
+  answers that changed (`fragment_items_repaired`).
 - **Amazon shows as the carrier, but didn't deliver.** Before 0.1.8, Amazon
   became the carrier whenever the local AI, the Parcel app or 17TRACK named
   it, which kept Amazon's orders apart from their carrier's deliveries. After
@@ -2996,7 +3087,9 @@ actions:
   the update to 0.1.22 made news without a date
   (`seventeentrack_timeless_repaired`), the parcels and the answers in
   **Needs review** whose placeholder items the update to 0.1.24 dropped
-  (`placeholder_items_repaired`), the parcels of late order e-mails
+  (`placeholder_items_repaired`), those whose pieces of promotions and
+  footers the update to 0.1.31 dropped (`fragment_items_repaired`), the
+  parcels of late order e-mails
   that the update to 0.1.16 folded into their order's parcel
   (`order_fold`), the parcels typed under an order's number that Parcels
   joined to the order's parcel as it first started after the update to

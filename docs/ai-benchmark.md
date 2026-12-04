@@ -335,6 +335,16 @@ placeholder as an item:
 | A placeholder as an item, such as "Item 1", "Artigo 2 de 3" or "Unknown item" | It names no product, so it's dropped, with the note `item_placeholder`. It isn't a failed check: the rest of the answer is used. 0.1.23 kept it, so a delivery's items differed from those of its order's parcel, and the delivery looked like another package of the order. |
 | `delivered` without a tracking number, with other items than its order's parcel | As the model may misread items, the answer updates the order's package that the order's own news sent out for delivery, when only one fits and the carriers don't differ, marked as a guess the user can undo. Otherwise it gets a parcel of its own, and when the order has only one open parcel, **Needs review** suggests merging the two. 0.1.23 made a parcel of its own, without a suggestion. |
 
+### What changed in 0.1.31
+
+0.1.31 keeps the instructions, the answer's structure and the input. It
+changes what Parcels does with two kinds of answer:
+
+| Answer | What Parcels does |
+|---|---|
+| Pieces of a shop's promotion or footer as items, such as "Recomende", "e ganhe", "virtual", "Presentes" or "para compra" | They name no product, so they're dropped, with the note `item_fragment`. The rest of the answer is used. Updating to 0.1.31 drops them from the local AI's stored answers too. Until then, a shipment's items differed from its order's, and the shipment showed as a second package of the order. |
+| A shop's e-mail about its order, which isn't a delivery, with items that differ from those of the order's only parcel, while it's open | Items that only the local AI read no longer keep the two apart: the e-mail joins that parcel, marked as a guess the user can undo. Items that Parcels' own parsers read on both sides still do. A delivery still gets a parcel of its own, with a suggestion in **Needs review**, as in 0.1.24. |
+
 ## Check codes
 
 An answer that fails a check waits in **Needs review**, as "The local AI's
@@ -397,6 +407,7 @@ the failed checks, as codes without values, each with its meaning:
 | `item_recommended` | Products the e-mail lists only under Buy again or Recommended for you were dropped. |
 | `item_is_number` | An item that was the parcel's tracking or order number, code or reference was dropped. |
 | `item_placeholder` | A generic placeholder given as an item, such as Item 1, was dropped. |
+| `item_fragment` | Pieces of a promotion or a footer given as items, such as Recomende or e ganhe, were dropped. |
 | `kind_from_text` | The e-mail's words give a different status from the answer's, and theirs was used. |
 | `out_for_delivery_not_today` | Out for delivery, with a later delivery date and no such words in the e-mail, was read as in transit. |
 | `eta_dropped_for_kind` | A date was dropped, as no delivery is pending in e-mails of this kind. |

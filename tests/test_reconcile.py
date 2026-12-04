@@ -26,6 +26,7 @@ from custom_components.parcels.dedup import (
     AMAZON_CATCH_UP,
     AMAZON_LINKS_KEY,
     AMAZON_REPAIR_KEY,
+    FRAGMENT_REPAIR_KEY,
     KEPT_APART,
     PLACEHOLDER_REPAIR_KEY,
     REASON_AMAZON_TRACKING,
@@ -2144,6 +2145,266 @@ def test_repair_drops_placeholder_items_and_joins_the_delivery() -> None:
     )
     assert data.engine[PLACEHOLDER_REPAIR_KEY] == {"parcels": 1, "answers": 3}
     assert repair_store(data, _nov(15, 9), since=REPAIR_VERSION) == set()
+
+
+PERFUMERY = "Perfumaria Exemplo"
+PERFUMERY_DOMAIN = "perfumaria-exemplo.example"
+PERFUMERY_ORDER = "PX0000000001"
+PERFUME = "Eau de Parfum Exemplo Rosa, 100 ml"
+CREAM = "Creme de mãos Exemplo, 50 ml"
+# Items the local AI may misread, which name none of the order's.
+MISREAD = ("Amostra Exemplo de verão", "Cartão Exemplo de oferta")
+FRAGMENTS = ("Testador", "virtual", "Recomende", "e ganhe", "Presentes", "para compra")
+
+
+def _perfumery(
+    origin_id: str,
+    kind: MailKind,
+    when: datetime,
+    *,
+    items: tuple[str, ...] = (),
+    number: str | None = None,
+    source: Source = Source.AI,
+) -> Contribution:
+    """The perfumery's e-mail about its order, as the local AI read it."""
+    return contribution(
+        origin_id,
+        kind=kind,
+        time=when,
+        merchant=PERFUMERY,
+        carrier="ctt" if number else None,
+        number=number,
+        orders=(PERFUMERY_ORDER,),
+        items=items,
+        source=source,
+        label=PERFUMERY_DOMAIN,
+    )
+
+
+def _perfume_order(data: ParcelsData, source: Source = Source.PARSER) -> str:
+    return _apply(
+        data,
+        _perfumery(
+            "msg:o1#0",
+            MailKind.ORDER,
+            _nov(10, 9),
+            items=(PERFUME, CREAM),
+            source=source,
+        ),
+    )
+
+
+@pytest.mark.parametrize("number", [None, CTT_1], ids=["no-number", "number"])
+@pytest.mark.parametrize("ai", ["shipped", "order"])
+def test_ai_items_dont_keep_a_shipment_from_the_orders_only_parcel(
+    number: str | None, ai: str
+) -> None:
+    """Items only the local AI read don't split an order's only package.
+
+    It may take a shop's promotions or footer for items. The shipment joins
+    the order's only parcel as a guess the user can undo.
+    """
+    data = ParcelsData()
+    order = _perfume_order(data, Source.AI if ai == "order" else Source.PARSER)
+
+    applied = apply_contribution(
+        data,
+        _perfumery(
+            "msg:s1#0",
+            MailKind.SHIPPED,
+            _nov(11, 9),
+            items=MISREAD,
+            number=number,
+            source=Source.AI if ai == "shipped" else Source.PARSER,
+        ),
+        _nov(11, 9),
+    )
+
+    assert applied.parcel_id == order
+    assert applied.auto_merged == REASON_SAME_ORDER
+    assert list(data.parcels) == [order]
+    assert data.parcels[order].state.status is ParcelStatus.SHIPPED
+    split = undo_auto_merge(data, order, _nov(11, 10))
+    assert split is not None
+    assert set(split.origins) == {"msg:s1#0"}
+    assert data.parcels[order].state.status is ParcelStatus.ORDERED
+
+
+@pytest.mark.parametrize("number", [None, CTT_1], ids=["no-number", "number"])
+def test_order_read_after_an_ai_shipment_joins_it(number: str | None) -> None:
+    """The order's e-mail read after the shipment's joins it, undoably."""
+    data = ParcelsData()
+    shipped = _apply(
+        data,
+        _perfumery(
+            "msg:s1#0", MailKind.SHIPPED, _nov(11, 9), items=MISREAD, number=number
+        ),
+    )
+
+    applied = apply_contribution(
+        data,
+        _perfumery(
+            "msg:o1#0",
+            MailKind.ORDER,
+            _nov(10, 9),
+            items=(PERFUME, CREAM),
+            source=Source.PARSER,
+        ),
+        _nov(11, 10),
+    )
+
+    assert applied.parcel_id == shipped
+    assert applied.auto_merged == REASON_SAME_ORDER
+    assert list(data.parcels) == [shipped]
+
+
+def test_ai_items_still_count_with_several_parcels_or_a_delivery() -> None:
+    """Only the order's only parcel takes a shipment with other AI items.
+
+    With two parcels the shipment stays apart; a delivery naming other items
+    is still only suggested.
+    """
+    data = ParcelsData()
+    order = _perfume_order(data)
+    delivered = _apply(
+        data,
+        _perfumery("msg:d1#0", MailKind.DELIVERED, _nov(12, 9), items=MISREAD),
+    )
+    assert delivered != order
+    result = reconcile(data, _nov(12, 10))
+    assert not result.removed
+    assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
+        (order, (delivered,), REASON_SAME_ORDER)
+    ]
+
+    data = ParcelsData()
+    order = _perfume_order(data)
+    first = _perfumery(
+        "msg:s1#0",
+        MailKind.SHIPPED,
+        _nov(11, 9),
+        items=(PERFUME,),
+        number=CTT_1,
+        source=Source.PARSER,
+    )
+    assert _apply(data, first) == order
+    second = _apply(
+        data,
+        _perfumery(
+            "msg:s2#0",
+            MailKind.SHIPPED,
+            _nov(11, 10),
+            items=(CREAM,),
+            number=CTT_2,
+            source=Source.PARSER,
+        ),
+    )
+    third = _apply(
+        data, _perfumery("msg:s3#0", MailKind.SHIPPED, _nov(11, 11), items=MISREAD)
+    )
+    assert third not in (order, second)
+    assert not reconcile(data, _nov(11, 12)).removed
+    assert len(data.parcels) == 3
+
+
+def test_parser_items_still_keep_a_shipment_apart() -> None:
+    """Other items that a parser read keep the shipment from the order."""
+    data = ParcelsData()
+    order = _perfume_order(data)
+    shipped = _apply(
+        data,
+        _perfumery(
+            "msg:s1#0",
+            MailKind.SHIPPED,
+            _nov(11, 9),
+            items=MISREAD,
+            source=Source.PARSER,
+        ),
+    )
+    assert shipped != order
+    assert not reconcile(data, _nov(11, 10)).removed
+
+
+@pytest.mark.parametrize("source", [Source.PARSER, Source.AI])
+def test_repair_joins_a_stored_ai_shipment_to_the_orders_only_parcel(
+    source: Source,
+) -> None:
+    """A shipment that earlier versions kept apart by its AI items joins."""
+    data = ParcelsData()
+    order = _perfume_order(data, source)
+    alone = ParcelsData()
+    shipped = _apply(
+        alone,
+        _perfumery(
+            "msg:s1#0", MailKind.SHIPPED, _nov(11, 9), items=MISREAD, number=CTT_1
+        ),
+    )
+    data.parcels.update(alone.parcels)
+
+    changed = repair_store(data, _nov(12, 8), since=REPAIR_VERSION)
+
+    assert list(data.parcels) == [shipped]
+    assert shipped in changed
+    parcel = data.parcels[shipped]
+    assert set(parcel.origins) == {"msg:o1#0", "msg:s1#0"}
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.reason == REASON_SAME_ORDER
+    assert order not in data.parcels
+
+
+def test_repair_drops_fragment_items() -> None:
+    """Pieces of promotions that the local AI gave as items go.
+
+    Only the local AI's items change. Answers under review lose them too;
+    a fill that offered only them goes.
+    """
+    data = ParcelsData()
+    order = _perfume_order(data, Source.AI)
+    other = ParcelsData()
+    shipped = _apply(
+        other,
+        _perfumery(
+            "msg:s1#0",
+            MailKind.SHIPPED,
+            _nov(11, 9),
+            items=(PERFUME, "Recomende"),
+            source=Source.PARSER,
+        ),
+    )
+    data.parcels.update(other.parcels)
+    merge_by_hand(data, order, [shipped], _nov(11, 10))
+    (pid,) = data.parcels
+    data.parcels[pid].origins["msg:o1#0"].items = (PERFUME, CREAM, *FRAGMENTS)
+    data.parcels[pid].touch(_nov(11, 10))
+    answer = Suggestion(
+        kind=MailKind.SHIPPED,
+        merchant=PERFUMERY,
+        order_numbers=(PERFUMERY_ORDER,),
+        items=(PERFUME, "Recomende", "e ganhe"),
+    )
+    only_fragments = Suggestion(kind=MailKind.SHIPPED, items=FRAGMENTS)
+    data.review = {
+        "r1": _answer("r1", answer),
+        "r2": _answer("r2", only_fragments, fill=True),
+        "r3": _answer("r3", replace(only_fragments, carrier="ctt"), fill=True),
+        "r4": _answer("r4", answer, source=Source.PARSER),
+    }
+
+    changed = repair_store(data, _nov(12, 8), since=5)
+
+    assert pid in changed
+    parcel = data.parcels[pid]
+    assert parcel.origins["msg:o1#0"].items == (PERFUME, CREAM)
+    assert parcel.origins["msg:s1#0"].items == (PERFUME, "Recomende")
+    assert set(data.review) == {"r1", "r3", "r4"}
+    assert data.review["r1"].suggestion == replace(answer, items=(PERFUME,))
+    assert data.review["r1"].notes == ("item_fragment",)
+    assert data.review["r3"].suggestion == Suggestion(
+        kind=MailKind.SHIPPED, carrier="ctt"
+    )
+    assert data.review["r4"].suggestion == answer
+    assert data.engine[FRAGMENT_REPAIR_KEY] == {"parcels": 1, "answers": 3}
+    assert repair_store(data, _nov(12, 9), since=REPAIR_VERSION) == set()
 
 
 def test_repair_joins_the_delivery_to_the_package_open_then() -> None:
@@ -5887,6 +6148,204 @@ def test_amazon_tracking_keeps_the_named_carrier(
         "contradicted": 0,
         "undone": 0,
     }
+
+
+# Before Amazon's tracking tells a delivery, a shipment's scans repeat those of
+# the package carrying it: here, the carrier's hub, reached and left.
+UPS_2 = "1Z999AA10123456793"
+UPS_3 = "1Z999AA10987654328"
+HUB_IN = _jun(8, 13, 11)
+HUB_OUT = _jun(9, 2, 48)
+JUNE_9 = date(2026, 6, 9)
+UPS_DELIVERED = "Delivered, Vila Exemplo, , Portugal"
+
+
+def _via_hub(*times: datetime) -> tuple[ParcelEvent, ...]:
+    """Amazon's tracking of a shipment at the carrier's hub."""
+    label = "o pedido passou por uma instalação da transportadora, Herne-Norte, DE"
+    return tuple(
+        _scan(time, ParcelStatus.IN_TRANSIT, label)
+        for time in times or (HUB_IN, HUB_OUT)
+    )
+
+
+def _ups_scans(
+    *times: datetime, place: str | None = "Herne-Nord"
+) -> tuple[ParcelEvent, ...]:
+    """UPS's own scans of its package, in its words, as the Parcel app shows."""
+    label = f"Facility scan, {place}, , Germany" if place else "Facility scan"
+    return tuple(
+        _scan(time, ParcelStatus.IN_TRANSIT, label)
+        for time in times or (HUB_IN, HUB_OUT)
+    )
+
+
+def _ups_box(data: ParcelsData, key: int, number: str, *events: ParcelEvent) -> str:
+    """UPS's e-mail about a package, naming no shop, and its own tracking."""
+    mail = f"msg:u{key}#0"
+    box = _apply(
+        data,
+        contribution(
+            mail,
+            kind=MailKind.IN_TRANSIT,
+            time=_jun(7, 15),
+            carrier="ups",
+            number=number,
+            label="ups.com",
+        ),
+    )
+    tracking = _parcel_app(
+        f"u{key}", mail, events or _ups_scans(), carrier="ups", tracking_number=number
+    )
+    assert _apply(data, tracking) == box
+    return box
+
+
+def _on_its_way(data: ParcelsData, *events: ParcelEvent) -> str:
+    return _shipment(data, 6, ORDER_3, SHIPMENT_6, _jun(8, 9), *(events or _via_hub()))
+
+
+@pytest.mark.parametrize("place", ["Herne-Nord", None])
+def test_amazon_tracking_links_a_shipment_on_its_way(place: str | None) -> None:
+    """Before its delivery, a shipment joins the package repeating two scans.
+
+    The carrier names the place in its own words, or not at all. Undone, the
+    shipment isn't linked again.
+    """
+    data = ParcelsData()
+    sixth = _on_its_way(data)
+    box = _ups_box(data, 1, UPS_2, *_ups_scans(place=place))
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert result.removed == {sixth}
+    assert result.suggestions == []
+    assert _linked(data.parcels[box])
+    assert data.parcels[box].state.amazon_shipment_ids == (SHIPMENT_6,)
+    links = {**NO_LINKS, "made": 1}
+    assert data.engine[AMAZON_LINKS_KEY] == links
+    assert not reconcile(data, _jun(9, 12, 30)).removed
+
+    undo_auto_merge(data, box, _jun(9, 13))
+    again = reconcile(data, _jun(9, 13, 30))
+
+    assert not again.removed
+    assert again.suggestions == []
+    assert len(data.parcels) == 2
+    assert not any(_linked(parcel) for parcel in data.parcels.values())
+    assert data.engine[AMAZON_LINKS_KEY] == links
+
+
+VAN = _jun(10, 7, 12)
+
+
+@pytest.mark.parametrize(
+    ("amazon", "own"),
+    [
+        # One scan agrees.
+        (_via_hub(), _ups_scans(HUB_IN)),
+        # Two of Amazon's minutes agree with one of the carrier's.
+        (_via_hub(HUB_IN, HUB_IN + timedelta(minutes=1)), _ups_scans(HUB_IN)),
+        # Times at local midnight give only the day.
+        (_via_hub(HUB_IN, _jun(8, 23)), _ups_scans(HUB_IN, _jun(8, 23))),
+        # The van leaving: a van takes many packages.
+        (
+            (*_via_hub(HUB_IN), _scan(VAN, ParcelStatus.OUT_FOR_DELIVERY, VAN_OUT)),
+            (
+                *_ups_scans(HUB_IN),
+                _scan(VAN, ParcelStatus.OUT_FOR_DELIVERY, "Out For Delivery Today"),
+            ),
+        ),
+        # Another place.
+        (_via_hub(), _ups_scans(place="Dortmund")),
+        # Delivered hours before Amazon's latest news.
+        (
+            _via_hub(HUB_IN, HUB_OUT, _jun(10, 1, 41)),
+            (
+                *_ups_scans(),
+                _scan(_jun(9, 9, 27), ParcelStatus.DELIVERED, UPS_DELIVERED),
+            ),
+        ),
+    ],
+)
+def test_amazon_tracking_on_its_way_needs_two_scans(
+    amazon: tuple[ParcelEvent, ...], own: tuple[ParcelEvent, ...]
+) -> None:
+    """A package takes a shipment on its way only when two scans agree."""
+    data = ParcelsData()
+    _on_its_way(data, *amazon)
+    box = _ups_box(data, 1, UPS_2, *own)
+
+    result = reconcile(data, _jun(10, 12))
+
+    assert data.engine[AMAZON_LINKS_KEY] == NO_LINKS
+    assert all(s.reason != REASON_AMAZON_TRACKING for s in result.suggestions)
+    assert not _linked(data.parcels[box])
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_amazon_tracking_suggests_packages_travelling_together(both: bool) -> None:
+    """Packages travelling together repeat a shipment's scans: none is chosen.
+
+    Each package repeating two is suggested, even when another of the
+    carrier's repeats only one.
+    """
+    data = ParcelsData()
+    sixth = _on_its_way(data)
+    first = _ups_box(data, 1, UPS_2)
+    second = _ups_box(data, 2, UPS_3, *(_ups_scans() if both else _ups_scans(HUB_IN)))
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert {
+        (s.parcel_id, s.candidates, s.reason, s.day) for s in result.suggestions
+    } == {
+        (box, (sixth,), REASON_AMAZON_TRACKING, JUNE_9)
+        for box in ((first, second) if both else (first,))
+    }
+    assert data.engine[AMAZON_LINKS_KEY] == {**NO_LINKS, "ambiguous": int(both)}
+
+
+def test_amazon_tracking_suggests_shipments_on_their_way_in_one_package() -> None:
+    """Two shipments repeating one package's scans may be in other packages."""
+    data = ParcelsData()
+    fifth = _shipment(data, 5, ORDER_1, SHIPMENT_5, _jun(8, 9), *_via_hub())
+    sixth = _on_its_way(data)
+    box = _ups_box(data, 1, UPS_2)
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert {(s.parcel_id, s.candidates) for s in result.suggestions} == {
+        (box, (fifth,)),
+        (box, (sixth,)),
+    }
+    assert data.engine[AMAZON_LINKS_KEY] == {**NO_LINKS, "ambiguous": 2}
+
+
+@pytest.mark.parametrize("busy", ["delivered", "carrying"])
+def test_amazon_tracking_only_suggests_a_busy_package(busy: str) -> None:
+    """A shipment on its way is only suggested for a package already delivered,
+    or carrying another shipment."""
+    data = ParcelsData()
+    if busy == "delivered":
+        came = _scan(_jun(9, 9, 27), ParcelStatus.DELIVERED, UPS_DELIVERED)
+        box = _ups_box(data, 1, UPS_2, *_ups_scans(), came)
+    else:
+        box = _ups_box(data, 1, UPS_2)
+        _shipment(data, 5, ORDER_1, SHIPMENT_5, _jun(8, 9), *_via_hub())
+        reconcile(data, _jun(9, 11))
+        assert _linked(data.parcels[box])
+    sixth = _on_its_way(data)
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert [(s.parcel_id, s.candidates) for s in result.suggestions] == [
+        (box, (sixth,))
+    ]
+    assert data.engine[AMAZON_LINKS_KEY]["made"] == int(busy == "carrying")
 
 
 # --- Guesses and private parcels ------------------------------------------------

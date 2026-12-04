@@ -1156,6 +1156,53 @@ async def test_undated_delivery_waits_for_a_dated_report(
         assert fired == []
 
 
+async def test_a_later_scan_takes_back_an_emails_delivery(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+) -> None:
+    """Parcel's scan of the e-mail's number, timed well after it, takes it back.
+
+    The e-mail's delivery was a hand-over to a partner worded as one: the
+    parcel goes back on its way. The carrier's own delivery is the news then.
+    """
+    add_parcel(engine, "a", kind=MailKind.DELIVERED, age=timedelta(hours=2))
+    await hass.async_block_till_done()
+    fired = capture_news(hass)
+    parcel_app.deliveries = [delivery(events=(("In transit", "2026-11-17 09:05:00"),))]
+
+    await read(hass, freezer, parcel_app)
+
+    parcel = holder(engine)
+    assert parcel is not None
+    state = parcel.state
+    assert state.status is ParcelStatus.IN_TRANSIT
+    assert state.delivered_at is None
+    assert len(state.held_deliveries) == 1
+    assert fired == [(EVENT_STATUS_CHANGED, ParcelStatus.IN_TRANSIT.value)]
+
+    parcel_app.deliveries = [
+        delivery(
+            status=0,
+            events=(
+                ("Delivered", "2026-11-17 12:40:00"),
+                ("In transit", "2026-11-17 09:05:00"),
+            ),
+        )
+    ]
+    freezer.move_to(at(17, 12, 45))
+    await read(hass, freezer, parcel_app, after=timedelta(0))
+
+    state = parcel.state
+    assert state.status is ParcelStatus.DELIVERED
+    assert state.delivered_at == at(17, 12, 40)
+    assert fired[1:] == [
+        (EVENT_STATUS_CHANGED, ParcelStatus.DELIVERED.value),
+        (EVENT_DELIVERED, ParcelStatus.DELIVERED.value),
+    ]
+
+
 async def test_day_only_delivery_stays_on_its_day(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,

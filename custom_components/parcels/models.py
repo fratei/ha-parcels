@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from functools import lru_cache
 import logging
@@ -49,6 +49,7 @@ from .parsers.senders import (
 from .parsers.tracking import (
     detect_carrier,
     normalize_tracking_number,
+    number_key_text,
     paack_stem,
     tracking_url,
 )
@@ -958,6 +959,9 @@ class ParcelState:
     # adding it again under the order's number stays its tracking number.
     typed_number: str | None = None
     typed_order: bool = False
+    # The IDs of the e-mail deliveries that the carrier's tracking took back:
+    # see _held_deliveries().
+    held_deliveries: frozenset[str] = frozenset()
 
     @property
     def carrier_name(self) -> str | None:
@@ -1434,6 +1438,79 @@ def shown_items(parcel: Parcel) -> list[str]:
     return [items[index] for index in kept]
 
 
+# The trackers that follow a parcel by its tracking number.
+_TRACKER_SOURCES = frozenset({Source.SEVENTEENTRACK, Source.PARCELAPP})
+# How long after an e-mail a tracker's earlier stage must be timed to take
+# back the delivery it told: a carrier's clock or zone may be a little off.
+_CONTRADICTION_MARGIN = timedelta(minutes=30)
+
+
+def _held_deliveries(parcel: Parcel) -> frozenset[str]:
+    """Return the IDs of the e-mail deliveries the carrier's tracking took back.
+
+    An e-mail may tell a delivery that hasn't happened, such as a hand-over to
+    a partner worded as one. When a tracker following the e-mail's own number
+    later had the parcel at an earlier stage, timed well after the e-mail was
+    sent and before the tracker told a delivery itself, the e-mail's delivery
+    doesn't count. A scan timed before the e-mail is only late news. A reading
+    the user accepted in Needs review stands, as does a delivery he marked.
+    """
+    mail = [
+        event
+        for event in parcel.events
+        if event.status is ParcelStatus.DELIVERED
+        and event.source in _MAIL_SOURCES
+        and not event.inferred
+        and not event.force
+        and event.origin is not None
+    ]
+    if not mail:
+        return frozenset()
+    scans: dict[str, list[tuple[datetime, ParcelStatus]]] = {}
+    for event in parcel.events:
+        if (
+            event.source not in _TRACKER_SOURCES
+            or event.status is None
+            or event.inferred
+            or event.undated
+            or event.origin is None
+            or (origin := parcel.origins.get(event.origin)) is None
+            or not origin.tracking_number
+        ):
+            continue
+        number = number_key_text(origin.tracking_number)
+        scans.setdefault(number, []).append((event.time, event.status))
+    # For each number, the last time the tracker had the parcel on its way,
+    # up to its own delivery: what follows that is a return or an aside.
+    on_way: dict[str, datetime] = {}
+    rank = STATUS_RANK[ParcelStatus.DELIVERED]
+    for number, times in scans.items():
+        delivered = min(
+            (at for at, status in times if status is ParcelStatus.DELIVERED),
+            default=None,
+        )
+        if last := max(
+            (
+                at
+                for at, status in times
+                if STATUS_RANK[status] < rank and (delivered is None or at < delivered)
+            ),
+            default=None,
+        ):
+            on_way[number] = last
+    if not on_way:
+        return frozenset()
+    held: set[str] = set()
+    for event in mail:
+        origin = parcel.origins.get(event.origin) if event.origin else None
+        if origin is None or origin.confirmed or not origin.tracking_number:
+            continue
+        last = on_way.get(number_key_text(origin.tracking_number))
+        if last is not None and last > origin.time + _CONTRADICTION_MARGIN:
+            held.add(event.id)
+    return frozenset(held)
+
+
 def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     """Compute the current state of a parcel from its origins and events.
 
@@ -1618,9 +1695,12 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     # The days to collect it that came back with it, while they show.
     restored: Eta | None = None
     timeline: list[TimelineEntry] = []
+    taken_back = _held_deliveries(parcel)
     for event in sorted(parcel.events, key=_event_sort_key):
         key = _event_sort_key(event)
         accepted, new_status = _accepts(status, event)
+        if event.id in taken_back:
+            accepted, new_status = False, status
         refusal = (
             accepted
             and (status, new_status) in _NEWS_ONLY_STEPS
@@ -2020,6 +2100,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         status_reported=status_reported and status_time is not None,
         typed_number=typed_number,
         typed_order=typed_order,
+        held_deliveries=taken_back,
     )
 
 

@@ -15,6 +15,7 @@ from custom_components.parcels.ai.validate import (
     NOTE_CODE_FROM_TEXT,
     NOTE_ETA_DROPPED_FOR_KIND,
     NOTE_ETA_FROM_TEXT,
+    NOTE_ITEM_FRAGMENT,
     NOTE_ITEM_IS_NUMBER,
     NOTE_ITEM_PLACEHOLDER,
     NOTE_ITEM_RECOMMENDED,
@@ -1707,6 +1708,30 @@ def test_only_placeholder_items_leave_none() -> None:
     assert result.items == ()
     assert result.shipments[0].items == ()
     assert result.notes == (NOTE_ITEM_PLACEHOLDER,)
+
+
+def test_fragment_items_are_dropped() -> None:
+    """Pieces of a promotion or a footer given as items go; products stay."""
+    result = checked(
+        answer(
+            kind="shipped",
+            order_numbers=["EXS000000003C"],
+            items=[
+                "Eau de Parfum Exemplo Rosa, 100 ml",
+                "Testador",
+                "virtual",
+                "Recomende",
+                "e ganhe",
+                "Presentes",
+                "para compra",
+            ],
+        ),
+        "A sua encomenda EXS000000003C foi enviada. Eau de Parfum Exemplo Rosa,"
+        " 100 ml. Testador virtual. Recomende e ganhe. Presentes para compra.",
+    )
+    assert result.items == ("Eau de Parfum Exemplo Rosa, 100 ml",)
+    assert result.shipments[0].items == result.items
+    assert result.notes == (NOTE_ITEM_FRAGMENT,)
 
 
 def test_pickup_code_is_never_a_tracking_number() -> None:
