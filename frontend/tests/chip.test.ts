@@ -5,7 +5,7 @@ import { renderChip, type ChipOptions } from "../src/chip.ts";
 import type { LocaleOptions } from "../src/format.ts";
 import type { Parcel } from "../src/types.ts";
 import { makeParcel } from "./helpers.ts";
-import { renderText } from "./render.ts";
+import { listener, renderText } from "./render.ts";
 
 const GB: LocaleOptions = { language: "en-GB", hour12: false, timeZone: "Europe/Lisbon" };
 const ignore = (): void => {};
@@ -55,5 +55,65 @@ describe("renderChip", () => {
     const onTime = renderText(renderChip(parcel, { ...OPTIONS, placement: { kind: "eta", from: "2026-07-15", to: "2026-07-15" } }));
     assert.match(onTime, /<div class="chip"/);
     assert.doesNotMatch(onTime, /chip-late|Late/);
+  });
+});
+
+describe("a chip whose shop shipped without a tracking number", () => {
+  const ORDER_PAGE = "https://shop.example/orders/A100/status";
+  const awaiting = makeParcel({
+    id: "p3",
+    merchant: "Example Shop",
+    status: "shipped",
+    awaiting_number: true,
+    order_link: ORDER_PAGE,
+  });
+
+  test("has a note with the shop's order page and Add tracking number", () => {
+    const text = renderText(renderChip(awaiting, { ...OPTIONS, onAddNumber: ignore }));
+    assert.match(
+      text,
+      /<div class="merge-note" data-awaiting-number> <ha-icon icon="mdi:barcode-off" aria-hidden="true"><\/ha-icon> <span class="merge-label">No tracking number from the shop<\/span>/,
+    );
+    assert.ok(
+      text.includes(
+        `<a class="link-btn" href="${ORDER_PAGE}" target="_blank" rel="noopener noreferrer" aria-label="Open the order page of Example Shop (opens in a new tab)">Open order page</a>`,
+      ),
+    );
+    assert.match(text, /<button type="button" class="link-btn" aria-label="Add a tracking number to Example Shop"> Add tracking number <\/button>/);
+    assert.match(text, /aria-label="Example Shop, carrier not known yet, Shipped, no tracking number from the shop"/);
+  });
+
+  test("its Add tracking number opens that package's number form", () => {
+    const opened: [string, unknown][] = [];
+    const chip = renderChip(awaiting, {
+      ...OPTIONS,
+      onAddNumber: (parcel, opener) => opened.push([parcel.id, opener]),
+    });
+    const add = listener(chip, "Add a tracking number to Example Shop");
+    assert.equal(typeof add, "function");
+    const button = { name: "add" };
+    (add as (event: unknown) => void)({ currentTarget: button });
+    assert.deepEqual(opened, [["p3", button]]);
+  });
+
+  test("links only to a safe order page, and offers Add only where the card handles it", () => {
+    for (const order_link of [null, "javascript:alert(1)"]) {
+      const text = renderText(renderChip({ ...awaiting, order_link }, { ...OPTIONS, onAddNumber: ignore }));
+      assert.match(text, /No tracking number from the shop/);
+      assert.doesNotMatch(text, /<a |Open order page/);
+      assert.match(text, /Add tracking number/);
+    }
+    const text = renderText(renderChip(awaiting, OPTIONS));
+    assert.match(text, /No tracking number from the shop/);
+    assert.doesNotMatch(text, /Add tracking number/);
+  });
+
+  test("has no note once it has a number, nor on someone's private parcel", () => {
+    const numbered = { ...awaiting, awaiting_number: false, tracking_number: "1Z999AA10123456784" };
+    const restricted = { ...awaiting, restricted: true };
+    for (const parcel of [numbered, restricted]) {
+      const text = renderText(renderChip(parcel, { ...OPTIONS, onAddNumber: ignore }));
+      assert.doesNotMatch(text, /data-awaiting-number|No tracking number|no tracking number|Open order page/);
+    }
   });
 });

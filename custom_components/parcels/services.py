@@ -160,7 +160,7 @@ def visible_parcel(
     return parcel
 
 
-def _key_check(engine: ParcelsEngine, viewer: Viewer | None) -> KeyCheck | None:
+def key_check(engine: ParcelsEngine, viewer: Viewer | None) -> KeyCheck | None:
     """Return a check that refuses keys of private parcels the caller can't see.
 
     Parcels with the same tracking number, shipment reference, order or
@@ -191,7 +191,7 @@ async def _async_add(call: ServiceCall) -> ServiceResponse:
         merchant=call.data.get(ATTR_MERCHANT),
         private=call.data[ATTR_PRIVATE],
         owners=sorted(viewer.persons) if viewer is not None else (),
-        check=_key_check(engine, viewer),
+        check=key_check(engine, viewer),
     )
     return {ATTR_PARCEL_ID: parcel_id}
 
@@ -202,7 +202,7 @@ async def _async_update(call: ServiceCall) -> None:
     parcel_id = call.data[ATTR_PARCEL_ID]
     visible_parcel(engine, viewer, parcel_id)
     changes = {key: value for key, value in call.data.items() if key != ATTR_PARCEL_ID}
-    engine.update(parcel_id, changes, check=_key_check(engine, viewer))
+    engine.update(parcel_id, changes, check=key_check(engine, viewer))
 
 
 def _parcel_service(

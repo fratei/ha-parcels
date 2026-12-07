@@ -42,6 +42,7 @@ from .engine import MailboxRuntime, ParcelsEngine, get_engine
 from .mail.oauth import async_create_entry_client
 from .notifier import Notifier
 from .parcelapp.sync import ParcelAppSync
+from .reminders import NumberReminders
 from .services import async_setup_services
 from .seventeentrack import SeventeenTrackSync
 from .store import ParcelsStore
@@ -121,12 +122,14 @@ async def _async_setup_hub(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Whatever fails once the engine runs stops it, and what it started.
     try:
         notifier = engine.notifier = Notifier(hass, entry, engine)
+        reminders = engine.reminders = NumberReminders(hass, entry, engine)
         tracker = engine.tracker = SeventeenTrackSync(engine)
         parcelapp = engine.parcelapp = ParcelAppSync(engine)
         entry.runtime_data = engine
         await hass.config_entries.async_forward_entry_setups(entry, HUB_PLATFORMS)
         forwarded = True
         await notifier.async_start()
+        await reminders.async_start()
         tracker.async_start()
         parcelapp.async_start()
     except BaseException:
@@ -155,6 +158,8 @@ async def _async_hub_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
         engine.parcelapp.reconfigure()
     if engine.notifier is not None:
         engine.notifier.async_parcels_changed()
+    if engine.reminders is not None:
+        engine.reminders.async_parcels_changed()
     async_dispatcher_send(hass, SIGNAL_DATA_UPDATED)
 
 
@@ -176,6 +181,8 @@ async def _async_stop_engine(engine: ParcelsEngine) -> None:
         await engine.tracker.async_stop()
     if engine.parcelapp is not None:
         await engine.parcelapp.async_stop()
+    if engine.reminders is not None:
+        await engine.reminders.async_stop()
     if engine.notifier is not None:
         await engine.notifier.async_stop()
     await engine.async_stop()

@@ -11,6 +11,7 @@ import { RETURN_COLOR, RETURN_ICON, describeReturn, isReturnDone, returnStateLin
 import { statusColor } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { CustomerReturn, Parcel } from "./types.ts";
+import { safeHttpsUrl } from "./url.ts";
 
 export interface ChipOptions {
   locale: LocaleOptions;
@@ -34,6 +35,8 @@ export interface ChipOptions {
   onKeepMerge: (parcel: Parcel) => void;
   onUndoInferred: (parcel: Parcel) => void;
   onKeepInferred: (parcel: Parcel) => void;
+  /** Opens the form for the tracking number of a package the shop shipped without one. */
+  onAddNumber?: (parcel: Parcel, opener: HTMLElement) => void;
 }
 
 /**
@@ -136,6 +139,40 @@ function renderInferredNote(
   );
 }
 
+/**
+ * The shop shipped the package without a tracking number: a link to the
+ * shop's order page (only its owners get it) and a button to add the number.
+ */
+function renderAwaitingNote(parcel: Parcel, subject: NoteSubject, options: ChipOptions): TemplateResult {
+  const { title } = subject;
+  const link = safeHttpsUrl(parcel.order_link);
+  const onAddNumber = options.onAddNumber;
+  return html`<div class="merge-note" data-awaiting-number>
+    <ha-icon icon="mdi:barcode-off" aria-hidden="true"></ha-icon>
+    <span class="merge-label">${STRINGS.awaitingNumber}</span>
+    ${link
+      ? html`<a
+          class="link-btn"
+          href=${link}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label=${`${fmt(STRINGS.openOrderPageLabel, { title })} ${STRINGS.opensInNewTab}`}
+          >${STRINGS.openOrderPage}</a
+        >`
+      : nothing}
+    ${onAddNumber
+      ? html`<button
+          type="button"
+          class="link-btn"
+          aria-label=${fmt(STRINGS.addTrackingNumberLabel, { title })}
+          @click=${(event: MouseEvent) => onAddNumber(parcel, event.currentTarget as HTMLElement)}
+        >
+          ${STRINGS.addTrackingNumber}
+        </button>`
+      : nothing}
+  </div>`;
+}
+
 /** Keeps an empty line's height, so every chip has three lines. */
 const BLANK = "\u00a0";
 
@@ -143,7 +180,8 @@ const BLANK = "\u00a0";
  * A parcel coloured by its status, on three lines: the seller; the carrier,
  * window and PIN; the items. Then the "AI" badge, a lock when private, a hint
  * when only the details hold a PIN and the auto-merge and inferred-delivery
- * notes. Packages of one shipment show as one
+ * notes, and the note of a package the shop shipped without a tracking
+ * number. Packages of one shipment show as one
  * box with their count and a note per package. Tapping it opens the details
  * (of the box's first package); restricted parcels (another user's private
  * ones) aren't interactive.
@@ -244,7 +282,9 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
       const subject = noteSubject(member, title, inBox);
       return html`${member.auto_merged ? renderMergeNote(member, subject, options) : nothing}${member.inferred
         ? renderInferredNote(member, subject, options)
-        : nothing}`;
+        : nothing}${member.awaiting_number && !member.restricted
+          ? renderAwaitingNote(member, subject, options)
+          : nothing}`;
     })}
   </div>`;
 }

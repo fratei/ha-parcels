@@ -57,6 +57,8 @@ async def async_get_config_entry_diagnostics(
         result["engine"] = runtime.diagnostics() if runtime.started else None
         notifier = getattr(runtime, "notifier", None)
         result["notifications"] = notifier.diagnostics() if notifier else None
+        reminders = getattr(runtime, "reminders", None)
+        result["number_reminders"] = reminders.diagnostics() if reminders else None
         tracker = getattr(runtime, "tracker", None)
         result["seventeentrack"] = tracker.diagnostics() if tracker else None
         sync = getattr(runtime, "parcelapp", None)

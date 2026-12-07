@@ -85,8 +85,13 @@ import { baseStyles, dialogStyles } from "./styles.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type { CustomerReturn, Parcel, ParcelDetails, Snapshot, TimelineEntry } from "./types.ts";
 
-type Mode = "view" | "date" | "merge" | "split" | "archive";
+type Mode = "view" | "date" | "number" | "merge" | "split" | "archive";
 type CopyState = "idle" | "copied" | "failed";
+
+/** How `open` shows the parcel: `mode: "number"` starts on the form for its tracking number. */
+export interface DetailsOpenOptions {
+  mode?: "number";
+}
 
 const RESTORE_NOTICES: Record<RestoreOutcome["notice"], string> = {
   restored: STRINGS.restoredNotice,
@@ -133,6 +138,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _copyState: { state: true },
     _dateForm: { state: true },
     _formError: { state: true },
+    _numberForm: { state: true },
+    _numberMissing: { state: true },
     _mergeTarget: { state: true },
     _mergeQuery: { state: true },
     _mergeOlder: { state: true },
@@ -151,6 +158,12 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     baseStyles,
     dialogStyles,
     css`
+      .alert-buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
       .merge-list {
         display: flex;
         flex-direction: column;
@@ -420,6 +433,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   declare private _dateForm: DateForm;
   /** The validation problem of the date form. */
   declare private _formError: FormProblem | null;
+  /** The tracking number being typed, for a parcel the shop sent without one. */
+  declare private _numberForm: string;
+  /** Save was pressed with no tracking number. */
+  declare private _numberMissing: boolean;
   declare private _mergeTarget: string;
   declare private _mergeQuery: string;
   /** Whether the merge picker shows archived and long-closed parcels. */
@@ -466,6 +483,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._copyState = "idle";
     this._dateForm = EMPTY_DATE_FORM;
     this._formError = null;
+    this._numberForm = "";
+    this._numberMissing = false;
     this._mergeTarget = "";
     this._mergeQuery = "";
     this._mergeOlder = false;
@@ -480,14 +499,23 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._settledMerge = null;
   }
 
-  /** Opens the dialog for a parcel; `returnFocus` runs when it closes. */
-  async open(parcelId: string, returnFocus: ReturnFocus | null = null): Promise<void> {
+  /**
+   * Opens the dialog for a parcel, on the form for its tracking number with
+   * `mode: "number"` (not for someone else's private parcel); `returnFocus`
+   * runs when it closes.
+   */
+  async open(
+    parcelId: string,
+    returnFocus: ReturnFocus | null = null,
+    options: DetailsOpenOptions = {},
+  ): Promise<void> {
     this._parcelId = parcelId;
     this._details = null;
     this._loadError = null;
-    this._mode = "view";
+    this._mode = options.mode === "number" && this._parcel?.restricted !== true ? "number" : "view";
     this._copyState = "idle";
     this._formError = null;
+    this._resetNumber();
     this._pendingPrivate = null;
     this._checkRun += 1;
     this._checking = false;
@@ -495,6 +523,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._resetOrigins();
     void this._load();
     await this.showDialog(returnFocus);
+    if (this.isOpen && this._mode === "number") {
+      this.focusInDialog("[data-first]");
+    }
   }
 
   /** Shows another package of the same shipment in the open dialog. */
@@ -509,11 +540,17 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._mode = "view";
     this._copyState = "idle";
     this._formError = null;
+    this._resetNumber();
     this._pendingPrivate = null;
     this._checkStatus = null;
     this._resetOrigins();
     void this._load();
     void this.focusAfterRender("[data-current-package]");
+  }
+
+  private _resetNumber(): void {
+    this._numberForm = "";
+    this._numberMissing = false;
   }
 
   /** Another parcel is shown: its "E-mails" section starts closed, without a notice. */
@@ -531,6 +568,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._loading = false;
     this._loadError = null;
     this._mode = "view";
+    this._resetNumber();
     this._pendingPrivate = null;
     this._checkRun += 1;
     this._checking = false;
@@ -731,6 +769,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     switch (this._mode) {
       case "date":
         return this._renderDateForm();
+      case "number":
+        return this._renderNumberForm();
       case "merge":
         return this._renderMerge(parcel);
       case "split":
@@ -774,6 +814,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       ${!restricted && parcel.auto_merged ? this._renderMergeNotice(parcel) : nothing}
       ${!restricted && parcel.inferred ? this._renderInferredNotice(parcel) : nothing}
       ${!restricted && parcel.delivered_by_hand ? this._renderHandNotice(parcel) : nothing}
+      ${!restricted && parcel.awaiting_number ? this._renderAwaitingNotice(parcel) : nothing}
       ${!restricted && parcel.provisional
         ? html`<p class="hint">${STRINGS.provisionalHint}</p>`
         : nothing}
@@ -1081,6 +1122,43 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     </div>`;
   }
 
+  /**
+   * A shop's shipped e-mail came without a tracking number: the shop's order
+   * page (only its owners get the link), and the form to add the number.
+   */
+  private _renderAwaitingNotice(parcel: Parcel): TemplateResult {
+    const title = parcelTitle(parcel);
+    const link = safeHttpsUrl(parcel.order_link);
+    return html`<div class="alert" data-awaiting-number>
+      <ha-icon icon="mdi:barcode-off" aria-hidden="true"></ha-icon>
+      <div class="grow">
+        <span>${link ? STRINGS.awaitingNumberNotice : STRINGS.awaitingNumberNoLinkNotice}</span>
+        <div class="alert-buttons">
+          ${link
+            ? html`<a
+                class="btn"
+                href=${link}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label=${`${fmt(STRINGS.openOrderPageLabel, { title })} ${STRINGS.opensInNewTab}`}
+              >
+                ${STRINGS.openOrderPage}<ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
+              </a>`
+            : nothing}
+          <button
+            type="button"
+            class="btn"
+            data-mode="number"
+            aria-label=${fmt(STRINGS.addTrackingNumberLabel, { title })}
+            @click=${this._addNumber}
+          >
+            ${STRINGS.addTrackingNumber}
+          </button>
+        </div>
+      </div>
+    </div>`;
+  }
+
   private _renderFacts(parcel: Parcel): TemplateResult {
     const locale = this.locale;
     const eta = etaRange(parcel);
@@ -1317,6 +1395,34 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     </form>`;
   }
 
+  /** The tracking number for a parcel the shop sent without one; the carrier comes from it. */
+  private _renderNumberForm(): TemplateResult {
+    const missing = this._numberMissing;
+    return html`<form id="number-form" novalidate @submit=${this._saveNumber}>
+      <label class="field">
+        <span class="field-label">${STRINGS.fieldTrackingNumber}</span>
+        <input
+          name="tracking_number"
+          required
+          autocomplete="off"
+          autocapitalize="characters"
+          spellcheck="false"
+          data-first
+          .value=${live(this._numberForm)}
+          aria-invalid=${missing ? "true" : "false"}
+          aria-describedby=${missing ? "number-error number-hint" : "number-hint"}
+          @input=${this._onNumberInput}
+        />
+      </label>
+      <p class="hint" id="number-hint">${STRINGS.addTrackingNumberHint}</p>
+      ${missing
+        ? html`<div class="alert error" id="number-error" role="alert">
+            <span class="grow">${STRINGS.trackingRequired}</span>
+          </div>`
+        : nothing}
+    </form>`;
+  }
+
   private _renderMerge(parcel: Parcel): TemplateResult {
     const { pool, shown, target } = this._mergeChoice(parcel);
     const total = pool.likely.length + pool.older.length;
@@ -1463,9 +1569,15 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     </button>`;
     switch (this._mode) {
       case "date":
+      case "number":
         return html`<div class="dialog-actions">
           ${cancel}
-          <button type="submit" form="date-form" class="btn primary" aria-disabled=${busy}>
+          <button
+            type="submit"
+            form=${`${this._mode}-form`}
+            class="btn primary"
+            aria-disabled=${busy}
+          >
             ${STRINGS.save}
           </button>
         </div>`;
@@ -1575,6 +1687,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._mode = "view";
     this._error = null;
     this._formError = null;
+    this._resetNumber();
     void this.focusAfterRender(`[data-mode="${previous}"]`);
   }
 
@@ -1582,6 +1695,11 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const parcel = this._parcel;
     this._dateForm = parcel ? parcelToDateForm(parcel) : EMPTY_DATE_FORM;
     this._setMode("date");
+  }
+
+  private _addNumber(): void {
+    this._resetNumber();
+    this._setMode("number");
   }
 
   private _startMerge(): void {
@@ -1754,6 +1872,40 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     }
     const data = dateFormToUpdate(parcel.id, form);
     this._parcelService("update", data, () => this._backToView());
+  }
+
+  private _onNumberInput(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    this._numberForm = input.value;
+    if (this._numberMissing && input.value.trim()) {
+      this._numberMissing = false;
+    }
+  }
+
+  /**
+   * Sets the tracking number as the parcels.update service does for any
+   * parcel: the carrier comes from it, and a parcel with the same number
+   * joins this one.
+   */
+  private _saveNumber(event: Event): void {
+    event.preventDefault();
+    if (!this._parcel || this._busy) {
+      return;
+    }
+    const number = this._numberForm.trim();
+    if (!number) {
+      this._numberMissing = true;
+      void this.focusAfterRender('[name="tracking_number"]');
+      return;
+    }
+    this._parcelService("update", { tracking_number: number }, () => this._numberSaved());
+  }
+
+  /** Back to the parcel, which shows its number once the next snapshot has it. */
+  private _numberSaved(): void {
+    this._mode = "view";
+    this._resetNumber();
+    void this.focusAfterRender('[data-mode="date"]');
   }
 
   /**

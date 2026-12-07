@@ -375,3 +375,47 @@ describe("dismissing the card's error message", () => {
     assert.equal((await dismissed(false)).focused, null);
   });
 });
+
+describe("Add tracking number on a card", () => {
+  const AWAITING = {
+    merchant: "Example Shop",
+    status: "shipped" as const,
+    awaiting_number: true,
+    order_link: "https://shop.example/orders/A100/status",
+  };
+
+  /** Clicks the chip's Add tracking number; what the card asked the details dialog to open. */
+  function added(card: WeekHost): unknown[][] {
+    const opened: unknown[][] = [];
+    const details = {
+      open: async (...args: unknown[]) => {
+        opened.push(args);
+      },
+    };
+    card.renderRoot = {
+      querySelector: (selector: string) => (selector === "parcels-details-dialog" ? details : null),
+    };
+    const add = listener(card.render(), "Add a tracking number to Example Shop");
+    assert.equal(typeof add, "function");
+    (add as (event: unknown) => void)({ currentTarget: { isConnected: true, focus: () => {} } });
+    return opened;
+  }
+
+  test("opens the package's details on the number form, on the week and on the list", () => {
+    const week = weekCard([expectedOn("n1", TODAY, AWAITING)]);
+    const list = new ParcelsListCard() as unknown as WeekHost;
+    list._snapshots.snapshot = {
+      ...normalizeSnapshot({ settings: { today: TODAY, time_zone: "Europe/Lisbon" } }),
+      parcels: [makeParcel({ id: "n2", ...AWAITING })],
+    };
+    for (const [card, id] of [
+      [week, "n1"],
+      [list, "n2"],
+    ] as const) {
+      const opened = added(card);
+      assert.equal(opened.length, 1);
+      assert.equal(opened[0]?.[0], id);
+      assert.deepEqual(opened[0]?.[2], { mode: "number" });
+    }
+  });
+});

@@ -237,6 +237,8 @@ describe("normalizeParcel", () => {
       ordered_at: "2026-07-10T09:00:00+00:00",
       shipped_at: "2026-07-12T09:00:00+00:00",
       amazon_tracking: { delivered: "2026-07-14T09:27:00+00:00", timeless: true, place: "Vila Exemplo" },
+      awaiting_number: true,
+      order_link: "https://shop.example.com/order/1?customer=2",
     });
     assert.deepEqual(normalizeParcel(JSON.parse(JSON.stringify(parcel))), parcel);
   });
@@ -296,6 +298,8 @@ describe("normalizeParcel", () => {
       collect_by: 20260721,
       left_at: "with the cat",
       amazon_tracking: { delivered: 5, timeless: true, place: "Vila Exemplo" },
+      awaiting_number: "yes",
+      order_link: "javascript:alert(1)",
     });
     assert.ok(parcel);
     assert.equal(parcel.status, "teleported");
@@ -329,6 +333,11 @@ describe("normalizeParcel", () => {
     );
     assert.equal(normalizeParcel({ id: "p1", amazon_tracking: "2026-07-14" })?.amazon_tracking, null);
     assert.equal(normalizeParcel({ id: "p1", amazon_tracking: { delivered: "" } })?.amazon_tracking, null);
+    assert.equal(parcel.awaiting_number, false);
+    assert.equal(parcel.order_link, null);
+    for (const link of ["http://shop.example.com/order/1", "https://user:secret@shop.example.com/", 7, ""]) {
+      assert.equal(normalizeParcel({ id: "p1", awaiting_number: true, order_link: link })?.order_link, null);
+    }
     assert.equal(normalizeParcel({ id: "p1", collect_by: "2026-02-30" })?.collect_by, null);
     assert.equal(normalizeParcel({ id: "p1", eta_source: 3 })?.eta_source, null);
     assert.equal(normalizeParcel({ id: "p1", eta_source: "" })?.eta_source, null);

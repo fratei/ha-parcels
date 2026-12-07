@@ -610,6 +610,10 @@ class Origin:
     # Only its order put it in this package of the order: reconciling may
     # move it to another (see dedup._place_order_mail).
     by_order: bool = False
+    # The shop's order page, from an e-mail that said the order shipped
+    # without a tracking number; kept only while the parcel awaits one (see
+    # reminders.py).
+    order_link: str | None = None
 
     @property
     def added_by_hand(self) -> bool:
@@ -650,6 +654,7 @@ class Origin:
                 },
                 "by_reference": self.by_reference,
                 "by_order": self.by_order,
+                "order_link": self.order_link,
             }
         ) | {
             # Keep explicit clears of manual origins.
@@ -685,6 +690,9 @@ class Origin:
             typed_status=_typed_status(data.get("typed_status")),
             by_reference=bool(data.get("by_reference", False)),
             by_order=bool(data.get("by_order", False)),
+            order_link=link
+            if isinstance(link := data.get("order_link"), str) and link
+            else None,
         )
 
 
@@ -2519,6 +2527,10 @@ class ReviewItem:
     unparsed: bool = False
     # Signed by Shopify: the sender is a Shopify store, which Parcels knows.
     shopify_store: bool = False
+    # The shop's order page, from an authenticated shop's e-mail that may say
+    # the order shipped without a tracking number: accepting it keeps the
+    # link on the parcel (see awaiting.py).
+    order_link: str | None = None
 
     @property
     def known_sender(self) -> bool:
@@ -2556,6 +2568,8 @@ class ReviewItem:
             data["unparsed"] = True
         if self.shopify_store:
             data["shopify_store"] = True
+        if self.order_link:
+            data["order_link"] = self.order_link
         return data
 
     @classmethod
@@ -2585,6 +2599,9 @@ class ReviewItem:
             notes=check_codes(data.get("notes")),
             unparsed=data.get("unparsed") is True,
             shopify_store=data.get("shopify_store") is True,
+            order_link=link
+            if isinstance(link := data.get("order_link"), str) and link
+            else None,
         )
 
 

@@ -10,6 +10,11 @@ list only to those who may see the parcel, while it's on its way. Entities,
 events, logs, diagnostics, notifications and the persistent notification
 never have it; iPhones' Live Activities show it only with the hub option on
 (see :mod:`.notifier`).
+
+The link to a shop's order page, kept for a parcel the shop shipped without
+a tracking number (see :mod:`.awaiting`), is sent only to the parcel's
+owners, or to administrators when it has none. Besides the page, only the
+reminder on the owners' phones has it (see :mod:`.reminders`).
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from homeassistant.auth.models import User
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .awaiting import awaiting_number, parcel_order_link
 from .const import CARRIER_NAMES, CONF_DASHBOARD_PATH, CONF_SEVENTEENTRACK
 from .customer_returns import linked_parcels, order_index
 from .dedup import (
@@ -91,6 +97,17 @@ class Viewer:
         """Return True when the user may see a parcel's details."""
         if not parcel.private:
             return True
+        owners = parcel.state.owners
+        if owners:
+            return not self.persons.isdisjoint(owners)
+        return self.is_admin
+
+    def owns(self, parcel: Parcel) -> bool:
+        """Return True when the user may see what is only a parcel's owners'.
+
+        That's its owners, or administrators when it has none, whether it's
+        private or not.
+        """
         owners = parcel.state.owners
         if owners:
             return not self.persons.isdisjoint(owners)
@@ -297,6 +314,7 @@ def parcel_json(
     state = parcel.state
     eta = state.eta
     restricted = not viewer.can_see(parcel)
+    awaiting = awaiting_number(parcel)
     result: dict[str, Any] = {
         "id": parcel.id,
         "merchant": state.merchant,
@@ -353,6 +371,12 @@ def parcel_json(
         "ordered_at": dt_to_str(ordered_at(parcel)),
         "shipped_at": dt_to_str(shipped_at(parcel)),
         "amazon_tracking": _amazon_tracking(parcel),
+        # A shop shipped it without a tracking number. The link to the shop's
+        # order page, to find the number on, is only for its owners.
+        "awaiting_number": awaiting,
+        "order_link": (
+            parcel_order_link(parcel) if awaiting and viewer.owns(parcel) else None
+        ),
         "restricted": restricted,
     }
     if restricted:
@@ -386,6 +410,8 @@ def parcel_json(
             ordered_at=None,
             shipped_at=None,
             amazon_tracking=None,
+            awaiting_number=False,
+            order_link=None,
         )
     return result
 

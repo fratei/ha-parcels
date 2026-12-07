@@ -82,10 +82,15 @@ class NotifierSwitch(ParcelsEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn it on."""
-        await self.entity_description.set_on(self._notifier, True)
-        self.async_write_ha_state()
+        await self._async_set(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn it off."""
-        await self.entity_description.set_on(self._notifier, False)
+        await self._async_set(False)
+
+    async def _async_set(self, on: bool) -> None:
+        await self.entity_description.set_on(self._notifier, on)
+        # The reminders to add a tracking number are phone notifications too.
+        if (reminders := self.engine.reminders) is not None:
+            reminders.async_parcels_changed()
         self.async_write_ha_state()

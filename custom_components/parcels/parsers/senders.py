@@ -370,3 +370,16 @@ def is_free_mail(domain: str) -> bool:
     if not org:
         return True
     return org in FREE_MAIL_DOMAINS or org.split(".", 1)[0] in FREE_MAIL_NAMES
+
+
+def is_shop_domain(domain: str) -> bool:
+    """Return True for a shop that delivers through carriers it doesn't name.
+
+    Unknown senders that aren't free mail count, and known shops and
+    platforms without a carrier of their own. Carriers don't, nor do Amazon
+    and Vinted: their e-mails come with their own tracking.
+    """
+    if is_free_mail(domain):
+        return False
+    info = lookup(domain)
+    return info is None or (info.kind != "carrier" and info.carrier is None)

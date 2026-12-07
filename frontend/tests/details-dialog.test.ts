@@ -5,7 +5,7 @@ import "./dom.ts";
 
 import type { TemplateResult } from "lit";
 
-import { ParcelsDetailsDialog } from "../src/details-dialog.ts";
+import { ParcelsDetailsDialog, type DetailsOpenOptions } from "../src/details-dialog.ts";
 import { normalizeDetails, normalizeSnapshot } from "../src/normalize.ts";
 import type { Parcel, ParcelDetails, Snapshot } from "../src/types.ts";
 import { flush, makeParcel } from "./helpers.ts";
@@ -14,10 +14,16 @@ import { listener, renderText } from "./render.ts";
 interface DetailsHost {
   hass: unknown;
   snapshot: Snapshot | null;
+  renderRoot: unknown;
   _open: boolean;
   _busy: boolean;
   _parcelId: string | null;
   _details: ParcelDetails | null;
+  _mode: string;
+  _numberForm: string;
+  _numberMissing: boolean;
+  open(parcelId: string, returnFocus: null, options?: DetailsOpenOptions): Promise<void>;
+  _renderBody(parcel: Parcel | null): TemplateResult;
   _renderView(parcel: Parcel): TemplateResult;
   _renderActions(parcel: Parcel): TemplateResult;
   _renderStatus(): TemplateResult;
@@ -25,6 +31,9 @@ interface DetailsHost {
   _undoMerge(): void;
   _keepMerge(): void;
   _keepInferred(): void;
+  _addNumber(): void;
+  _onNumberInput(event: Event): void;
+  _saveNumber(event: Event): void;
 }
 
 const MARKED = makeParcel({
@@ -261,5 +270,156 @@ describe("Mark delivered", () => {
     const html = renderText(dialog(parcel)._renderActions(parcel));
     assert.match(html, /<button type="button" class="btn" aria-disabled="false">[^<]*<ha-icon icon="mdi:check"/);
     assert.doesNotMatch(html, /class="btn primary"/);
+  });
+});
+
+describe("a package the shop shipped without a tracking number", () => {
+  const ORDER_PAGE = "https://shop.example/orders/A100/status";
+  const awaiting = makeParcel({
+    id: "p3",
+    merchant: "Example Shop",
+    order_numbers: ["A100"],
+    status: "shipped",
+    awaiting_number: true,
+    order_link: ORDER_PAGE,
+  });
+
+  /** The dialog with what saving needs: Home Assistant, whose calls are kept, and an open dialog. */
+  function saving(): { host: DetailsHost; calls: unknown[][] } {
+    const host = dialog(awaiting);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    host._addNumber();
+    return { host, calls };
+  }
+
+  function typed(host: DetailsHost, value: string): void {
+    host._onNumberInput({ currentTarget: { value } } as unknown as Event);
+  }
+
+  function save(host: DetailsHost): void {
+    host._saveNumber({ preventDefault: () => {} } as unknown as Event);
+  }
+
+  test("says so, with the shop's order page and a way to add the number", () => {
+    const host = dialog(awaiting);
+    const view = host._renderView(awaiting);
+    const html = renderText(view);
+    assert.match(
+      html,
+      /<div class="alert" data-awaiting-number> <ha-icon icon="mdi:barcode-off" aria-hidden="true"><\/ha-icon> <div class="grow"> <span>No tracking number from the shop\. Find it on the shop's order page, then add it here\.<\/span>/,
+    );
+    assert.ok(
+      html.includes(
+        `<a class="btn" href="${ORDER_PAGE}" target="_blank" rel="noopener noreferrer" aria-label="Open the order page of Example Shop (opens in a new tab)">`,
+      ),
+    );
+    assert.match(html, /data-mode="number" aria-label="Add a tracking number to Example Shop"> Add tracking number <\/button>/);
+    assert.equal(listener(view, "Add a tracking number to Example Shop"), host._addNumber);
+  });
+
+  test("without the order page's link, sends the user to the shop's website", () => {
+    for (const order_link of [null, "javascript:alert(1)"]) {
+      const parcel = { ...awaiting, order_link };
+      const html = renderText(dialog(parcel)._renderView(parcel));
+      assert.match(html, /No tracking number from the shop\. Find it in your account on the shop's website, then add it here\./);
+      assert.doesNotMatch(html, /<a |Open order page/);
+      assert.match(html, /Add tracking number/);
+    }
+  });
+
+  test("isn't shown once it has a number, nor on someone's private parcel", () => {
+    const numbered = { ...awaiting, awaiting_number: false, tracking_number: "1Z999AA10123456784" };
+    const restricted = { ...awaiting, restricted: true };
+    for (const parcel of [numbered, restricted]) {
+      const html = renderText(dialog(parcel)._renderView(parcel));
+      assert.doesNotMatch(html, /data-awaiting-number|No tracking number|Add tracking number|Open order page/);
+    }
+  });
+
+  test("Add tracking number opens a form with only the number, saved with Save", () => {
+    const { host } = saving();
+    assert.equal(host._mode, "number");
+    const form = renderText(host._renderBody(awaiting));
+    assert.match(
+      form,
+      /<form id="number-form" novalidate> <label class="field"> <span class="field-label">Tracking number<\/span> <input name="tracking_number" required autocomplete="off" autocapitalize="characters" spellcheck="false" data-first aria-invalid="false" aria-describedby="number-hint" ?\/?>/,
+    );
+    assert.match(form, /<p class="hint" id="number-hint">Parcels finds the carrier from the number\.<\/p>/);
+    const actions = renderText(host._renderActions(awaiting));
+    assert.match(actions, /data-cancel/);
+    assert.match(actions, /<button type="submit" form="number-form" class="btn primary" aria-disabled="false"> Save <\/button>/);
+  });
+
+  test("sets the number through parcels.update, as Edit does, then shows the parcel", async () => {
+    const { host, calls } = saving();
+    typed(host, "  1Z999AA10123456784 ");
+    save(host);
+    await flush();
+    assert.deepEqual(calls, [
+      ["parcels", "update", { parcel_id: "p3", tracking_number: "1Z999AA10123456784" }, undefined, false],
+    ]);
+    assert.equal(host._mode, "view");
+    assert.equal(host._numberForm, "");
+  });
+
+  test("asks for a number instead of saving an empty one", async () => {
+    const { host, calls } = saving();
+    typed(host, "   ");
+    save(host);
+    await flush();
+    assert.deepEqual(calls, []);
+    assert.equal(host._mode, "number");
+    const form = renderText(host._renderBody(awaiting));
+    assert.match(form, /aria-invalid="true" aria-describedby="number-error number-hint"/);
+    assert.match(form, /<div class="alert error" id="number-error" role="alert"> <span class="grow">Enter a tracking number\.<\/span>/);
+    typed(host, "1Z");
+    assert.equal(host._numberMissing, false);
+  });
+
+  test("keeps the form open with the service's error when the number is refused", async () => {
+    const { host } = saving();
+    host.hass = {
+      callService: async () => {
+        throw new Error("Enter a tracking number of 5 to 40 letters and digits.");
+      },
+    };
+    typed(host, "12");
+    save(host);
+    await flush();
+    assert.equal(host._mode, "number");
+    assert.equal(host._numberForm, "12");
+  });
+
+  /** Opens the dialog as the card's Add button does; the mode it shows and where focus went. */
+  async function openedForNumber(parcel: Parcel): Promise<{ mode: string; focused: string[] }> {
+    const host = dialog(parcel);
+    const focused: string[] = [];
+    const element = { open: false, showModal: () => (element.open = true) };
+    host.renderRoot = {
+      querySelector: (selector: string) =>
+        selector === "dialog" ? element : { focus: () => focused.push(selector) },
+    };
+    Object.defineProperty(host, "isConnected", { value: true });
+    // Never really connected, it never updates: what waits for its next render runs at once instead.
+    Object.defineProperty(host, "updateComplete", { value: Promise.resolve(true) });
+    await host.open(parcel.id, null, { mode: "number" });
+    return { mode: host._mode, focused };
+  }
+
+  test("opens from the card on the number form, focused, but never on someone's private parcel", async () => {
+    assert.deepEqual(await openedForNumber(awaiting), {
+      mode: "number",
+      focused: ["dialog [data-autofocus]", "dialog [data-first]"],
+    });
+    assert.deepEqual(await openedForNumber({ ...awaiting, restricted: true }), {
+      mode: "view",
+      focused: ["dialog [data-autofocus]"],
+    });
   });
 });

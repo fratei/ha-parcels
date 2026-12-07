@@ -79,6 +79,14 @@ describe("describeParcel", () => {
     );
   });
 
+  test("says when the shop shipped without a tracking number", () => {
+    const parcel = makeParcel({ merchant: "Example Shop", status: "shipped", awaiting_number: true });
+    assert.equal(
+      describeParcel(parcel, { locale: GB }),
+      "Example Shop, carrier not known yet, Shipped, no tracking number from the shop",
+    );
+  });
+
   test("reveals nothing but the carrier and status of a restricted parcel", () => {
     const parcel = makeParcel({
       carrier: "dhl",
@@ -88,6 +96,7 @@ describe("describeParcel", () => {
       ai_filled: true,
       auto_merged: MERGED,
       inferred: true,
+      awaiting_number: true,
     });
     assert.equal(describeParcel(parcel, { locale: GB }), "Private parcel, carrier DHL, In transit, private");
     assert.equal(chipMeta(parcel, { locale: GB }), "DHL");

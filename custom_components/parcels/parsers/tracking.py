@@ -4,7 +4,7 @@ Public API (stable; used by the parsers, the engine and the AI checks):
 ``normalize_tracking_number``, ``s10_check_digit``, ``is_s10``,
 ``ups_check_digit_ok``, ``check_digit_ok``, ``validate_tracking_number``,
 ``detect_carrier``, ``correos_express_shipment``, ``find_tracking_numbers``,
-``numbers_from_url`` and ``tracking_url``, plus the tables ``S10_CARRIERS``,
+``numbers_from_url``, ``path_links`` and ``tracking_url``, plus the tables ``S10_CARRIERS``,
 ``CARRIER_PATTERNS``, ``URL_TEMPLATES`` and ``SEARCH_PAGES`` and the pattern
 ``PAACK_ID_RE``.
 
@@ -1168,7 +1168,7 @@ def _url_values(
     return values
 
 
-def _path_links(path: str) -> list[str]:
+def path_links(path: str) -> list[str]:
     """Return the links written percent-encoded in a path's segments.
 
     Click trackers such as Amazon SES's (``…awstrack.me/L0/<link>/…``) put
@@ -1232,7 +1232,7 @@ def _numbers_from_url(url: str, depth: int) -> list[TrackingMatch]:
     any_value = tracking_host and host_carrier != "paack"
     nested: list[str] = []
     values = _url_values(parts.query, parts.path, any_value, nested)
-    nested += _path_links(parts.path)
+    nested += path_links(parts.path)
     fragment = parts.fragment
     if fragment:
         frag_path, sep, frag_query = fragment.partition("?")

@@ -88,6 +88,7 @@ export function boxParcel(parcel: Parcel, members: readonly Parcel[]): Parcel {
     items: boxItems(parcel, members),
     auto_merged: members.find((member) => member.auto_merged)?.auto_merged ?? null,
     inferred: members.some((member) => member.inferred),
+    awaiting_number: members.some((member) => member.awaiting_number),
   };
 }
 

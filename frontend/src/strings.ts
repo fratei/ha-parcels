@@ -135,6 +135,18 @@ export const STRINGS = {
   keepInferredFailed: "Couldn't keep the delivery: {message}",
   handDeliveredNotice: "Marked delivered by hand. Undo if it hasn't arrived.",
   undoHandDeliveredLabel: "Undo marking {title} delivered",
+  /** A shop's shipped e-mail without a tracking number: the note under the chip. */
+  awaitingNumber: "No tracking number from the shop",
+  awaitingNumberLabel: "no tracking number from the shop",
+  awaitingNumberNotice:
+    "No tracking number from the shop. Find it on the shop's order page, then add it here.",
+  awaitingNumberNoLinkNotice:
+    "No tracking number from the shop. Find it in your account on the shop's website, then add it here.",
+  openOrderPage: "Open order page",
+  openOrderPageLabel: "Open the order page of {title}",
+  addTrackingNumber: "Add tracking number",
+  addTrackingNumberLabel: "Add a tracking number to {title}",
+  addTrackingNumberHint: "Parcels finds the carrier from the number.",
   continuesBefore: "started before this week",
   continuesAfter: "continues after this week",
   deliveredOn: "delivered {date}",

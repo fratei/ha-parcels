@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -17,7 +17,9 @@ from .models import (
     Source,
     Suggestion,
 )
-from .parsers.base import Eta, ParsedShipment, ParseResult
+from .parsers.base import Eta, Link, ParsedShipment, ParseResult
+from .parsers.order_link import order_page_link
+from .parsers.senders import is_shop_domain
 from .parsers.tracking import normalize_tracking_number
 
 _NOT_PARCEL = (MailKind.NOT_PARCEL, MailKind.UNKNOWN)
@@ -33,6 +35,8 @@ _FILL_KINDS = frozenset(
         MailKind.READY_FOR_PICKUP,
     }
 )
+# The statuses of a shop's news that may come without a tracking number.
+_AWAITING = frozenset({ParcelStatus.SHIPPED, ParcelStatus.IN_TRANSIT})
 
 
 def has_identifier(result: ParseResult) -> bool:
@@ -77,18 +81,35 @@ def result_contributions(
     label: str = "",
     owner: str | None = None,
     confirmed: bool = False,
+    links: Sequence[Link] = (),
+    order_link: str | None = None,
 ) -> list[Contribution]:
     """Return one contribution per parcel in a parser or AI result.
 
     ``time`` is the e-mail's date. An e-mail about an order without shipment
     details becomes an order-only contribution, which creates a provisional
-    parcel until a shipping e-mail absorbs it.
+    parcel until a shipping e-mail absorbs it. ``links`` are the e-mail's: a
+    shop's news of a package on its way without a tracking number keeps the
+    link to the shop's order page, where the number may be. ``order_link`` is
+    that link, picked before: an e-mail's under review.
     """
     if not result.is_parcel:
         return []
     shipments = list(result.shipments) or [ParsedShipment()]
     single = len(shipments) == 1
     contributions: list[Contribution] = []
+    # Only for e-mails without any number: one with a number is tracked.
+    shop = (
+        bool(links or order_link)
+        and source in (Source.PARSER, Source.AI)
+        and is_shop_domain(label)
+        and not any(
+            shipment.tracking_number or shipment.amazon_shipment_id
+            for shipment in shipments
+        )
+    )
+    link: str | None = None
+    picked = False
     for index, shipment in enumerate(shipments):
         kind = shipment.kind if shipment.kind not in (None, *_NOT_PARCEL) else None
         kind = kind or result.kind
@@ -109,6 +130,9 @@ def result_contributions(
             ) + timedelta(days=1, microseconds=-1)
             by = min(day_end, time)
         items = shipment.items or (result.items if single else ())
+        awaiting = shop and status in _AWAITING
+        if awaiting and not picked:
+            link, picked = order_link or order_page_link(links), True
         origin = Origin(
             id=message_origin_id(message_hash, index),
             source=source,
@@ -129,6 +153,7 @@ def result_contributions(
             owners=(owner,) if owner else (),
             confirmed=confirmed,
             seller=shipment.seller,
+            order_link=link if awaiting else None,
         )
         events: list[ParcelEvent] = []
         if status is not None or shipment.eta is not None:

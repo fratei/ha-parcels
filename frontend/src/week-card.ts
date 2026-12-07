@@ -649,6 +649,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       onKeepMerge: this.keepMerge,
       onUndoInferred: this.undoInferred,
       onKeepInferred: this.keepInferred,
+      onAddNumber: this.addNumber,
     });
   }
 

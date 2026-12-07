@@ -37,6 +37,7 @@ from .ai import (
     async_extract,
     install_log_filter,
 )
+from .awaiting import review_keeps_link
 from .const import (
     AI_DAILY_LIMIT,
     AI_FILL_DAILY_LIMIT,
@@ -597,6 +598,8 @@ class AIWorker:
         item = replace(
             item, id=new_id("r"), created=now, reason=reason or item.reason, **changes
         )
+        if item.order_link and not review_keeps_link(item.suggestion):
+            item = replace(item, order_link=None)
         self.engine.add_review(item, record)
         if notify:
             self.engine.async_changed()
@@ -717,6 +720,7 @@ class AIWorker:
                 time=engine.message_time(message, now),
                 label=org,
                 now=now,
+                links=message.links,
             )
             engine.async_changed()
             return
@@ -878,6 +882,7 @@ class AIWorker:
                 time=engine.message_time(message, now),
                 label=organizational_domain(message.sender_domain),
                 now=now,
+                links=message.links,
             )
             if isinstance(review := entry.get("review"), dict):
                 engine.note_unparsed_read(ReviewItem.from_dict(review), now)

@@ -318,6 +318,9 @@ export function describeParcel(parcel: Parcel, context: ChipContext): string {
     if (parcel.inferred) {
       parts.push(STRINGS.inferredLabel);
     }
+    if (parcel.awaiting_number) {
+      parts.push(STRINGS.awaitingNumberLabel);
+    }
     const pin = chipPin(parcel);
     if (pin) {
       parts.push(pin);

@@ -160,6 +160,10 @@ export interface Parcel {
   shipped_at: string | null;
   /** What Amazon's tracking says of an Amazon shipment; null otherwise or when restricted. */
   amazon_tracking: AmazonTracking | null;
+  /** A shop shipped it without a tracking number, which the user may add; false when restricted. */
+  awaiting_number: boolean;
+  /** The shop's order page from its e-mail, while it awaits a number; only for its owners. */
+  order_link: string | null;
 }
 
 /** What the parser or the AI read from an e-mail; also the shape of accept overrides. */

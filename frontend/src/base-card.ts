@@ -11,7 +11,7 @@ import { callParcelsService } from "./api.ts";
 import { chipSelector, returnChipSelector } from "./chip.ts";
 import { possiblyLine } from "./describe.ts";
 import "./details-dialog.ts";
-import type { ParcelsDetailsDialog } from "./details-dialog.ts";
+import type { DetailsOpenOptions, ParcelsDetailsDialog } from "./details-dialog.ts";
 import { errorMessage } from "./errors.ts";
 import {
   FILTER_EVENT,
@@ -425,15 +425,28 @@ export abstract class ParcelsChipCard extends ParcelsCardBase {
   }
 
   /** Opens a parcel's details; focus goes back to `opener`, else to the parcel's chip. */
-  protected readonly openDetails = (parcel: Parcel, opener: HTMLElement | null): void => {
+  protected readonly openDetails = (
+    parcel: Parcel,
+    opener: HTMLElement | null,
+    options: DetailsOpenOptions = {},
+  ): void => {
     const dialog = this.renderRoot.querySelector<ParcelsDetailsDialog>("parcels-details-dialog");
-    void dialog?.open(parcel.id, () => {
-      const target = opener?.isConnected
-        ? opener
-        : (this.renderRoot.querySelector<HTMLElement>(chipSelector(parcel.id)) ??
-          this.focusFallback());
-      target?.focus();
-    });
+    void dialog?.open(
+      parcel.id,
+      () => {
+        const target = opener?.isConnected
+          ? opener
+          : (this.renderRoot.querySelector<HTMLElement>(chipSelector(parcel.id)) ??
+            this.focusFallback());
+        target?.focus();
+      },
+      options,
+    );
+  };
+
+  /** Opens the form for the tracking number of a package the shop shipped without one. */
+  protected readonly addNumber = (parcel: Parcel, opener: HTMLElement): void => {
+    this.openDetails(parcel, opener, { mode: "number" });
   };
 
   /** Opens a return's details; focus goes back to `opener`, else to the return's chip. */

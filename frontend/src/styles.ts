@@ -119,6 +119,15 @@ export const baseStyles = css`
     text-decoration: underline;
     cursor: pointer;
   }
+  /* Links styled as buttons: the order page of a shop. */
+  a.btn {
+    text-decoration: none;
+  }
+  a.link-btn {
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+  }
   .btn:disabled,
   .icon-btn:disabled,
   .link-btn:disabled,

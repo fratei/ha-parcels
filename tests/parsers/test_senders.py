@@ -7,6 +7,7 @@ import pytest
 from custom_components.parcels.const import CARRIER_NAMES
 from custom_components.parcels.parsers.senders import (
     KNOWN_SENDERS,
+    is_shop_domain,
     lookup,
     organizational_domain,
     relays_carrier_mail,
@@ -133,3 +134,24 @@ def test_table_is_consistent() -> None:
         assert info.parser is None or info.parser in PARSER_HINTS
         assert info.carrier is None or info.carrier in CARRIER_NAMES
     assert {info.parser for info in KNOWN_SENDERS.values()} - {None} == PARSER_HINTS
+
+
+@pytest.mark.parametrize(
+    ("domain", "expected"),
+    [
+        ("loja-exemplo.example", True),
+        ("mail.loja-exemplo.example", True),
+        ("shopify.com", True),
+        ("shop.app", True),
+        ("leroymerlin.pt", True),
+        ("ctt.pt", False),
+        ("dhl.de", False),
+        ("amazon.es", False),
+        ("vinted.pt", False),
+        ("gmail.com", False),
+        ("", False),
+    ],
+)
+def test_is_shop_domain(domain: str, expected: bool) -> None:
+    """Shops ship through carriers; carriers, Amazon and free mail aren't shops."""
+    assert is_shop_domain(domain) is expected

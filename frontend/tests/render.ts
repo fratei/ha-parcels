@@ -37,12 +37,17 @@ function empty(value: unknown): boolean {
 
 type ItemTemplate = (item: unknown, index: number) => unknown;
 
+/** What a repeat directive renders, item by item. */
+function repeated(value: Directive): unknown[] {
+  // repeat(items, template) or repeat(items, key, template).
+  const [items, first, second] = value.values as [Iterable<unknown>, ItemTemplate, ItemTemplate?];
+  const template = second ?? first;
+  return [...items].map((item, index) => template(item, index));
+}
+
 function directiveText(value: Directive): string {
   if (value._$litDirective$ === REPEAT) {
-    // repeat(items, template) or repeat(items, key, template).
-    const [items, first, second] = value.values as [Iterable<unknown>, ItemTemplate, ItemTemplate?];
-    const template = second ?? first;
-    return [...items].map((item, index) => text(template(item, index))).join("");
+    return repeated(value).map(text).join("");
   }
   const info = Object.entries((value.values[0] ?? {}) as Record<string, unknown>);
   if (value._$litDirective$ === CLASS_MAP) {
@@ -113,6 +118,9 @@ export function listener(value: unknown, marker: string, event = "click"): unkno
       }
     }
     return undefined;
+  }
+  if (isDirective(value) && value._$litDirective$ === REPEAT) {
+    return listener(repeated(value), marker, event);
   }
   if (!isTemplate(value)) {
     return undefined;

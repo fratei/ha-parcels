@@ -36,7 +36,12 @@ from custom_components.parcels.models import (
     Source,
     Suggestion,
 )
-from custom_components.parcels.parsers.base import Eta, ParsedShipment, ParseResult
+from custom_components.parcels.parsers.base import (
+    Eta,
+    Link,
+    ParsedShipment,
+    ParseResult,
+)
 
 from .factories import T0, contribution
 
@@ -969,3 +974,119 @@ def test_fill_contribution() -> None:
         )
         is None
     )
+
+
+ORDER_PAGE = "https://www.loja-exemplo.example/conta/pedido/PE000001"
+ORDER_LINKS = (
+    Link("https://www.loja-exemplo.example/", "Loja Exemplo"),
+    Link(ORDER_PAGE, "Ver pedido"),
+)
+
+
+def _order_links(
+    result: ParseResult,
+    *,
+    label: str = "loja-exemplo.example",
+    source: Source = Source.PARSER,
+    links: tuple[Link, ...] = ORDER_LINKS,
+) -> list[str | None]:
+    contributions = result_contributions(
+        result,
+        message_hash="abc",
+        time=SENT,
+        source=source,
+        label=label,
+        links=links,
+    )
+    return [contribution.origin.order_link for contribution in contributions]
+
+
+@pytest.mark.parametrize("kind", [MailKind.SHIPPED, MailKind.IN_TRANSIT])
+@pytest.mark.parametrize("source", [Source.PARSER, Source.AI])
+def test_order_link_kept(kind: MailKind, source: Source) -> None:
+    """A shop's package on its way without a number keeps its order page."""
+    result = _result(kind, ParsedShipment(), order_numbers=("1001",))
+    assert _order_links(result, source=source) == [ORDER_PAGE]
+
+
+def test_order_link_for_each_package() -> None:
+    """Each package of a shop's e-mail without numbers keeps the order page."""
+    result = _result(
+        MailKind.SHIPPED,
+        ParsedShipment(items=("Mug",)),
+        ParsedShipment(items=("Plate",), kind=MailKind.DELIVERED),
+        ParsedShipment(items=("Bowl",)),
+    )
+    assert _order_links(result) == [ORDER_PAGE, None, ORDER_PAGE]
+
+
+@pytest.mark.parametrize(
+    ("result", "label", "source", "links"),
+    [
+        (
+            _result(MailKind.SHIPPED, ParsedShipment(tracking_number=NUMBER)),
+            None,
+            None,
+            None,
+        ),
+        (
+            _result(
+                MailKind.SHIPPED,
+                ParsedShipment(items=("Mug",)),
+                ParsedShipment(tracking_number=NUMBER, items=("Plate",)),
+            ),
+            None,
+            None,
+            None,
+        ),
+        (
+            _result(MailKind.SHIPPED, ParsedShipment(amazon_shipment_id="Mx8Rb")),
+            None,
+            None,
+            None,
+        ),
+        (_result(MailKind.ORDER, order_numbers=("1001",)), None, None, None),
+        (_result(MailKind.DELIVERED, ParsedShipment()), None, None, None),
+        (_result(MailKind.SHIPPED, ParsedShipment()), "ctt.pt", None, None),
+        (_result(MailKind.SHIPPED, ParsedShipment()), "amazon.es", None, None),
+        (_result(MailKind.SHIPPED, ParsedShipment()), "gmail.com", None, None),
+        (_result(MailKind.SHIPPED, ParsedShipment()), "", None, None),
+        (_result(MailKind.SHIPPED, ParsedShipment()), None, Source.MANUAL, None),
+        (_result(MailKind.SHIPPED, ParsedShipment()), None, None, ()),
+        (
+            _result(MailKind.SHIPPED, ParsedShipment()),
+            None,
+            None,
+            (Link(ORDER_PAGE, "Unsubscribe"),),
+        ),
+    ],
+    ids=[
+        "number",
+        "number_in_another_package",
+        "amazon_shipment",
+        "order",
+        "delivered",
+        "carrier",
+        "amazon",
+        "free_mail",
+        "no_sender",
+        "manual",
+        "no_links",
+        "no_order_link",
+    ],
+)
+def test_no_order_link(
+    result: ParseResult,
+    label: str | None,
+    source: Source | None,
+    links: tuple[Link, ...] | None,
+) -> None:
+    """Only a shop's news without any number keeps a link."""
+    order_links = _order_links(
+        result,
+        label="loja-exemplo.example" if label is None else label,
+        source=source or Source.PARSER,
+        links=ORDER_LINKS if links is None else links,
+    )
+    assert order_links
+    assert not any(order_links)

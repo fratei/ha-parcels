@@ -4,6 +4,7 @@
  */
 import { isYmd, localDateOf } from "./dates.ts";
 import { LEFT_AT } from "./types.ts";
+import { safeHttpsUrl } from "./url.ts";
 import type {
   AiMode,
   AmazonTracking,
@@ -193,6 +194,8 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     ordered_at: id(raw.ordered_at),
     shipped_at: id(raw.shipped_at),
     amazon_tracking: amazonTracking(raw.amazon_tracking),
+    awaiting_number: raw.awaiting_number === true,
+    order_link: safeHttpsUrl(raw.order_link),
   };
 }
 

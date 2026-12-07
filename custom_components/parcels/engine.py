@@ -39,6 +39,7 @@ from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
 
 from .ai_worker import AIWorker, error_location
+from .awaiting import clear_order_links, review_keeps_link
 from .config_flow import HUB_DEFAULTS
 from .const import (
     AI_FIRST_SYNC_DAYS,
@@ -174,15 +175,18 @@ from .parsers import (
 )
 from .parsers.auth import verify_sender
 from .parsers.base import (
+    Link,
     MailMessage,
     ParsedShipment,
     ParseResult,
     SenderVerdict,
     message_hash,
 )
+from .parsers.order_link import order_page_link
 from .parsers.prefilter import is_candidate
 from .parsers.senders import (
     is_free_mail,
+    is_shop_domain,
     lookup,
     organizational_domain,
     ships_with_many,
@@ -214,6 +218,7 @@ if TYPE_CHECKING:
     from .mail import MailClient, MessageMeta
     from .notifier import Notifier
     from .parcelapp.sync import ParcelAppSync
+    from .reminders import NumberReminders
     from .seventeentrack import SeventeenTrackSync
 
 _LOGGER = logging.getLogger(__name__)
@@ -575,6 +580,7 @@ class ParcelsEngine:
         self.notifier: Notifier | None = None
         self.tracker: SeventeenTrackSync | None = None
         self.parcelapp: ParcelAppSync | None = None
+        self.reminders: NumberReminders | None = None
         self.ai = AIWorker(self)
         self.workdays = WorkingDays(hass)
         self.mailboxes: dict[str, MailboxRuntime] = {}
@@ -768,6 +774,8 @@ class ParcelsEngine:
         }
         self._statuses = {pid: p.state.news_status for pid, p in data.parcels.items()}
         self._load_told(now)
+        if clear_order_links(data):
+            self.store.async_schedule_save()
         self._started = True
         self._run_retention(now)
         self._unsubs.append(
@@ -1218,10 +1226,13 @@ class ParcelsEngine:
                     self._events_waiting = True
                 else:
                     self._fire_events(now)
+            clear_order_links(self.data)
             self.async_schedule_save()
             async_dispatcher_send(self.hass, SIGNAL_DATA_UPDATED)
             if self.notifier is not None:
                 self.notifier.async_parcels_changed()
+            if self.reminders is not None:
+                self.reminders.async_parcels_changed()
 
     def _events_due(self) -> bool:
         """Return whether events wait for mailboxes no longer being read."""
@@ -2294,6 +2305,7 @@ class ParcelsEngine:
                     label=org,
                     now=now,
                     keep_closed=keep_closed,
+                    links=message.links,
                 )
                 received = record.received or now
                 if use_ai and not (
@@ -2453,6 +2465,8 @@ class ParcelsEngine:
         now: datetime,
         confirmed: bool = False,
         keep_closed: bool = False,
+        links: Sequence[Link] = (),
+        order_link: str | None = None,
     ) -> set[str]:
         """Add a parse result to the parcels; returns the touched parcel IDs.
 
@@ -2461,7 +2475,9 @@ class ParcelsEngine:
         With ``keep_closed``, a parcel put away or closed stays so: the
         e-mail was read before, so it isn't news. An e-mail read again goes
         back to the parcels it was part of (its record's shells), which keep
-        their IDs, privacy and flags and stay closed.
+        their IDs, privacy and flags and stay closed. ``links`` are the
+        e-mail's, for the link to a shop's order page, or ``order_link`` that
+        link (see result_contributions()).
         """
         owners = record.owners
         shells, record.shells = record.shells, ()
@@ -2491,6 +2507,8 @@ class ParcelsEngine:
             label=label,
             owner=owners[0] if owners else None,
             confirmed=confirmed,
+            links=links,
+            order_link=order_link,
         )
         touched: set[str] = set()
         for contribution, shell in zip(
@@ -2593,6 +2611,7 @@ class ParcelsEngine:
                 mailbox=mailbox,
                 owner=owner,
                 now=now,
+                keep_link=False,
             ),
             known=verdict.known,
             forced=forced,
@@ -2658,8 +2677,22 @@ class ParcelsEngine:
         owner: str | None,
         now: datetime,
         unparsed: bool = False,
+        keep_link: bool = True,
     ) -> ReviewItem:
-        """Return a review item for an e-mail."""
+        """Return a review item for an e-mail.
+
+        An authenticated shop's e-mail that may say the order shipped without
+        a tracking number keeps the link to the shop's order page, unless
+        ``keep_link`` is False: accepting it keeps the link on the parcel.
+        """
+        order_link = (
+            order_page_link(message.links)
+            if keep_link
+            and verdict.authenticated
+            and review_keeps_link(suggestion)
+            and is_shop_domain(organizational_domain(message.sender_domain))
+            else None
+        )
         return ReviewItem(
             id=new_id("r"),
             created=now,
@@ -2677,6 +2710,7 @@ class ParcelsEngine:
             checks=verdict.check.as_dict() if verdict.check is not None else None,
             unparsed=unparsed,
             shopify_store=verdict.shopify_signed,
+            order_link=order_link,
         )
 
     def add_review(self, item: ReviewItem, record: MessageRecord | None) -> None:
@@ -2870,6 +2904,7 @@ class ParcelsEngine:
             label=org,
             now=now,
             confirmed=True,
+            order_link=item.order_link,
         )
         self.note_unparsed_read(item, now)
         data.review.pop(review_id, None)
@@ -3457,6 +3492,7 @@ class ParcelsEngine:
                     time=self.message_time(message, now),
                     label=organizational_domain(message.sender_domain),
                     now=now,
+                    links=message.links,
                 )
             if self.queue_fill(
                 message,
@@ -4083,6 +4119,7 @@ class ParcelsEngine:
                 label=org,
                 now=now,
                 keep_closed=True,
+                links=message.links,
             )
             # What only the AI read in the e-mail goes, but not a parcel that
             # the user edited.
@@ -4190,6 +4227,7 @@ class ParcelsEngine:
                 now=now,
                 confirmed=True,
                 keep_closed=True,
+                links=message.links,
             )
             self.ai.drop(key)
             self._clear_unparsed(org)

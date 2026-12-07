@@ -749,6 +749,24 @@ def _moved(state: ParcelState, today: date) -> bool:
     return state.status in MOVABLE and state.eta is not None and state.eta.end > today
 
 
+def _recipients(
+    devices: Mapping[str, _Device], options: _Options
+) -> dict[str, _Device]:
+    """Return the devices that get notifications: in test mode, the test device."""
+    if options.test_mode:
+        device = devices.get(options.test_device) if options.test_device else None
+        if device is None or device.kind is DeviceKind.OTHER:
+            return {}
+        return {device.device_id: device}
+    return {
+        device_id: device
+        for device_id, device in devices.items()
+        if device.kind is not DeviceKind.OTHER
+        and device_id not in options.excluded
+        and device.persons & options.persons
+    }
+
+
 def _routed(parcel: Parcel, device: _Device) -> bool:
     """Return True when a device may show a parcel.
 
@@ -1900,7 +1918,7 @@ def _sanitize_state(raw: Any) -> dict[str, Any]:
     return state
 
 
-def _describe_error(err: BaseException) -> str:
+def describe_error(err: BaseException) -> str:
     """Describe an unexpected error without its message, which may hold content."""
     frames = traceback.extract_tb(err.__traceback__)
     where = f" in {frames[-1].name}:{frames[-1].lineno}" if frames else ""
@@ -2278,6 +2296,27 @@ class Notifier:
                 return device
         raise _user_error("test_no_iphone")
 
+    # -- For the other notifications of Parcels -----------------------------
+
+    def phone_recipients(self) -> list[_Device]:
+        """Return the devices that get phone notifications, found again now."""
+        options = _Options.from_entry(self.entry)
+        return list(_recipients(self._discover_devices(), options).values())
+
+    def notification_window(self, day: date) -> tuple[datetime, datetime]:
+        """Return a day's start time and cut-off, as UTC."""
+        return _window(day, _Options.from_entry(self.entry))
+
+    def parcel_url(self, parcel_id: str) -> str:
+        """Return the dashboard path that opens a parcel's details."""
+        return _detail_url(_Options.from_entry(self.entry).path, "parcel", parcel_id)
+
+    async def async_notify(
+        self, service: str, kind: DeviceKind, payload: dict[str, Any]
+    ) -> bool:
+        """Send a notification to one device; return True when it went."""
+        return await self._async_call(service, kind, payload) is _Result.SENT
+
     def diagnostics(self) -> dict[str, Any]:
         """Return counts for the diagnostics, without names or IDs."""
         state = self._data
@@ -2372,7 +2411,7 @@ class Notifier:
             except Exception as err:
                 _LOGGER.error(
                     "Updating the parcel notifications failed: %s",
-                    _describe_error(err),
+                    describe_error(err),
                 )
             finally:
                 # Each look for a token that finds none waits longer.
@@ -2516,20 +2555,7 @@ class Notifier:
 
     def _recipients_for(self, options: _Options) -> dict[str, _Device]:
         """Return the devices that get notifications."""
-        if options.test_mode:
-            device = (
-                self._devices.get(options.test_device) if options.test_device else None
-            )
-            if device is None or device.kind is DeviceKind.OTHER:
-                return {}
-            return {device.device_id: device}
-        return {
-            device_id: device
-            for device_id, device in self._devices.items()
-            if device.kind is not DeviceKind.OTHER
-            and device_id not in options.excluded
-            and device.persons & options.persons
-        }
+        return _recipients(self._devices, options)
 
     async def _async_close_past_days(self, ctx: _Context) -> None:
         """End what is left of earlier days and forget days before yesterday."""
@@ -3484,6 +3510,12 @@ class Notifier:
         """
         if self._restartable and self._changed:
             return _Result.STALE
+        return await self._async_call(service, kind, payload)
+
+    async def _async_call(
+        self, service: str, kind: DeviceKind, payload: dict[str, Any]
+    ) -> _Result:
+        """Call a mobile_app notify service; nothing that is sent is logged."""
         if not self.hass.services.has_service(NOTIFY_DOMAIN, service):
             _LOGGER.debug("A device (%s) has no notify service", kind)
             return _Result.MISSING
@@ -3493,7 +3525,7 @@ class Notifier:
             )
         except Exception as err:
             _LOGGER.warning(
-                "Notifying a device (%s) failed: %s", kind, _describe_error(err)
+                "Notifying a device (%s) failed: %s", kind, describe_error(err)
             )
             return _Result.FAILED
         return _Result.SENT
@@ -3572,7 +3604,7 @@ class Notifier:
             _LOGGER.warning(
                 "Notifying a device (%s) failed: %s",
                 device.kind,
-                _describe_error(err),
+                describe_error(err),
             )
             return False
         return True
