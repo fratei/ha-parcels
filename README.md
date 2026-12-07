@@ -542,25 +542,26 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - **No remote content.** Images, tracking pixels and links in e-mails are
   never loaded. Tracking links are built from each carrier's public URL
   pattern.
-- **A shop's order page.** Besides Amazon's own **Track package** links,
-  kept without their tracking parameters, Parcels keeps one kind of link
-  from e-mails: when a shop ships without a tracking number (see
-  [Shipped without a tracking number](#shipped-without-a-tracking-number)),
-  its parcel keeps the e-mail's link to the shop's order page, picked by its
-  text, such as "Track" or "View order". Only https links are kept or
-  shown, without Outlook's Safe Links or Amazon SES's click tracking around
-  them, so opening one skips those; other click trackers stay. Parcels never opens
-  the link or signs in to the shop. Only the parcel's owners see it, or
-  administrators when it has none: on the Parcels page, and in the reminder
-  on their phones, which travels like the other notifications, through the
-  companion apps' push relay. It's never logged, nor in diagnostics,
-  entities or events. It goes once the parcel has a tracking number, news
-  from a carrier, 17TRACK or the Parcel app joins it, its status moves on
-  from shipped or in transit, or it's archived. A shop's signed e-mail that
-  waits in **Needs review** keeps its link until you accept or dismiss it.
-  A number you type into the reminder reaches Home Assistant as the
-  companion app's `mobile_app_notification_action` event, which the
-  recorder keeps.
+- **A shop's order page.** Besides Amazon's own **Track package** links, kept
+  without their tracking parameters, Parcels keeps one kind of link from
+  e-mails: when a shop ships without a tracking number (see [Shipped without a
+  tracking number](#shipped-without-a-tracking-number)), its parcel keeps the
+  e-mail's link to the shop's order page, picked by its text, such as "Track"
+  or "View order", before a general "My orders", and never one to feedback,
+  loyalty points, receipts, e-mail preferences or unsubscribing. Only https
+  links are kept or shown, without Microsoft's Safe Links (Outlook's, or its
+  US government cloud's) or Amazon SES's click tracking around them, so
+  opening one skips those; other click trackers stay. Parcels never opens the
+  link or signs in to the shop. Only the parcel's owners see it, or
+  administrators when it has none: on the Parcels page, and in the reminder on
+  their phones, which travels like the other notifications, through the
+  companion apps' push relay. It's never logged, nor in diagnostics, entities
+  or events. It goes once the parcel has a tracking number, news from a
+  carrier, 17TRACK or the Parcel app joins it, its status moves on from
+  shipped or in transit, or it's archived. A shop's signed e-mail that waits
+  in **Needs review** keeps its link until you accept or dismiss it. A number
+  you type into the reminder reaches Home Assistant as the companion app's
+  `mobile_app_notification_action` event, which the recorder keeps.
 - **Verified senders.** Parcels checks the `Authentication-Results` header
   that Microsoft or Google adds: an e-mail counts as coming from Amazon, a
   carrier or a shop only when DKIM or DMARC passes for that sender's domain.

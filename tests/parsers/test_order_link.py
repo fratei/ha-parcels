@@ -36,10 +36,10 @@ def _ses(target: str) -> str:
     )
 
 
-def _safe(target: str) -> str:
+def _safe(target: str, host: str = "eur01.safelinks.protection.outlook.com") -> str:
     """Wrap a link in Outlook's Safe Links."""
     return (
-        "https://eur01.safelinks.protection.outlook.com/?url="
+        f"https://{host}/?url="
         + quote(target, safe="")
         + "&data=05%7C02%7Calex%40example.com&reserved=0"
     )
@@ -114,6 +114,95 @@ def test_other_texts(text: str) -> None:
     assert order_page_link([Link(SHOP, text)]) is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "How was your order?",
+        "Rate your order",
+        "Tell us about your order",
+        "Como foi a sua encomenda?",
+        "Classifique a encomenda nº 1234",
+        "¿Qué tal tu pedido? Valora tu pedido 1234",
+        "Valora tu pedido 1234",
+        "Wie war Ihre Bestellung?",
+        "Ihre Meinung zur Bestellung 1234",
+        "Votre commande vous a plu ?",
+        "Notez votre commande",
+        "Ti è piaciuto il tuo ordine?",
+        "Valuta il tuo ordine",
+        "Hoe was je bestelling?",
+        "Je mening over bestelling 1234",
+    ],
+)
+def test_feedback_texts(text: str) -> None:
+    """Feedback about the order is never its page, even before the button."""
+    assert order_page_link([Link(f"{SHOP}/feedback", text)]) is None
+    assert (
+        order_page_link([Link(f"{SHOP}/feedback", text), Link(SHOP, "View order")])
+        == SHOP
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Stop updates for order #1234",
+        "No longer receive e-mails about order 1234",
+        "Deixar de receber notificações da encomenda 1234",
+        "Dejar de recibir avisos del pedido 1234",
+        "Keine E-Mails mehr zur Bestellung 1234",
+        "Ne plus recevoir les e-mails de la commande 1234",
+        "Non ricevere più notizie sull'ordine 1234",
+        "Niet meer ontvangen voor bestelling 1234",
+        "Preferências de e-mail da encomenda 1234",
+        "Einstellungen zur Bestellung 1234",
+        "Comprovativo da encomenda 1234",
+    ],
+)
+def test_stop_receiving_texts(text: str) -> None:
+    """Links that stop e-mails about the order, or set them, are never picked."""
+    assert order_page_link([Link(f"{SHOP}/unsubscribe", text)]) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Track your points",
+        "Acompanhe os seus pontos",
+        "Consulta tus puntos",
+        "Bonuspunkte verfolgen",
+        "Suivez vos points",
+        "Traccia i tuoi punti",
+        "Volg je spaarpunten",
+    ],
+)
+def test_loyalty_texts(text: str) -> None:
+    """Loyalty points are never the order page, though they say "track"."""
+    assert order_page_link([Link(f"{SHOP}/points", text)]) is None
+    assert (
+        order_page_link([Link(f"{SHOP}/points", text), Link(SHOP, "Ver pedido")])
+        == SHOP
+    )
+
+
+@pytest.mark.parametrize(
+    ("generic", "specific"),
+    [
+        ("My orders", "View order"),
+        ("Minhas encomendas", "Ver pedido"),
+        ("Meine Bestellungen", "Order #1234"),
+        ("Mes commandes", "Voir ma commande"),
+        ("Order history", "Bestellung 1234"),
+    ],
+)
+def test_order_list_after_order(generic: str, specific: str) -> None:
+    """The account's list of orders comes after a link to the order itself."""
+    orders = "https://www.loja-exemplo.example/conta/pedidos"
+    assert order_page_link([Link(orders, generic), Link(SHOP, specific)]) == SHOP
+    assert order_page_link([Link(orders, generic)]) == orders
+    assert order_page_link([Link(CTT, "Seguir envio"), Link(orders, generic)]) == orders
+
+
 def test_track_beats_order() -> None:
     """The shop's tracking page comes before its order page."""
     links = [Link(SHOP, "View order"), Link(f"{SHOP}/track", "Track your order")]
@@ -162,6 +251,9 @@ def test_links_looked_at() -> None:
         (_safe(_ses(SHOP)), SHOP),
         (_safe(_safe(_ses(SHOP))), SHOP),
         (_safe(_safe(_safe(_safe(SHOP)))), None),
+        (_safe(SHOP, "gcc02.safelinks.protection.office365.us"), SHOP),
+        (_safe(_ses(SHOP), "gcc02.safelinks.protection.office365.us"), SHOP),
+        ("https://gcc02.safelinks.protection.office365.us/?data=05&reserved=0", None),
         (_safe("http://www.loja-exemplo.example/pedido"), None),
         ("http://www.loja-exemplo.example/pedido", None),
         ("https://a1b2c3.r.eu-west-1.awstrack.me/L0/opaque/2/0102019a/sig=474", None),

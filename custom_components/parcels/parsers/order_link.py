@@ -6,10 +6,13 @@ the e-mail's own "Track" or "View order" link so the user can open it, and
 add the number they find there (see ``reminders.py``).
 
 The link is picked by its text, or its image's alt text, in the languages
-Parcels reads. Outlook's Safe Links and Amazon SES's click tracking are
-taken off, so opening it skips them; a Safe Link whose target can't be read
-is dropped, as it holds the recipient's address. Other click trackers stay
-as they are. Only https links are kept.
+Parcels reads. A link to the order comes before the account's list of
+orders, and links to feedback, loyalty points, receipts, e-mail preferences
+or unsubscribing are never picked. Microsoft's Safe Links (Outlook's, and
+its US government cloud's) and Amazon SES's click tracking are taken off, so
+opening it skips them; a Safe Link whose target can't be read is dropped,
+as it holds the recipient's address. Other click trackers stay as they are.
+Only https links are kept.
 """
 
 from __future__ import annotations
@@ -33,16 +36,35 @@ MAX_TEXT_CHARS = 80
 # Wrappers are taken off this many levels deep.
 MAX_UNWRAP = 3
 
-_SAFELINKS = "safelinks.protection.outlook.com"
+# Safe Links on Microsoft 365, and on its US government cloud.
+_SAFELINKS = ("safelinks.protection.outlook.com", "safelinks.protection.office365.us")
 _AWSTRACK = "awstrack.me"
 
-# Links that are never the order page: invoices, returns, reviews, help,
-# legal pages, social networks, apps and "keep shopping".
+# Links that are never the order page: invoices and receipts, stopping
+# e-mails and their preferences, returns, reviews and feedback, loyalty
+# points, help, legal pages, social networks, apps and "keep shopping".
 _EXCLUDE_RE = re.compile(
     r"invoice|factura|fatura|rechnung|facture|fattura|factuur"
+    r"|receipt|comprovativo|comprovante|recibo|quittung|ricevuta|ontvangstbewijs"
     r"|unsubscri|abbestell|abmeld|desinscri|desabonn|disiscri|afmeld|uitschrijv"
+    r"|\bstopp?\b|\bno longer\b|\bopt.?out\b|\bde baja\b"
+    r"|\b(deix\w* de|nao) receber\b|\b(dej\w* de|no) recibir\b"
+    r"|\bkeine [\w-]+ mehr\b|\bnicht mehr\b|\bne plus\b|\bne recev\w* plus\b"
+    r"|\bnon ricev|\bniet meer\b"
+    r"|preferen|einstellung|voorkeur"
+    r"|settings|definicoes|configurac|parametres|impostazioni|instellingen"
     r"|\breturn|devol|retour|rucksend|\breso\b"
-    r"|review|avalia|opini|bewert|\bavis\b|beoordel|\brate\b|rating|recension"
+    r"|review|avali|opini|bewert|\bavis\b|beoordel|\brate\b|rating|recension"
+    r"|feedback|\bsurvey|inquerito|encuesta|umfrage|sondage|sondaggio|enquete"
+    r"|\bhow (was|were|did|would)\b|\bhow do you\b|\btell us\b|\blet us know\b"
+    r"|\bque tal\b|\bcomo (foi|correu|fue)\b|\bgostou\b|gustado"
+    r"|\bwie war\b|gefall(t|en)\b|\bplu\b|piaciut|\bcom'e andat"
+    r"|\b(hoe|wat) (was|vond|bevalt|beviel)\b"
+    r"|\bvalor(a|ar|acion)\b|\bcalifica|\bclassifi|\bnot(ez|er)\b"
+    r"|\bvalut(a|are|azione)\b|\bopina|meinung|\bparere\b|\bmening\b"
+    r"|satisf|soddisf|zufrieden|tevreden"
+    r"|\b(points|pontos|puntos|punti)\b|punkte\b|punten\b"
+    r"|loyalty|\brewards?\b|fidelida|fidelite|fedelta"
     r"|cancel|anular|stornier|annul"
     r"|\bhelp\b|ajuda|ayuda|hilfe|\baide\b|aiuto|contact|contat|kontakt"
     r"|privacy|privacidad|datenschutz|confidentialite|riservatezza"
@@ -88,13 +110,21 @@ _ORDER_RE = re.compile(
     r"|\b(order|pedido|encomenda|bestellung|commande|ordine|bestelling)\b"
     r"[\s#:.nro\u00b0]{0,6}[a-z]{0,3}\d"
 )
+# The account's list of orders ("My orders", "Minhas encomendas", "Meine
+# Bestellungen", "Order history"): a link to the order itself is better.
+_ORDER_LIST_RE = re.compile(
+    r"\borders\b|\border history\b|\b(pedidos|encomendas|compras)\b"
+    r"|\bbestellungen\b|\bbestellhistorie\b|\bcommandes\b|\bordini\b"
+    r"|\bbestellingen\b"
+)
 _SPACES_RE = re.compile(r"\s+")
 
 # How good a candidate is: lower is better.
 _TRACK = 0
 _ORDER = 1
+_ORDER_LIST = 2
 # A tracking link to a carrier's page: the shop's order page is better.
-_CARRIER_TRACK = 2
+_CARRIER_TRACK = 3
 
 # Hosts that are never an order page.
 _BLOCKED_HOSTS = frozenset(
@@ -129,6 +159,8 @@ def _rank(link: Link) -> int | None:
     if _TRACK_RE.search(text):
         return _TRACK
     if _ORDER_RE.search(text):
+        if _ORDER_LIST_RE.search(text) and not any(char.isdigit() for char in text):
+            return _ORDER_LIST
         return _ORDER
     return None
 
@@ -183,7 +215,7 @@ def unwrap_link(url: str) -> str | None:
         if split is None:
             return None
         scheme, host = split
-        if _wrapped(host, _SAFELINKS):
+        if any(_wrapped(host, suffix) for suffix in _SAFELINKS):
             targets = [
                 _decoded(value)
                 for key, value in parse_qsl(urlsplit(url).query)
@@ -210,8 +242,9 @@ def order_page_link(links: Iterable[Link]) -> str | None:
     """Return the link to an order's page in a shop's e-mail, or None.
 
     The first tracking link ("Track your order") wins, then the first link
-    to the order ("View order"). A tracking link to a carrier's page comes
-    after the shop's order page: without a number it shows nothing.
+    to the order ("View order"), then the account's list of orders ("My
+    orders"). A tracking link to a carrier's page comes after the shop's
+    pages: without a number it shows nothing.
     """
     best: tuple[int, str] | None = None
     for link in islice(links, MAX_LINKS):
