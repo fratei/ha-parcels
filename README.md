@@ -37,7 +37,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   and CTT Expresso, DPD, GLS, SEUR, UPS, FedEx, DHL, Correos Express, MRW,
   Nacex, Paack, and InPost and Vinted Go. In other e-mails a generic detector
   finds tracking numbers, and checks the check digit of UPS (`1Z…`) and
-  postal (`AB123456785PT`) numbers.
+  postal (`AB123456785PT`) numbers. Numbers in tracking links count too,
+  also when a click tracker or Outlook's Safe Links wraps the link, up to two
+  wrappers deep; links are read, never opened.
 - **Languages**: Portuguese, Spanish, English, German, French, Italian and
   Dutch. Delivery dates such as "amanhã, entre as 13:00 e as 14:00" or
   "übermorgen" are read relative to the day the e-mail was sent.
@@ -1858,7 +1860,7 @@ once, with the parsers only (see [Troubleshooting](#troubleshooting)).
 **What the AI sees**: the day the e-mail arrived, the sender's name and
 domain, the subject and the text a reader sees (text the HTML hides is left
 out), with each link reduced to its domain and the numbers in it (or in the
-link it forwards to), up to 6,000 characters. It never sees your address, the
+link it forwards to, up to two wrappers deep), up to 6,000 characters. It never sees your address, the
 other headers, images or attachments. Parcels calls the AI task directly, not
 through an action, so the e-mail isn't written to the recorder. Home Assistant
 keeps the conversation in memory for up to 10 minutes, where administrators can

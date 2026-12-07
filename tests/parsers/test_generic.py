@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -130,6 +132,60 @@ def test_order_confirmation(
     assert shipment.tracking_number is None
     assert shipment.kind is MailKind.ORDER
     assert shipment.order_numbers == ("#1001",)
+
+
+def test_shop_shipped_with_wrapped_order_links(
+    load_eml: Callable[..., MailMessage],
+    verdict_for: Callable[..., SenderVerdict],
+    tz: ZoneInfo,
+) -> None:
+    """Links through Safe Links and SES click tracking to the shop give no number."""
+    message = load_eml("common/ubiquiti_shipped_wrapped_link.eml")
+    assert [link.text for link in message.links] == [
+        "Download Invoice",
+        "View Order",
+        "View Your Order",
+    ]
+    result = parse_generic(message, verdict_for(message), tz)
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert result.merchant == "Ubiquiti Store"
+    assert result.order_numbers == ("#EU1234567",)
+    assert result.confidence < CONFIDENCE_APPLY
+    [shipment] = result.shipments
+    assert shipment.tracking_number is None
+    assert shipment.carrier is None
+
+
+def test_shop_shipped_with_number_in_wrapped_track_link(
+    load_eml: Callable[..., MailMessage],
+    verdict_for: Callable[..., SenderVerdict],
+    tz: ZoneInfo,
+) -> None:
+    """A carrier link inside Safe Links and SES click tracking gives its number."""
+    message = load_eml("common/ubiquiti_shipped_wrapped_link.eml")
+    carrier_link = (
+        "https://www.dhl.com/pt-en/home/tracking/tracking-express.html"
+        "?submit=1&tracking-id=4818240420"
+    )
+    ses_link = (
+        "https://a1b2c3.r.eu-west-1.awstrack.me/L0/"
+        + quote(carrier_link, safe=":=")
+        + "/2/0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000"
+        "/Xy3kQ9wPzL_-2mN8vB4cR1tY6uE=474"
+    )
+    safe_link = (
+        "https://eur01.safelinks.protection.outlook.com/?url="
+        + quote(ses_link, safe="")
+        + "&reserved=0"
+    )
+    message = replace(message, links=(*message.links, Link(safe_link, "Track")))
+    result = parse_generic(message, verdict_for(message), tz)
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert result.confidence >= CONFIDENCE_APPLY
+    [shipment] = result.shipments
+    assert (shipment.tracking_number, shipment.carrier) == ("4818240420", "dhl")
 
 
 @pytest.mark.parametrize(

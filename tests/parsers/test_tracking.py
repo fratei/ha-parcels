@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from time import perf_counter
+from urllib.parse import quote
 
 import pytest
 
@@ -348,6 +349,63 @@ def test_numbers_from_url(
 )
 def test_numbers_from_url_ignores_other_links(url: str) -> None:
     """Shop pages, order links, session IDs and odd links give nothing."""
+    assert _from_url(url) == []
+
+
+DHL_EXPRESS = "4818240420"
+DHL_EXPRESS_LINK = (
+    "https://www.dhl.com/pt-en/home/tracking/tracking-express.html"
+    f"?submit=1&tracking-id={DHL_EXPRESS}"
+)
+SHOP_ORDER_LINK = (
+    "https://eu.store.ui.com/eu/en/order/00000000-0000-4000-8000-000000000001"
+    "/status?customerId=00000000-0000-4000-8000-000000000002"
+)
+
+
+def _ses(target: str, *, twice: bool = False) -> str:
+    """Return an Amazon SES click-tracking link to ``target``."""
+    encoded = (
+        quote(quote(target, safe=""), safe="") if twice else quote(target, safe=":=")
+    )
+    return (
+        f"https://a1b2c3d4.r.eu-west-1.awstrack.me/L0/{encoded}/1/"
+        "0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000/"
+        "Xy3kQ9wPzL_-2mN8vB4cR1tY6uE=474"
+    )
+
+
+def _safe_links(target: str) -> str:
+    """Return an Outlook Safe Links link to ``target``."""
+    return (
+        "https://eur03.safelinks.protection.outlook.com/?url="
+        f"{quote(target, safe='')}&data=05%7C02%7C%7Cab12%7C0&sdata=AbC%3D&reserved=0"
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        _ses(DHL_EXPRESS_LINK),
+        _ses(DHL_EXPRESS_LINK, twice=True),
+        _safe_links(_ses(DHL_EXPRESS_LINK)),
+    ],
+)
+def test_numbers_from_url_reads_links_wrapped_in_paths(url: str) -> None:
+    """A link percent-encoded in a click tracker's path is read, also in Safe Links."""
+    assert _from_url(url) == [(DHL_EXPRESS, "dhl", True)]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        _ses(SHOP_ORDER_LINK),
+        _safe_links(_ses(SHOP_ORDER_LINK)),
+        _safe_links(_safe_links(_ses(DHL_EXPRESS_LINK))),
+    ],
+)
+def test_numbers_from_url_wrapped_links_without_number(url: str) -> None:
+    """Message IDs, signatures and a shop's IDs give nothing; two levels at most."""
     assert _from_url(url) == []
 
 

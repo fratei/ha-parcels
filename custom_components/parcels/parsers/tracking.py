@@ -1123,6 +1123,11 @@ _URL_NUMBER_RE = re.compile(r"[0-9A-Z/]+")
 _LOWER_RE = re.compile(r"[a-z]")
 # At most this many values of one link are looked at.
 _MAX_URL_VALUES = 50
+# Links wrapped in links are read this many levels deep (Safe Links around a
+# click tracker's link needs two), at most this many per link.
+_MAX_URL_DEPTH = 2
+_MAX_NESTED_LINKS = 3
+_LINK_PREFIXES = ("http://", "https://")
 
 
 def _link_host(host: str) -> tuple[bool, str | None]:
@@ -1146,7 +1151,7 @@ def _url_values(
     values: list[tuple[str, bool]] = []
     for key, value in parse_qsl(query):
         name = key.strip().lower()
-        if value.strip().lower().startswith(("http://", "https://")):
+        if value.strip().lower().startswith(_LINK_PREFIXES):
             nested.append(value.strip())
             continue
         if name in _STRONG_PARAMS:
@@ -1161,6 +1166,24 @@ def _url_values(
     if tracking_host:
         values.extend((part, False) for part in unquote(path).split("/") if part)
     return values
+
+
+def _path_links(path: str) -> list[str]:
+    """Return the links written percent-encoded in a path's segments.
+
+    Click trackers such as Amazon SES's (``…awstrack.me/L0/<link>/…``) put
+    the target there, encoded once or twice.
+    """
+    links: list[str] = []
+    for segment in path.split("/"):
+        if "%" not in segment:
+            continue
+        value = unquote(segment).strip()
+        if not value.lower().startswith(_LINK_PREFIXES):
+            value = unquote(value).strip()
+        if value.lower().startswith(_LINK_PREFIXES):
+            links.append(value)
+    return links
 
 
 def _url_match(
@@ -1209,6 +1232,7 @@ def _numbers_from_url(url: str, depth: int) -> list[TrackingMatch]:
     any_value = tracking_host and host_carrier != "paack"
     nested: list[str] = []
     values = _url_values(parts.query, parts.path, any_value, nested)
+    nested += _path_links(parts.path)
     fragment = parts.fragment
     if fragment:
         frag_path, sep, frag_query = fragment.partition("?")
@@ -1220,8 +1244,8 @@ def _numbers_from_url(url: str, depth: int) -> list[TrackingMatch]:
         match = _url_match(value, strong, host_carrier, aggregator)
         if match is not None:
             found.append(match)
-    if depth == 0:
-        for link in nested[:3]:
+    if depth < _MAX_URL_DEPTH:
+        for link in nested[:_MAX_NESTED_LINKS]:
             found.extend(_numbers_from_url(link, depth + 1))
     return found
 
@@ -1234,8 +1258,9 @@ def numbers_from_url(url: str) -> list[TrackingMatch]:
     carrier domain or a tracking host such as 17track.net) generic
     parameters (``id``, ``objects``, ``query``...) and path segments count
     too, and the host's carrier is used; on Paack's sites only the tracking
-    number parameters count. A link wrapped in another link's
-    parameter (click trackers) is read once. Validated matches come first.
+    number parameters count. A link wrapped in another link, in a parameter
+    or percent-encoded in the path (click trackers, Safe Links), is read the
+    same way, up to two levels deep. Validated matches come first.
     """
     found: dict[str, tuple[int, TrackingMatch]] = {}
     for index, match in enumerate(_numbers_from_url(url, 0)):

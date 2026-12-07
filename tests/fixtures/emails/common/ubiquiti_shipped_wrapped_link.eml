@@ -1,0 +1,62 @@
+Return-Path: <0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000@eu-west-1.amazonses.com>
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@ui.com header.s=s1 header.b=VWJpcXVp;
+       dkim=pass header.i=@amazonses.com header.s=ihchhvubuqgjsxyuhssfvqohv7z3u4hn header.b=U0VTc2ln;
+       spf=pass (google.com: domain of 0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000@eu-west-1.amazonses.com designates 192.0.2.61 as permitted sender) smtp.mailfrom=0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000@eu-west-1.amazonses.com;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=ui.com
+From: Ubiquiti Store <no-reply@ui.com>
+To: Alex Doe <alex@example.com>
+Subject: Order EU1234567 shipped
+Date: Thu, 03 Dec 2026 02:50:00 +0000
+Message-ID: <0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000@eu-west-1.amazonses.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="=_parcels_ui1"
+
+--=_parcels_ui1
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Download Invoice	View Order
+Your order is on its way
+Order Number: #EU1234567
+
+Order Created	Processing	Shipped	Delivered
+yes	Order Created
+yes	Processing
+no	Shipped
+no	Delivered
+
+View Your Order
+Order Details	1 item
+
+UniFi Travel Router Long-Range	1	89,00 €
+--=_parcels_ui1
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<html><head><meta charset="utf-8"></head>
+<body>
+<table role="presentation" width="600">
+<tr>
+<td><a href="https://eur03.safelinks.protection.outlook.com/?url=https%3A%2F%2Fa1b2c3d4.r.eu-west-1.awstrack.me%2FL0%2Fhttps%3A%252F%252Feu.store.ui.com%252Feu%252Fen%252Forder%252F00000000-0000-4000-8000-000000000001%252Finvoice%253FcustomerId%3D00000000-0000-4000-8000-000000000002%2F1%2F0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000%2FXy3kQ9wPzL_-2mN8vB4cR1tY6uE%3D474&amp;data=05%7C02%7C%7Cab12cd34%7C0%7C0%7C638999999999999999%7CUnknown&amp;sdata=AbCdEf0123456789%3D&amp;reserved=0">Download Invoice</a></td>
+<td><a href="https://eur03.safelinks.protection.outlook.com/?url=https%3A%2F%2Fa1b2c3d4.r.eu-west-1.awstrack.me%2FL0%2Fhttps%3A%252F%252Feu.store.ui.com%252Feu%252Fen%252Forder%252F00000000-0000-4000-8000-000000000001%252Fstatus%253FcustomerId%3D00000000-0000-4000-8000-000000000002%2F2%2F0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000%2FQw7eR2tY9uI_-4oP6aS8dF1gH3j%3D474&amp;data=05%7C02%7C%7Cab12cd34%7C0%7C0%7C638999999999999999%7CUnknown&amp;sdata=GhIjKl0123456789%3D&amp;reserved=0">View Order</a></td>
+</tr>
+</table>
+<h1>Your order is on its way</h1>
+<p>Order Number: #EU1234567</p>
+<table role="presentation">
+<tr>
+<td><img src="https://cdn.ui.example/yes.png" alt="yes"></td>
+<td><img src="https://cdn.ui.example/yes.png" alt="yes"></td>
+<td><img src="https://cdn.ui.example/yes.png" alt="yes"></td>
+<td><img src="https://cdn.ui.example/no.png" alt="no"></td>
+</tr>
+<tr><td>Order Created</td><td>Processing</td><td>Shipped</td><td>Delivered</td></tr>
+</table>
+<p><a href="https://eur03.safelinks.protection.outlook.com/?url=https%3A%2F%2Fa1b2c3d4.r.eu-west-1.awstrack.me%2FL0%2Fhttps%3A%252F%252Feu.store.ui.com%252Feu%252Fen%252Forder%252F00000000-0000-4000-8000-000000000001%252Fstatus%253FcustomerId%3D00000000-0000-4000-8000-000000000002%2F3%2F0102019a1b2c3d4e-5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c-000000%2FZx5cV8bN1mL_-7kJ3hG6fD9sA2q%3D474&amp;data=05%7C02%7C%7Cab12cd34%7C0%7C0%7C638999999999999999%7CUnknown&amp;sdata=MnOpQr0123456789%3D&amp;reserved=0">View Your Order</a></p>
+<h2>Order Details</h2><p>1 item</p>
+<table role="presentation">
+<tr><td>UniFi Travel Router Long-Range</td><td>1</td><td>89,00 €</td></tr>
+</table>
+</body></html>
+--=_parcels_ui1--
