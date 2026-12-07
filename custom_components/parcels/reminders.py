@@ -23,10 +23,15 @@ What
     to find it, then add it here.", opening the parcel's details, with the
     actions "Open order page" (only with a link) and "Add number" (a text
     field). The reply sets the parcel's tracking number as Edit does, with
-    the rights of the user whose phone it came from; a number that can't be
-    used gets a short notification back, with the same actions. Once the
-    parcel no longer awaits a number, the reminder is taken off the devices.
-    Neither the link nor the number is ever logged.
+    the rights of the user whose phone it came from; a reply from a user
+    who can't see the parcel is ignored, silently. Only a reply that can be
+    a number counts (``plausible_number``: no words such as "thanks"); one
+    that can't be used gets a short notification back, with the same
+    actions. A reply that comes once the parcel no longer awaits a number
+    sets nothing, also when the parcel got its number elsewhere: a short
+    notification without actions says so. Once the parcel no longer awaits
+    a number, the reminder is taken off the devices. Neither the link nor
+    the number is ever logged.
 
 The reminders sent are kept with the engine data, by the ID of the e-mail
 (the origin) they were for: a parcel that has one is reminded, also after it
@@ -53,7 +58,8 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
 from .awaiting import awaiting_number, parcel_order_link, reminder_anchor
-from .models import Parcel, dt_from_str, dt_to_str, local_date, one_day
+from .engine import plausible_number
+from .models import Origin, Parcel, dt_from_str, dt_to_str, local_date, one_day
 from .notifier import (
     CLEAR_NOTIFICATION,
     DEFAULT_COLOR,
@@ -61,7 +67,8 @@ from .notifier import (
     DeviceKind,
     describe_error,
 )
-from .services import key_check, visible_parcel
+from .parsers.tracking import normalize_tracking_number
+from .services import key_check
 from .views import async_viewer
 
 if TYPE_CHECKING:
@@ -178,6 +185,22 @@ def not_added_message(text: str) -> str:
     )
 
 
+def late_message(parcel: Parcel, origin: Origin | None, text: str) -> str:
+    """Return the text sent back for a reply once no number is awaited.
+
+    The shop is named after the e-mail the reminder was for, which the user
+    saw.
+    """
+    shop = (_clean(origin.merchant) or _clean(origin.label)) if origin else ""
+    shop = shop or "The shop"
+    number = parcel.state.tracking_number
+    if number and normalize_tracking_number(text) == number:
+        return f"{shop}'s order already has this tracking number."
+    if number or parcel.state.amazon_shipment_ids:
+        return f"{shop}'s order already has a tracking number."
+    return f"{shop}'s order no longer needs a tracking number."
+
+
 def reminder_payload(
     kind: DeviceKind,
     token: str,
@@ -186,21 +209,27 @@ def reminder_payload(
     message: str,
     url: str,
     link: str | None,
+    actions: bool = True,
 ) -> dict[str, Any]:
-    """Return a reminder for a device: a tap opens the parcel's details."""
-    actions: list[dict[str, Any]] = []
-    if link:
-        actions.append({"action": "URI", "title": "Open order page", "uri": link})
-    actions.append(
-        {
-            "action": f"{ACTION_PREFIX}{token}",
-            "title": "Add number",
-            "behavior": "textInput",
-            "textInputButtonTitle": "Add",
-            "textInputPlaceholder": "Tracking number",
-        }
-    )
-    data: dict[str, Any] = {"tag": f"{TAG_PREFIX}{token}", "actions": actions}
+    """Return a reminder for a device: a tap opens the parcel's details.
+
+    Without ``actions`` it's only a notice, in the reminder's place.
+    """
+    data: dict[str, Any] = {"tag": f"{TAG_PREFIX}{token}"}
+    if actions:
+        buttons: list[dict[str, Any]] = []
+        if link:
+            buttons.append({"action": "URI", "title": "Open order page", "uri": link})
+        buttons.append(
+            {
+                "action": f"{ACTION_PREFIX}{token}",
+                "title": "Add number",
+                "behavior": "textInput",
+                "textInputButtonTitle": "Add",
+                "textInputPlaceholder": "Tracking number",
+            }
+        )
+        data["actions"] = buttons
     if kind is DeviceKind.ANDROID:
         data["clickAction"] = url
         data["notification_icon"] = DEFAULT_ICON
@@ -493,9 +522,21 @@ class NumberReminders:
                 _LOGGER.debug("A reply came for a parcel Parcels no longer has")
                 return
             viewer = await async_viewer(self.hass, event.context.user_id)
-            if text:
+            if not viewer.can_see(parcel):
+                # Only a leaked token gets here: nobody hears of it.
+                _LOGGER.debug("A reply came from a user who can't see the parcel")
+                return
+            if not awaiting_number(parcel):
+                # Late: the parcel got its number elsewhere, or no longer
+                # needs one. The reply mustn't replace a carrier's number.
+                _LOGGER.debug("A reply came once the parcel awaited no number")
+                message = late_message(parcel, parcel.origins.get(found[0]), text)
+                await self._async_not_added(
+                    found[1], parcel, viewer.persons, message=message, actions=False
+                )
+                return
+            if text and plausible_number(text):
                 try:
-                    visible_parcel(engine, viewer, parcel.id)
                     engine.update(
                         parcel.id,
                         {"tracking_number": text},
@@ -512,19 +553,23 @@ class NumberReminders:
                 else:
                     _LOGGER.debug("A reply added a tracking number")
                     return
-            await self._async_not_added(found[1], parcel, text, viewer.persons)
+            await self._async_not_added(
+                found[1], parcel, viewer.persons, message=not_added_message(text)
+            )
 
     async def _async_not_added(
         self,
         record: Mapping[str, Any],
         parcel: Parcel,
-        text: str,
         persons: frozenset[str],
+        *,
+        message: str,
+        actions: bool = True,
     ) -> None:
-        """Tell the user who replied that no number was set; they may try again.
+        """Tell the user who replied that no number was set.
 
         It replaces the reminder on that user's devices it went to, or on all
-        of them when none is that user's.
+        of them when none is that user's. With ``actions`` he may try again.
         """
         notifier = self._notifier
         if notifier is None:
@@ -535,9 +580,10 @@ class NumberReminders:
             for phone in notifier.phone_recipients()
             if phone.service in services and not phone.persons.isdisjoint(persons)
         }
-        link = parcel_order_link(parcel) if awaiting_number(parcel) else None
+        link = (
+            parcel_order_link(parcel) if actions and awaiting_number(parcel) else None
+        )
         url = notifier.parcel_url(parcel.id)
-        message = not_added_message(text)
         for service, value in services.items():
             if mine and service not in mine:
                 continue
@@ -549,6 +595,7 @@ class NumberReminders:
                 message=message,
                 url=url,
                 link=link,
+                actions=actions,
             )
             await notifier.async_notify(service, kind, payload)
 

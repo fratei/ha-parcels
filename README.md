@@ -547,9 +547,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   from e-mails: when a shop ships without a tracking number (see
   [Shipped without a tracking number](#shipped-without-a-tracking-number)),
   its parcel keeps the e-mail's link to the shop's order page, picked by its
-  text, such as "Track" or "View order". Only https links are kept, without
-  Outlook's Safe Links or Amazon SES's click tracking around them, so
-  opening one skips those; other click trackers stay. Parcels never opens
+  text, such as "Track" or "View order". Only https links are kept or
+  shown, without Outlook's Safe Links or Amazon SES's click tracking around
+  them, so opening one skips those; other click trackers stay. Parcels never opens
   the link or signs in to the shop. Only the parcel's owners see it, or
   administrators when it has none: on the Parcels page, and in the reminder
   on their phones, which travels like the other notifications, through the
@@ -978,12 +978,15 @@ add a resource.
   Option: `title`.
 
 A package that a shop shipped without a tracking number says **No tracking
-number from the shop** on its box, in the week or under **Parcels without a
-date**, and at the top of its details, with **Add tracking number**: one
-field, ready to type in. Parcels finds the carrier from the number, joins
-the parcel that already has it, if any, and 17TRACK and the Parcel app
-follow it as usual. The parcel's owners, or administrators when it has none,
-also get **Open order page**, the shop's page for the order, from its
+number from the shop** on its box, in the week or under **No date yet**, and
+at the top of its details, with **Add tracking number**: one field, ready to
+type in. It takes 5 to 40 letters and digits, with at least one digit, once
+spaces, dashes and dots are left out, or a Paack order ID, so a word isn't
+saved as a number. Parcels finds the carrier from the number when its format
+names one, joins the parcel that already has it, if any, and 17TRACK and the
+Parcel app follow it as usual. A number Parcels refuses keeps the form open,
+with why in the field. The parcel's owners, or administrators when it has
+none, also get **Open order page**, the shop's page for the order, from its
 e-mail, in a new tab. Without that link, the details say to look in your
 account on the shop's website. See
 [Shipped without a tracking number](#shipped-without-a-tracking-number).
@@ -1600,18 +1603,28 @@ signs in to shops. Instead it reminds you to add the number:
   website" and has no **Open order page**.
 - **The reply** sets the parcel's tracking number as **Add tracking number**
   on the Parcels page does, with the rights of the Home Assistant user the
-  phone is signed in as: Parcels finds the carrier from the number, joins
-  the parcel that already has it, if any, and 17TRACK and the Parcel app
-  follow it as usual. On its delivery day, it gets its Live Activity like
-  any parcel. A reply that Parcels can't use as a tracking number gets
-  "Tracking number not added" back, with the same actions, to try again.
+  phone is signed in as: Parcels finds the carrier from the number when its
+  format names one (otherwise 17TRACK and the Parcel app find it), joins the
+  parcel that already has it, if any, and 17TRACK and the Parcel app follow
+  it as usual. On its delivery day, it gets its Live Activity like any
+  parcel. Only 5 to 40 letters and digits, with at least one digit, once
+  spaces, dashes and dots are left out, or a Paack order ID, count as a
+  number: words such as "thanks" or "já chegou" don't. A reply that Parcels
+  can't use as a tracking number gets "Tracking number not added" back,
+  with the same actions, to try again.
+- **A late reply**, once the parcel has its number from elsewhere (a
+  carrier's e-mail, or a package it joined) or stopped waiting for one,
+  changes nothing: it gets "Tracking number not added", such as "Example
+  Shop's order already has a tracking number.", without actions.
 - **Afterwards**: once the parcel has a number or stops waiting for one,
   the reminder is taken off the phones.
 
 Only replies from the companion app count: Parcels takes the
 `mobile_app_notification_action` events of its own reminders, fired as the
-phone's user. The hub's diagnostics count the parcels waiting for a number
-and the reminders sent (`number_reminders`).
+phone's user. A reply from a user who can't see the parcel, someone else's
+private one, is ignored, without a word to anyone. The hub's diagnostics
+count the parcels waiting for a number and the reminders sent
+(`number_reminders`).
 
 ## 17TRACK
 

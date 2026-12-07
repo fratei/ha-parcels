@@ -96,12 +96,17 @@ class TrackingMatch:
     validated: bool
 
 
+def strip_separators(value: str) -> str:
+    """Return ``value`` without the spaces, dashes and dots numbers are written with."""
+    return _STRIP_RE.sub("", value)
+
+
 def normalize_tracking_number(value: str) -> str:
     """Uppercase a tracking number and drop spaces, dashes and dots.
 
     Paack's order IDs (``PAACK_ID_RE``) keep their case.
     """
-    number = _STRIP_RE.sub("", value)
+    number = strip_separators(value)
     if PAACK_ID_RE.fullmatch(number):
         return number
     return number.upper()

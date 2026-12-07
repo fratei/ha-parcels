@@ -229,4 +229,12 @@ describe("errorMessage", () => {
     assert.equal(errorMessage(null), "Unknown error");
     assert.equal(errorMessage({ message: "" }), "Unknown error");
   });
+
+  test("leaves out Home Assistant's prefix of a validation error", () => {
+    const refused = { code: "service_validation_error", message: "Validation error: This parcel is private to someone else." };
+    assert.equal(errorMessage(refused), "This parcel is private to someone else.");
+    assert.equal(errorMessage(new Error("Validation error: Parcel not found")), "Parcel not found");
+    assert.equal(errorMessage({ message: "Validation error: " }), "Validation error:");
+    assert.equal(errorMessage({ message: "Not a Validation error: here" }), "Not a Validation error: here");
+  });
 });

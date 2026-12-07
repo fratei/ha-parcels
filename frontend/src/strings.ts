@@ -439,6 +439,7 @@ export const STRINGS = {
   addTitle: "Add parcel",
   addSubmit: "Add",
   trackingRequired: "Enter a tracking number.",
+  trackingInvalid: "Enter a tracking number of 5 to 40 letters and digits, with at least one digit.",
 
   returnBadge: "Return",
   privateReturn: "Private return",

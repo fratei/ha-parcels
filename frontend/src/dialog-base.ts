@@ -125,11 +125,13 @@ export class ParcelsDialogBase extends LitElement {
 
   /**
    * Runs a service call or command: one at a time, with its error shown in the
-   * dialog, or on the card when the dialog was closed in the meantime.
+   * dialog, or by `onError` (in a form, say), or on the card when the dialog
+   * was closed in the meantime.
    */
   protected async runAction(
     action: () => Promise<unknown>,
     onSuccess?: () => void,
+    onError?: (message: string) => void,
   ): Promise<void> {
     if (this._busy) {
       return;
@@ -145,7 +147,11 @@ export class ParcelsDialogBase extends LitElement {
     } catch (error) {
       const message = fmt(STRINGS.actionFailed, { message: errorMessage(error) });
       if (this._open && this._session === session) {
-        this._error = message;
+        if (onError) {
+          onError(message);
+        } else {
+          this._error = message;
+        }
       } else {
         this.dispatchEvent(new CustomEvent<string>(DIALOG_ERROR_EVENT, { detail: message }));
       }

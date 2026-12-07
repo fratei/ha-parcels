@@ -23,6 +23,7 @@ from __future__ import annotations
 from .const import MailKind, ParcelStatus
 from .models import Origin, Parcel, ParcelsData, Source, Suggestion
 from .parsers.amazon import ORDER_NUMBER_RE
+from .parsers.order_link import is_https_link
 from .parsers.senders import is_shop_domain, lookup
 
 AWAITING_STATUSES = frozenset({ParcelStatus.SHIPPED, ParcelStatus.IN_TRANSIT})
@@ -103,8 +104,15 @@ def awaiting_number(parcel: Parcel) -> bool:
 
 
 def parcel_order_link(parcel: Parcel) -> str | None:
-    """Return the link to the shop's order page, from its latest e-mail."""
-    linked = [origin for origin in parcel.origins.values() if origin.order_link]
+    """Return the link to the shop's order page, from its latest e-mail.
+
+    Only a plain https link, also from stored data edited by hand.
+    """
+    linked = [
+        origin
+        for origin in parcel.origins.values()
+        if origin.order_link and is_https_link(origin.order_link)
+    ]
     if not linked:
         return None
     return max(linked, key=lambda origin: (origin.time, origin.id)).order_link

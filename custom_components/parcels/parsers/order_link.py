@@ -154,6 +154,12 @@ def _split(url: str) -> tuple[str, str] | None:
     return scheme, host.lower()
 
 
+def is_https_link(url: str) -> bool:
+    """Return True for a plain https link, such as the order page kept."""
+    split = _split(url)
+    return split is not None and split[0] == "https"
+
+
 def _wrapped(host: str, suffix: str) -> bool:
     return host == suffix or host.endswith(f".{suffix}")
 

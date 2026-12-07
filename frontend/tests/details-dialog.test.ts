@@ -21,7 +21,8 @@ interface DetailsHost {
   _details: ParcelDetails | null;
   _mode: string;
   _numberForm: string;
-  _numberMissing: boolean;
+  _numberError: string | null;
+  _error: string | null;
   open(parcelId: string, returnFocus: null, options?: DetailsOpenOptions): Promise<void>;
   _renderBody(parcel: Parcel | null): TemplateResult;
   _renderView(parcel: Parcel): TemplateResult;
@@ -379,21 +380,63 @@ describe("a package the shop shipped without a tracking number", () => {
     assert.match(form, /aria-invalid="true" aria-describedby="number-error number-hint"/);
     assert.match(form, /<div class="alert error" id="number-error" role="alert"> <span class="grow">Enter a tracking number\.<\/span>/);
     typed(host, "1Z");
-    assert.equal(host._numberMissing, false);
+    assert.equal(host._numberError, null);
   });
 
-  test("keeps the form open with the service's error when the number is refused", async () => {
+  test("refuses words without calling the service, as a reply to the reminder", async () => {
+    for (const words of ["obrigado", "não sei", "já chegou", "thanks", "later", "Straße 12", "12"]) {
+      const { host, calls } = saving();
+      typed(host, words);
+      save(host);
+      await flush();
+      assert.deepEqual(calls, [], words);
+      assert.equal(host._mode, "number");
+      const form = renderText(host._renderBody(awaiting));
+      assert.match(form, /aria-invalid="true" aria-describedby="number-error number-hint"/);
+      assert.match(
+        form,
+        /<span class="grow">Enter a tracking number of 5 to 40 letters and digits, with at least one digit\.<\/span>/,
+      );
+    }
+  });
+
+  test("saves numbers of any carrier's shape", async () => {
+    for (const number of ["1234567891", "1z 999 aa1 012 345 678 4", "Wx4Hn8Tz3_1", "RR-123.456.785-PT"]) {
+      const { host, calls } = saving();
+      typed(host, number);
+      save(host);
+      await flush();
+      assert.deepEqual(calls, [["parcels", "update", { parcel_id: "p3", tracking_number: number }, undefined, false]]);
+      assert.equal(host._mode, "view");
+    }
+  });
+
+  test("keeps the form open with the service's error, in the form, until the number changes", async () => {
     const { host } = saving();
     host.hass = {
       callService: async () => {
-        throw new Error("Enter a tracking number of 5 to 40 letters and digits.");
+        throw new Error("Validation error: This parcel is private to someone else.");
       },
     };
-    typed(host, "12");
+    typed(host, "1Z999AA10123456784");
     save(host);
     await flush();
     assert.equal(host._mode, "number");
-    assert.equal(host._numberForm, "12");
+    assert.equal(host._numberForm, "1Z999AA10123456784");
+    assert.equal(host._numberError, "That didn't work: This parcel is private to someone else.");
+    const form = renderText(host._renderBody(awaiting));
+    assert.match(form, /aria-invalid="true" aria-describedby="number-error number-hint"/);
+    assert.match(
+      form,
+      /<div class="alert error" id="number-error" role="alert"> <span class="grow">That didn't work: This parcel is private to someone else\.<\/span>/,
+    );
+    assert.doesNotMatch(form, /Validation error/);
+    // In the form only, not again at the dialog's foot.
+    assert.equal(host._error, null);
+    typed(host, "1Z999AA10123456784");
+    assert.equal(host._numberError, "That didn't work: This parcel is private to someone else.");
+    typed(host, "1Z999AA1012345678");
+    assert.equal(host._numberError, null);
   });
 
   /** Opens the dialog as the card's Add button does; the mode it shows and where focus went. */

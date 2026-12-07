@@ -24,6 +24,27 @@ export function splitLines(value: string): string[] {
     .filter(Boolean);
 }
 
+/** The spaces, dashes and dots a tracking number may be written with (`_STRIP_RE` in tracking.py). */
+const NUMBER_SEPARATORS = /[\s\-.\u00ad\u200b-\u200d\u2010-\u2015\u2060\u2212\ufeff]/g;
+/** Paack's order IDs (`PAACK_ID_RE` in tracking.py). */
+const PAACK_ID = /^[0-9A-Za-z]{9}_\d{1,2}$/;
+
+/**
+ * Why a typed tracking number can't be one, or null: as `plausible_number` in
+ * engine.py, it's ASCII letters and digits with at least one digit, or a Paack
+ * order ID, so words such as "thanks" are refused.
+ */
+export function numberProblem(value: string): string | null {
+  const number = value.replace(NUMBER_SEPARATORS, "");
+  if (!number) {
+    return STRINGS.trackingRequired;
+  }
+  if (PAACK_ID.test(number) || (/^[0-9A-Za-z]{5,40}$/.test(number) && /\d/.test(number))) {
+    return null;
+  }
+  return STRINGS.trackingInvalid;
+}
+
 /** "9:05", "09:05" or "09:05:00" → "09:05"; anything else → null. */
 export function normalizeClock(value: string | null | undefined): string | null {
   const match = /^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/.exec((value ?? "").trim());

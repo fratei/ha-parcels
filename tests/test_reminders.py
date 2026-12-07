@@ -25,21 +25,24 @@ from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, MockUser
 
-from custom_components.parcels.awaiting import awaiting_number
+from custom_components.parcels.awaiting import awaiting_number, parcel_order_link
 from custom_components.parcels.const import (
     CONF_INTERVAL_MINUTES,
     CONF_NOTIFY_PERSONS,
     CONF_TEST_DEVICE,
     CONF_TEST_MODE,
+    DOMAIN,
 )
 from custom_components.parcels.diagnostics import async_get_config_entry_diagnostics
-from custom_components.parcels.engine import ParcelsEngine, get_engine
+from custom_components.parcels.engine import MailboxRuntime, ParcelsEngine, get_engine
 from custom_components.parcels.models import Parcel
 from custom_components.parcels.parsers.base import MailMessage
+from custom_components.parcels.parsers.normalize import message_from_bytes
 from custom_components.parcels.reminders import ACTION_EVENT, ACTION_PREFIX, STATE_KEY
 from custom_components.parcels.views import Viewer, parcel_json
 
 from .common import (
+    ADDRESS,
     OTHER_ADDRESS,
     FakeMailClient,
     add_hub,
@@ -68,6 +71,8 @@ NO_LINK_MESSAGE = (
 TITLE = "No tracking number"
 NOT_ADDED = "Tracking number not added"
 NUMBER = "RR482915732PT"
+OTHER_NUMBER = "RR987654326PT"
+CARRIER_NUMBER = "RR123456785PT"
 ALEX_IPHONE = "mobile_app_alex_iphone"
 ALEX_PIXEL = "mobile_app_alex_pixel"
 PHONE_SWITCH = "switch.parcels_live_activities"
@@ -96,6 +101,32 @@ def unauthenticated(message: MailMessage) -> MailMessage:
     )
 
 
+def carrier_mail() -> MailMessage:
+    """Return CTT's e-mail for the shop's order, with its tracking number."""
+    raw = (
+        "Authentication-Results: mx.google.com;\r\n"
+        " dkim=pass header.i=@ctt.pt header.s=sel1 header.b=62121f80;\r\n"
+        " spf=pass smtp.mailfrom=bounce@bounces.ctt.pt;\r\n"
+        " dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=ctt.pt\r\n"
+        "From: CTT <notificacoes@ctt.pt>\r\n"
+        f"To: <{ADDRESS}>\r\n"
+        f"Subject: =?utf-8?q?O_seu_objeto_{CARRIER_NUMBER}_est=C3=A1_a_caminho?=\r\n"
+        "Date: Thu, 03 Dec 2026 10:00:00 +0000\r\n"
+        "Message-ID: <reminders-carrier-1@ctt.example>\r\n"
+        "MIME-Version: 1.0\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "Content-Transfer-Encoding: 8bit\r\n"
+        "\r\n"
+        "Olá Alex Doe,\r\n\r\n"
+        f"O seu objeto {CARRIER_NUMBER} está a caminho.\r\n\r\n"
+        "Remetente: Ubiquiti Store\r\n"
+        "Pedido n.º EU1234567\r\n"
+    )
+    return message_from_bytes(
+        raw.encode(), mailbox=ADDRESS, provider_id="carrier-1", provider="google"
+    )
+
+
 def reminder(
     kind: str,
     token: str,
@@ -104,22 +135,28 @@ def reminder(
     title: str = TITLE,
     message: str = MESSAGE,
     link: str | None = LINK,
+    actions: bool = True,
 ) -> dict[str, Any]:
-    """Return a reminder as a device's notify service gets it."""
+    """Return a reminder as a device's notify service gets it.
+
+    Without ``actions`` it's a notice in the reminder's place.
+    """
     url = f"/dashboard-parcels/week?parcel={parcel_id}"
-    actions: list[dict[str, Any]] = (
-        [{"action": "URI", "title": "Open order page", "uri": link}] if link else []
-    )
-    actions.append(
-        {
-            "action": f"PARCELS_ADD_NUMBER_{token}",
-            "title": "Add number",
-            "behavior": "textInput",
-            "textInputButtonTitle": "Add",
-            "textInputPlaceholder": "Tracking number",
-        }
-    )
-    data: dict[str, Any] = {"tag": f"parcels-number-{token}", "actions": actions}
+    data: dict[str, Any] = {"tag": f"parcels-number-{token}"}
+    if actions:
+        buttons: list[dict[str, Any]] = (
+            [{"action": "URI", "title": "Open order page", "uri": link}] if link else []
+        )
+        buttons.append(
+            {
+                "action": f"PARCELS_ADD_NUMBER_{token}",
+                "title": "Add number",
+                "behavior": "textInput",
+                "textInputButtonTitle": "Add",
+                "textInputPlaceholder": "Tracking number",
+            }
+        )
+        data["actions"] = buttons
     if kind == "android":
         data |= {
             "clickAction": url,
@@ -129,6 +166,13 @@ def reminder(
     else:
         data["url"] = url
     return {"title": title, "message": message, "data": data}
+
+
+def late(kind: str, token: str, parcel_id: str, message: str) -> dict[str, Any]:
+    """Return the notice for a reply once the parcel awaits no number."""
+    return reminder(
+        kind, token, parcel_id, title=NOT_ADDED, message=message, actions=False
+    )
 
 
 def taken_off(token: str) -> dict[str, Any]:
@@ -183,6 +227,15 @@ class World:
         """Accept every e-mail under review."""
         for item in list(engine.data.review.values()):
             engine.review_accept(item.id)
+        await self.env.settle()
+
+    async def check_mail(self, message: MailMessage) -> None:
+        """Deliver an e-mail to Alex's mailbox and check it now."""
+        self.clients[0].add(message)
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            runtime = getattr(entry, "runtime_data", None)
+            if isinstance(runtime, MailboxRuntime) and runtime.coordinator:
+                await runtime.coordinator.async_refresh()
         await self.env.settle()
 
     async def switch(self, service: str) -> None:
@@ -540,10 +593,15 @@ async def test_reply_adds_the_number(world: World) -> None:
     assert not any(origin.order_link for origin in parcel.origins.values())
     assert world.take() == [[taken_off(token)], [taken_off(token)], []]
 
-    # A second reply with the same number changes nothing.
-    await world.reply(token, NUMBER)
+    # A second reply, from a device the reminder stayed on, changes nothing.
+    await world.reply(token, NUMBER.lower())
     assert only_parcel(engine).state.tracking_number == NUMBER
-    assert world.take() == NOTHING
+    message = "Ubiquiti Store's order already has this tracking number."
+    assert world.take() == [
+        [late("iphone", token, parcel.id, message)],
+        [late("android", token, parcel.id, message)],
+        [],
+    ]
 
 
 @pytest.mark.parametrize(
@@ -675,6 +733,163 @@ async def test_reply_cannot_reach_a_private_parcel(world: World) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["obrigado", "não sei", "já chegou", "amanhã"],
+        ["gracias", "no sé", "ya llegó", "mañana"],
+        ["thanks", "later", "no idea", "tomorrow"],
+        # "ß" would be "SS" in capitals: still not ASCII.
+        ["danke", "weiß nicht", "Straße 12"],
+    ],
+    ids=["pt", "es", "en", "de"],
+)
+async def test_reply_words_are_refused(world: World, words: list[str]) -> None:
+    """Words aren't a number: nothing is set and the reminder stays."""
+    engine = await world.start()
+    await world.env.goto(lisbon(3, 8))
+    parcel = only_parcel(engine)
+    token = record_of(engine, parcel)["token"]
+    world.take()
+
+    for text in words:
+        await world.reply(token, text)
+        parcel = only_parcel(engine)
+        assert parcel.state.tracking_number is None
+        assert awaiting_number(parcel)
+        assert parcel_order_link(parcel) == LINK
+        assert record_of(engine, parcel)["cleared"] is False
+        message = (
+            f"\u201c{text}\u201d isn't a tracking number Parcels can use. "
+            "Check the order page and add it again."
+        )
+        assert world.take() == [
+            [reminder("iphone", token, parcel.id, title=NOT_ADDED, message=message)],
+            [reminder("android", token, parcel.id, title=NOT_ADDED, message=message)],
+            [],
+        ]
+
+
+@pytest.mark.parametrize(
+    ("text", "number", "carrier"),
+    [
+        # DHL Express: its format doesn't name the carrier.
+        ("1234567891", "1234567891", None),
+        ("1z 999 aa1 012 345 678 4", "1Z999AA10123456784", "ups"),
+        ("Wx4Hn8Tz3_1", "Wx4Hn8Tz3_1", "paack"),
+    ],
+    ids=["dhl_express", "ups", "paack"],
+)
+async def test_reply_number_shapes(
+    world: World, text: str, number: str, carrier: str | None
+) -> None:
+    """Numbers of any carrier's shape are set."""
+    engine = await world.start()
+    await world.env.goto(lisbon(3, 8))
+    parcel = only_parcel(engine)
+    token = record_of(engine, parcel)["token"]
+    world.take()
+
+    await world.reply(token, text)
+    parcel = only_parcel(engine)
+    assert parcel.state.tracking_number == number
+    assert parcel.state.carrier == carrier
+    assert not awaiting_number(parcel)
+    assert world.take() == [[taken_off(token)], [taken_off(token)], []]
+
+
+async def test_late_reply_after_a_merge(world: World) -> None:
+    """A reply once the parcel joined a carrier's package keeps its number."""
+    engine = await world.start()
+    await world.env.goto(lisbon(3, 8))
+    shop = only_parcel(engine)
+    token = record_of(engine, shop)["token"]
+    world.take()
+
+    other_id = engine.add_parcel(NUMBER, owners=[ALEX])
+    engine.merge([shop.id, other_id])
+    await world.env.settle()
+    parcel = only_parcel(engine)
+    assert parcel.state.tracking_number == NUMBER
+    assert world.take() == [[taken_off(token)], [taken_off(token)], []]
+
+    await world.reply(token, OTHER_NUMBER)
+    parcel = only_parcel(engine)
+    assert parcel.state.tracking_number == NUMBER
+    message = "Ubiquiti Store's order already has a tracking number."
+    assert world.take() == [
+        [late("iphone", token, parcel.id, message)],
+        [late("android", token, parcel.id, message)],
+        [],
+    ]
+
+
+async def test_late_reply_after_a_carrier_mail(world: World) -> None:
+    """A reply once a carrier's e-mail gave the number keeps that number."""
+    engine = await world.start()
+    await world.env.goto(lisbon(3, 8))
+    parcel = only_parcel(engine)
+    token = record_of(engine, parcel)["token"]
+    world.take()
+
+    await world.env.goto(lisbon(3, 10, 5))
+    await world.check_mail(carrier_mail())
+    parcel = only_parcel(engine)
+    assert parcel.state.tracking_number == CARRIER_NUMBER
+    assert world.take() == [[taken_off(token)], [taken_off(token)], []]
+
+    await world.reply(token, OTHER_NUMBER)
+    parcel = only_parcel(engine)
+    assert parcel.state.tracking_number == CARRIER_NUMBER
+    message = "Ubiquiti Store's order already has a tracking number."
+    assert world.take() == [
+        [late("iphone", token, parcel.id, message)],
+        [late("android", token, parcel.id, message)],
+        [],
+    ]
+
+
+async def test_late_reply_once_archived(world: World) -> None:
+    """A reply once the parcel needs no number sets none."""
+    engine = await world.start()
+    await world.env.goto(lisbon(3, 8))
+    parcel = only_parcel(engine)
+    token = record_of(engine, parcel)["token"]
+    world.take()
+
+    engine.archive(parcel.id)
+    await world.env.settle()
+    assert world.take() == [[taken_off(token)], [taken_off(token)], []]
+
+    await world.reply(token, NUMBER)
+    parcel = only_parcel(engine)
+    assert parcel.state.tracking_number is None
+    message = "Ubiquiti Store's order no longer needs a tracking number."
+    assert world.take() == [
+        [late("iphone", token, parcel.id, message)],
+        [late("android", token, parcel.id, message)],
+        [],
+    ]
+
+
+@pytest.mark.parametrize("text", [NUMBER, "obrigado"])
+async def test_reply_from_someone_who_cannot_see(world: World, text: str) -> None:
+    """A reply from a user who can't see the parcel is ignored, silently."""
+    engine = await world.start()
+    parcel = only_parcel(engine)
+    engine.update(parcel.id, {"private": True})
+    await world.env.settle()
+    await world.env.goto(lisbon(3, 8))
+    token = record_of(engine, parcel)["token"]
+    world.take()
+
+    await world.reply(token, text, user="user-sam")
+    parcel = only_parcel(engine)
+    assert parcel.state.tracking_number is None
+    assert awaiting_number(parcel)
+    assert world.take() == NOTHING
+
+
 async def test_two_owners(world: World) -> None:
     """The same e-mail in both mailboxes reminds both owners."""
     engine = await world.start(second=SAM)
@@ -793,3 +1008,19 @@ async def test_order_link_for_owners_only(world: World) -> None:
 
     engine.update(parcel.id, {"tracking_number": NUMBER})
     assert shown(alex) == (False, None)
+
+
+async def test_order_link_https_only(world: World) -> None:
+    """Only a plain https link is shown, also from data edited by hand."""
+    engine = await world.start()
+    parcel = only_parcel(engine)
+    [origin] = [o for o in parcel.origins.values() if o.order_link]
+    origin.order_link = "javascript:alert(1)//https://eu.store.ui.com/"
+    alex = Viewer(is_admin=False, persons=frozenset({ALEX}))
+    assert parcel_order_link(parcel) is None
+    assert parcel_json(parcel, alex)["order_link"] is None
+
+    origin.order_link = "http://eu.store.ui.com/eu/en/order/1"
+    assert parcel_order_link(parcel) is None
+    origin.order_link = LINK
+    assert parcel_json(parcel, alex)["order_link"] == LINK

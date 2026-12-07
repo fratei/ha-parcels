@@ -196,6 +196,7 @@ from .parsers.tracking import (
     PAACK_ID_RE,
     detect_carrier,
     normalize_tracking_number,
+    strip_separators,
 )
 from .quiet import infer_quiet_deliveries
 from .seventeentrack import (
@@ -423,6 +424,28 @@ def manual_number(value: str, carrier: str | None = None) -> str:
     ):
         raise validation_error("invalid_tracking_number")
     return number
+
+
+def plausible_number(value: str) -> bool:
+    """Return True when a free text the user typed can be a tracking number.
+
+    For a reply to a reminder and the page's "Add tracking number" form
+    (``numberProblem`` in ``frontend/src/forms.ts``), where words come too
+    ("thanks", "já chegou"). Without spaces, dashes and dots it's ASCII
+    letters and digits with at least one digit, or a Paack order ID. Edit and
+    ``parcels.update`` keep ``manual_number``'s rule.
+    """
+    # Before uppercasing, which makes "ß" "SS".
+    number = strip_separators(value)
+    if not number.isascii():
+        return False
+    if PAACK_ID_RE.fullmatch(number):
+        return True
+    return (
+        MIN_NUMBER_CHARS <= len(number) <= MAX_NUMBER_CHARS
+        and number.isalnum()
+        and any(char.isdigit() for char in number)
+    )
 
 
 def review_reason(verdict: SenderVerdict, result: ParseResult) -> str:
