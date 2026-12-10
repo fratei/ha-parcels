@@ -160,3 +160,20 @@ async def test_a_restart_keeps_the_last_reload_and_the_count(
     world.env.parcel(ParcelStatus.IN_TRANSIT)
     await world.changed()
     assert world.take() == [[], [], []]
+
+
+async def test_a_reload_later_than_now_is_forgotten(world: World) -> None:
+    """After a clock that ran ahead, the reloads don't wait for that time."""
+    await world.refresh.async_stop()
+    world.env.host.data.engine[widgets.STATE_KEY] = {
+        "last": "2027-06-01T09:00:00+00:00",
+        "day": "2027-06-01",
+        "sent": 24,
+    }
+    world.refresh = WidgetRefresh(world.env.hass, world.env.host)  # type: ignore[arg-type]
+    await world.refresh.async_start()
+
+    world.env.parcel(eta=on())
+    await world.changed()
+
+    assert world.take() == [RELOAD, RELOAD, []]

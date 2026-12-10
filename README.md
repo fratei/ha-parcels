@@ -1635,8 +1635,8 @@ parcel's newer alert replaces its earlier one, and its alert goes once the
 parcel needs nothing. Tapping it opens the parcel's details. A missed
 delivery or a problem isn't alerted again as late: its own notification
 told it. Neither is a time window that had already ended when the news
-giving it came, as in an "out for delivery" e-mail read late: its Live
-Activity told it. A delay notice's alert says when the parcel is now
+giving it came, as in an "out for delivery" e-mail sent after its window
+ended (or a tracker's first news after it): its Live Activity told it. A delay notice's alert says when the parcel is now
 expected only when the notice gives that day. A private parcel alerts its
 owners only.
 
@@ -2623,10 +2623,12 @@ actions:
   ends the parcel's journey.
 - **A hand-over showed as out for delivery.** Before 0.2.0, a hand-over
   dated today, as in "delivered to the GLS depot in Lisbon today at 14:32",
-  "delivered to the local delivery depot today at 14:32" or "entregado a
-  nuestro socio local hoy a las 14:32", made today the parcel's expected
-  day: it showed out for delivery, started a Live Activity, and was late the
-  next day. So did "arrived at the delivery station today". Since 0.2.0, it
+  "delivered to the local delivery depot today at 14:32", "handed over to
+  our local delivery partner today at 14:32" or "entregado a nuestro socio
+  local hoy a las 14:32", made today the parcel's expected day: it showed
+  out for delivery, started a Live Activity, and was late the next day. So
+  did "arrived at the delivery station today" and "arrived at our delivery
+  partner today". Since 0.2.0, it
   stays in transit until news gives it a date, and "delivered to the
   delivery station", which every release read as a delivery, is a hand-over
   too. For a parcel read before the update, run `parcels.reprocess` with its

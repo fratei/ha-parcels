@@ -537,6 +537,8 @@ def test_find_eta_anchored(text: str, expected: Eta, tz: ZoneInfo) -> None:
         "Je pakket wordt vandaag niet bezorgd.",
         "Your parcel was handed to the local delivery depot today at 14:32.",
         "Your parcel arrived at the delivery station today at 06:10.",
+        "Your parcel was handed over to our local delivery partner today at 14:32.",
+        "Your parcel arrived at our delivery partner today at 06:10.",
         "",
     ],
 )

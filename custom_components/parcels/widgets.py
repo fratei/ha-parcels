@@ -105,10 +105,15 @@ class WidgetRefresh:
         """Note what the sensors show now, then follow the parcels."""
         if self._debouncer is not None:
             return
-        self._shown = fingerprint(self._host, dt_util.utcnow())
+        now = dt_util.utcnow()
+        self._shown = fingerprint(self._host, now)
         saved = self._host.data.engine.get(STATE_KEY)
-        if isinstance(saved, dict):
-            self._last = dt_from_str(saved.get("last"))
+        # A reload later than now, from a clock that ran ahead, would hold
+        # the reloads back until then: it and its count are forgotten.
+        if isinstance(saved, dict) and (
+            (last := dt_from_str(saved.get("last"))) is not None and last <= now
+        ):
+            self._last = last
             self._day = date_from_str(saved.get("day"))
             sent = saved.get("sent")
             self._sent_today = sent if isinstance(sent, int) and sent > 0 else 0

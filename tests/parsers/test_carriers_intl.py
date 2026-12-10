@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 import pytest
 
 from custom_components.parcels.const import MailKind
-from custom_components.parcels.parsers.base import MailMessage, SenderVerdict
+from custom_components.parcels.parsers.base import Eta, MailMessage, SenderVerdict
 from custom_components.parcels.parsers.carriers import parse_carrier
 
 from .test_carriers_common import (
@@ -1077,6 +1077,47 @@ def test_a_hand_overs_day_is_no_eta(line: str) -> None:
     assert result is not None
     assert result.kind is MailKind.IN_TRANSIT
     assert all(shipment.eta is None for shipment in result.shipments)
+
+
+@pytest.mark.parametrize(
+    ("line", "kind", "expected"),
+    [
+        (
+            "Your parcel {n} was handed over to our local delivery partner today at"
+            " 14:32.",
+            MailKind.SHIPPED,
+            None,
+        ),
+        (
+            "Your parcel {n} arrived at our delivery partner today at 06:10.",
+            MailKind.IN_TRANSIT,
+            None,
+        ),
+        (
+            "Your parcel {n} was handed over to the courier for delivery today.",
+            MailKind.OUT_FOR_DELIVERY,
+            eta("2026-12-04"),
+        ),
+        (
+            "Your parcel {n} is with our delivery partner, who will deliver it today"
+            " between 10:00 and 12:00.",
+            MailKind.OUT_FOR_DELIVERY,
+            eta("2026-12-04", "10:00", "12:00"),
+        ),
+    ],
+)
+def test_a_delivery_partner_names_who_not_when(
+    line: str, kind: MailKind, expected: Eta | None
+) -> None:
+    """A "delivery partner" has the parcel: the day it got it is no ETA.
+
+    A courier or a partner delivering it today still dates it.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is kind
+    assert [shipment.eta for shipment in result.shipments] == [expected]
 
 
 @pytest.mark.parametrize(
