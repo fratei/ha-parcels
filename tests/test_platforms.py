@@ -276,30 +276,32 @@ async def test_next_delivery_and_pickup_deadline(
 ) -> None:
     """The next expected parcel and the soonest last day to collect one.
 
-    Zalando's parcel is expected today from 13:00 to 14:00; the locker keeps
-    its parcel for a week. A private parcel is left out.
+    At 15:00, Zalando's parcel, expected today from 13:00 to 14:00, missed
+    its window: like a late one, it doesn't count. Yoox's parcel is next,
+    tomorrow from 09:00 to 12:00; the locker keeps its parcel for a week. A
+    private parcel is left out.
     """
     state = get(hass, "sensor.parcels_next_delivery")
-    assert state.state == "2026-11-17T13:00:00+00:00"
+    assert state.state == "2026-11-18T09:00:00+00:00"
     assert state.attributes["device_class"] == "timestamp"
-    zalando = parcel_with(engine, ZALANDO)
+    yoox = parcel_with(engine, YOOX)
     assert {key: state.attributes[key] for key in ATTRIBUTES} == {
-        "text": "Zalando, today 13:00\u201314:00",
-        "day": "2026-11-17",
+        "text": "Yoox, tomorrow 09:00\u201312:00",
+        "day": "2026-11-18",
         "all_day": False,
-        "window_start": "13:00",
-        "window_end": "14:00",
+        "window_start": "09:00",
+        "window_end": "12:00",
         "count": 1,
         "parcel": {
-            "id": zalando.id,
-            "status": "out_for_delivery",
-            "eta_start": "2026-11-17",
-            "eta_end": "2026-11-17",
-            "window_start": "13:00",
-            "window_end": "14:00",
-            "merchant": "Zalando",
-            "carrier": "DPD",
-            "tracking_number": ZALANDO,
+            "id": yoox.id,
+            "status": "in_transit",
+            "eta_start": "2026-11-18",
+            "eta_end": "2026-11-18",
+            "window_start": "09:00",
+            "window_end": "12:00",
+            "merchant": "Yoox",
+            "carrier": "GLS",
+            "tracking_number": YOOX,
         },
     }
     deadline = get(hass, "sensor.parcels_pickup_deadline")
@@ -315,17 +317,18 @@ async def test_next_delivery_and_pickup_deadline(
     )
     assert get(hass, "sensor.parcels_returns_waiting").state == "0"
 
-    engine.update(zalando.id, {"private": True})
+    engine.update(yoox.id, {"private": True})
     engine.update(locker.id, {"private": True})
     await hass.async_block_till_done()
 
     state = get(hass, "sensor.parcels_next_delivery")
-    assert state.state == "2026-11-18T09:00:00+00:00"
-    assert state.attributes["text"] == "Yoox, tomorrow 09:00\u201312:00"
+    assert state.state == "2026-11-19T00:00:00+00:00"
+    assert state.attributes["text"] == "Example Outfitters, Thu 19 Nov"
+    assert state.attributes["count"] == 2
     assert get(hass, "sensor.parcels_pickup_deadline").state == "unknown"
     states = all_states(hass)
     assert LOCKER not in states
-    assert ZALANDO not in states
+    assert YOOX not in states
     assert PICKUP_POINT not in states
 
 

@@ -13,6 +13,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 import pytest
 
 from custom_components.parcels.alerts import STATE_KEY, TAG_PREFIX, AttentionAlerts
+from custom_components.parcels.attention import concerns
 from custom_components.parcels.const import (
     CONF_ATTENTION_ALERTS,
     SIGNAL_DATA_UPDATED,
@@ -186,6 +187,38 @@ async def test_missed_window_alert_and_page_update(world: World) -> None:
     assert world.take() == NOTHING
 
 
+@pytest.mark.parametrize("when", [15, 8], ids=["sent-then", "out-since-08"])
+async def test_no_alert_for_a_window_that_ended_before_its_news(
+    world: World, when: int
+) -> None:
+    """An e-mail sent at 15:00 says the parcel is out for delivery from 13:00 to 14:00.
+
+    It starts the Live Activity: an alert would sound a second time. The
+    page still shows the window as missed; the next day, the parcel is late.
+    """
+    parcel = world.env.parcel(when=at(9, day=YESTERDAY))
+    await world.changed()
+    await world.env.goto(at(14, 59))
+    world.take()
+
+    world.env.change(
+        parcel, S.OUT_FOR_DELIVERY, eta=window(13, 14), when=at(when), sent=at(15)
+    )
+    await world.changed()
+    await world.env.goto(at(16))
+
+    assert world.take() == NOTHING
+    found = concerns(parcel, at(16), world.env.host.workdays)
+    assert [(concern.reason, concern.alert) for concern in found] == [
+        ("window_missed", False)
+    ]
+
+    await world.env.goto(at(8, day=DAY + timedelta(days=1)))
+    await world.changed()
+    message = "Amazon was expected yesterday and hasn't arrived."
+    assert world.take()[0] == [alert(world, parcel, "Parcel late", message)]
+
+
 async def test_private_parcel_alerts_its_owners_only(world: World) -> None:
     """Alex's private parcel alerts Alex's phones, not Sam's."""
     parcel = world.env.parcel(
@@ -225,6 +258,24 @@ async def test_delay_notice_alert(world: World) -> None:
             "Parcel delayed",
             "Amazon is delayed. It's now expected tomorrow.",
         )
+    ]
+
+
+async def test_delay_notice_without_a_date_alert(world: World) -> None:
+    """A delay notice without a new date says no day: the one before is put off."""
+    await world.env.goto(at(9))
+    parcel = world.env.parcel(eta=on(DAY + timedelta(days=1)), when=at(8))
+    parcel.events.append(
+        ParcelEvent(
+            time=at(9), source=Source.PARSER, status=S.IN_TRANSIT, kind=MailKind.DELAYED
+        )
+    )
+    parcel.touch(at(9))
+    await world.changed()
+
+    assert parcel.state.eta == on(DAY + timedelta(days=1))
+    assert world.take()[0] == [
+        alert(world, parcel, "Parcel delayed", "Amazon is delayed.")
     ]
 
 

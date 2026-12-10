@@ -43,10 +43,28 @@ function newestFirst(a: Parcel, b: Parcel): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-/** Active, not archived parcels without an ETA, newest status first: the "No date yet" list. */
+/**
+ * A missed delivery or a problem with its day: the week shows it on that day,
+ * and carries it into today once it's late.
+ */
+function inTheWeek(parcel: Parcel): boolean {
+  return (
+    (parcel.status === "attempted" || parcel.status === "exception") &&
+    parseInstant(parcel.status_time) !== null
+  );
+}
+
+/**
+ * Active, not archived parcels without an ETA, newest status first: the "No
+ * date yet" list. A missed delivery or a problem with its day is in the week
+ * instead.
+ */
 export function undatedParcels(parcels: readonly Parcel[]): Parcel[] {
   return parcels
-    .filter((parcel) => isActiveParcel(parcel) && !parcel.archived && etaRange(parcel) === null)
+    .filter(
+      (parcel) =>
+        isActiveParcel(parcel) && !parcel.archived && etaRange(parcel) === null && !inTheWeek(parcel),
+    )
     .sort(newestFirst);
 }
 

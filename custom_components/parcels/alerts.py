@@ -9,7 +9,8 @@ When
     Only between the start time and the cut-off, while phone notifications
     are on; a concern found outside them waits for the next start time, as
     long as it's still fresh. A missed delivery or a problem that the phones
-    were told of isn't alerted again as late.
+    were told of isn't alerted again as late, nor a window that had already
+    ended when the news giving it came.
 Who
     The devices that get the notifier's phone notifications (the hub's
     notify persons; in test mode, the test device). A private parcel's
@@ -127,10 +128,10 @@ def alert_message(parcel: Parcel, concern: Concern, today: date) -> tuple[str, s
         carrier = _clean(parcel.state.carrier_name)
         source = f" from {carrier}" if carrier else ""
         return title, f"No news{source} about {name} for {concern.days} working days."
-    eta = parcel.state.eta
+    # Only the day the delay notice gives: an earlier one is what it put off.
     later = (
-        f" It's now expected {_on(eta.end, today)}."
-        if eta is not None and eta.end >= today
+        f" It's now expected {_on(concern.expected, today)}."
+        if concern.expected is not None and concern.expected >= today
         else ""
     )
     return title, f"{name} is delayed.{later}"

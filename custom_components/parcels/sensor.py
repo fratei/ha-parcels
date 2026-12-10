@@ -25,6 +25,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from . import summary
 from .const import CONF_ENTRY_TYPE, ENTRY_TYPE_MAILBOX, SIGNAL_AI_UPDATED
@@ -183,8 +184,9 @@ class NextDeliverySensor(_ComputedSensor):
 
     @callback
     def _async_compute(self) -> None:
+        now = dt_util.now()
         self._next = summary.next_delivery(
-            self.engine.visible_parcels(), summary.today()
+            self.engine.visible_parcels(), now.date(), now
         )
 
     @property

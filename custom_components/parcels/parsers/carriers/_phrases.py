@@ -1550,15 +1550,17 @@ DELIVERED_THERE_PHRASES: Final[tuple[str, ...]] = (
     "getekend",
     "ontvangen door",
 )
-# Where a delivery is a hand-over, as to a partner: a carrier's depot, hub or
-# sorting centre, the destination's post or a local carrier. "Delivered to
-# the GLS depot in Lisbon today at 14:32", "an die Post in Portugal
-# zugestellt", "entregue ao operador postal de destino".
+# Where a delivery is a hand-over, as to a partner: a carrier's depot, hub,
+# delivery station or sorting centre, the destination's post or a local
+# carrier. "Delivered to the GLS depot in Lisbon today at 14:32", "an die
+# Post in Portugal zugestellt", "entregue ao operador postal de destino".
 HANDOVER_FACILITY_WORDS: Final[tuple[str, ...]] = (
     "depot",
     "depots",
     "hub",
     "hubs",
+    "delivery station",
+    "delivery stations",
     "sorting centre",
     "sorting center",
     "sorting facility",
@@ -1570,6 +1572,7 @@ HANDOVER_FACILITY_WORDS: Final[tuple[str, ...]] = (
     "verteilzentrum",
     "paketzentrum",
     "zustellbasis",
+    "zustellstutzpunkt",
     "operador postal",
     "operador local",
     "operadora local",
@@ -1578,11 +1581,16 @@ HANDOVER_FACILITY_WORDS: Final[tuple[str, ...]] = (
     "centro de clasificacion",
     "transportista local",
     "transporteur local",
+    "agence locale",
+    "centre de distribution",
     "centre de tri",
     "corriere locale",
     "centro di smistamento",
+    "centro di distribuzione",
     "lokale vervoerder",
     "sorteercentrum",
+    "distributiecentrum",
+    "delegacion",
 )
 # Carriers' names, which may stand between "the" and a depot: "the GLS depot".
 HANDOVER_CARRIER_WORDS: Final[frozenset[str]] = frozenset(
@@ -1650,6 +1658,8 @@ LAST_LEG_PHRASES: Final[tuple[str, ...]] = (
     "carried out by",
     "zustellung an sie",
     "erfolgt durch",
+    "zustellung ubernimmt",
+    "ubernimmt die zustellung",
     "entrega final",
     "e feita pelos",
     "e feita pela",
@@ -1770,6 +1780,123 @@ COMING_PHRASES: Final[tuple[str, ...]] = (
     "verzonden",
     "verstuurd",
 )
+# News of something else than the parcel: an invoice, a refund, a receipt, a
+# credit or a returns label. "Your invoice will arrive by e-mail", "Die
+# Rechnung kommt per E-Mail", "Your refund will arrive within 5 days" tell
+# nothing of the parcel.
+OTHER_NEWS_WORDS: Final[tuple[str, ...]] = (
+    "invoice",
+    "invoices",
+    "refund",
+    "refunds",
+    "receipt",
+    "receipts",
+    "credit",
+    "return label",
+    "returns label",
+    "return labels",
+    "returns labels",
+    "rechnung",
+    "rechnungen",
+    "erstattung",
+    "ruckerstattung",
+    "gutschrift",
+    "quittung",
+    "kassenbon",
+    "rucksendeetikett",
+    "retourenschein",
+    "retourenlabel",
+    "fatura",
+    "faturas",
+    "factura",
+    "facturas",
+    "reembolso",
+    "reembolsos",
+    "recibo",
+    "recibos",
+    "credito",
+    "etiqueta de devolucao",
+    "etiqueta de devolucion",
+    "facture",
+    "factures",
+    "remboursement",
+    "etiquette de retour",
+    "fattura",
+    "fatture",
+    "rimborso",
+    "ricevuta",
+    "etichetta di reso",
+    "factuur",
+    "facturen",
+    "terugbetaling",
+    "creditnota",
+    "retourlabel",
+    "retouretiket",
+)
+# "Still", which with an order's number tells of another order than the one
+# delivered: "Your order #5502 is still on its way".
+STILL_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "still",
+        "noch",
+        "ainda",
+        "sigue",
+        "siguen",
+        "todavia",
+        "aun",
+        "toujours",
+        "encore",
+        "ancora",
+        "nog",
+    }
+)
+# What foretells a delivery in a sentence after a delivery to a country: it's
+# expected, or a delivery window is given. "… was delivered to Portugal
+# today at 14:32. Expected delivery: 14 December." The days it names count
+# too (see _foretold).
+FORETOLD_PHRASES: Final[tuple[str, ...]] = (
+    *EXPECTED_WORDS,
+    "previsao",
+    "voraussichtliche",
+    "voraussichtlichen",
+    "estimada",
+    "estimado",
+    "estimee",
+    "stimata",
+    "stimato",
+    "verwachte",
+    "geschatte",
+    "planned",
+    "geplante",
+    "geplant",
+    "programada",
+    "programado",
+    "pianificata",
+    "pianificato",
+    "gepland",
+    "geplande",
+    "delivery day",
+    "dia de entrega",
+    "dia da entrega",
+    "zustelltag",
+    "liefertag",
+    "jour de livraison",
+    "giorno di consegna",
+    "bezorgdag",
+    "delivery window",
+    "time window",
+    "time slot",
+    "janela de entrega",
+    "janela horaria",
+    "franja horaria",
+    "franja de entrega",
+    "zeitfenster",
+    "zustellzeitfenster",
+    "creneau",
+    "fascia oraria",
+    "tijdvak",
+    "tijdslot",
+)
 # FORECAST_WORDS that say "should", which a delivered e-mail's footer uses
 # too ("deve contactar-nos"); the verbs after them tell the forecast.
 SHOULD_WORDS: Final[frozenset[str]] = frozenset(
@@ -1790,6 +1917,23 @@ SHOULD_WORDS: Final[frozenset[str]] = frozenset(
 )
 EXPECTATION_LABELS: Final[frozenset[str]] = frozenset(
     {
+        "planned",
+        "geplante",
+        "geplant",
+        "programada",
+        "programado",
+        "pianificata",
+        "pianificato",
+        "gepland",
+        "geplande",
+        "delivery day",
+        "dia de entrega",
+        "dia da entrega",
+        "zustelltag",
+        "liefertag",
+        "jour de livraison",
+        "giorno di consegna",
+        "bezorgdag",
         "previsao",
         "voraussichtliche",
         "voraussichtlichen",
@@ -2032,6 +2176,12 @@ HANDOVER_TO_WORDS: Final[frozenset[str]] = frozenset(
         "bij",
     }
 )
+# What may lead a facility besides HANDOVER_TO_WORDS: "entregue no centro de
+# distribuição local", "entregado en la delegación local", "im Verteilzentrum
+# zugestellt".
+HANDOVER_FACILITY_LEADS: Final[frozenset[str]] = HANDOVER_TO_WORDS | frozenset(
+    {"no", "na", "nos", "nas", "en", "dans", "im", "in", "nel", "nella", "nello"}
+)
 # What brings a country; "in" or "em Portugal" tells where it was delivered.
 HANDOVER_COUNTRY_TO_WORDS: Final[frozenset[str]] = frozenset(
     {"to", "into", "nach", "ins", "naar", "vers", "verso", "para", "hacia"}
@@ -2070,6 +2220,7 @@ HANDOVER_FILLER_WORDS: Final[frozenset[str]] = frozenset(
         "un",
         "nuestro",
         "le",
+        "l'",
         "notre",
         "il",
         "lo",

@@ -63,8 +63,9 @@ async def world(
     env.host.notifier = notifier  # type: ignore[attr-defined]
     refresh = WidgetRefresh(hass, env.host)  # type: ignore[arg-type]
     await refresh.async_start()
-    yield World(env, notifier, refresh, iphone, ipad, pixel)
-    await refresh.async_stop()
+    found = World(env, notifier, refresh, iphone, ipad, pixel)
+    yield found
+    await found.refresh.async_stop()
     await notifier.async_stop()
 
 
@@ -128,3 +129,34 @@ async def test_a_daily_limit(world: World, monkeypatch: pytest.MonkeyPatch) -> N
     world.env.parcel(ParcelStatus.IN_TRANSIT)
     await world.changed()
     assert world.take() == [RELOAD, RELOAD, []]
+
+
+async def test_a_restart_keeps_the_last_reload_and_the_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a restart, a change still waits its turn and the day's limit holds."""
+    monkeypatch.setattr(widgets, "DAILY_LIMIT", 2)
+
+    async def restart() -> None:
+        await world.refresh.async_stop()
+        world.refresh = WidgetRefresh(world.env.hass, world.env.host)  # type: ignore[arg-type]
+        await world.refresh.async_start()
+
+    world.env.parcel(eta=on())
+    await world.changed()
+    assert world.take() == [RELOAD, RELOAD, []]
+    assert world.env.host.saves
+
+    await restart()
+    await world.env.goto(at(7, 5))
+    world.env.parcel(ParcelStatus.READY_FOR_PICKUP)
+    await world.changed()
+    assert world.take() == [[], [], []]
+    await world.env.goto(at(7) + MIN_INTERVAL + timedelta(seconds=11))
+    assert world.take() == [RELOAD, RELOAD, []]
+
+    await restart()
+    await world.env.goto(at(9))
+    world.env.parcel(ParcelStatus.IN_TRANSIT)
+    await world.changed()
+    assert world.take() == [[], [], []]

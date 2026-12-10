@@ -81,6 +81,7 @@ from ._phrases import (
     EXPECTED_PARTICIPLES,
     EXPECTED_WORDS,
     FORECAST_WORDS,
+    FORETOLD_PHRASES,
     FRENCH_ARRIVAL_WORDS,
     FRENCH_ETRE_WORDS,
     FUTURE_WORDS,
@@ -91,6 +92,7 @@ from ._phrases import (
     HANDOVER_COUNTRY_TO_WORDS,
     HANDOVER_COUNTRY_WORDS,
     HANDOVER_DATIVE_WORDS,
+    HANDOVER_FACILITY_LEADS,
     HANDOVER_FACILITY_PLACES,
     HANDOVER_FACILITY_WORDS,
     HANDOVER_FILLER_WORDS,
@@ -120,6 +122,7 @@ from ._phrases import (
     OPENING_HOURS_WORDS,
     OPTION_WORDS,
     ORDER_LABELS,
+    OTHER_NEWS_WORDS,
     OTHER_ORDER_PHRASES,
     OTHER_PARCEL_AFTER,
     OTHER_PARCEL_PAIRS,
@@ -153,6 +156,7 @@ from ._phrases import (
     STATUS_LEAD_WORDS,
     STEP_ADVERBS,
     STEP_AGENT_WORDS,
+    STILL_WORDS,
     SURVEY_ASKS,
     SURVEY_WORDS,
     THANKS_WORDS,
@@ -1125,6 +1129,29 @@ def _forecast_cue(tokens: list[str]) -> bool | None:
     return None
 
 
+# An order named with its number: "order #5502", "Bestellung Nr. 5502".
+_NUMBERED_ORDER_RE = re.compile(
+    r"(?<![a-z0-9])(?:order|bestellung|encomenda|pedido|commande|ordine|bestelling)"
+    r"(?![a-z0-9])[^a-z0-9\n]{0,4}(?:(?:no|nr|n|nummer|number|numero|num)"
+    r"[^a-z0-9\n]{0,3})?[0-9]{3,}"
+)
+
+
+def _other_news(s: str, start: int, end: int) -> bool:
+    """Return True when the clause ``s[start:end]`` is news of something else.
+
+    An invoice, a refund, a receipt, a credit or a returns label ("Your
+    invoice will arrive by e-mail"), a voucher, a gift or points (see
+    ``_rewards``), or an order named with its number that is still to come,
+    as another parcel is: "Your order #5502 is still on its way".
+    """
+    if phrase_regex(OTHER_NEWS_WORDS).search(s, start, end) or _rewards(s, start, end):
+        return True
+    return _NUMBERED_ORDER_RE.search(s, start, end) is not None and any(
+        token in STILL_WORDS for token in _TOKEN_RE.findall(s, start, end)
+    )
+
+
 def _told_coming(s: str, text: str, lang: str | None) -> bool:
     """Return True when ``s`` tells its parcel is still to come.
 
@@ -1133,9 +1160,10 @@ def _told_coming(s: str, text: str, lang: str | None) -> bool:
     el lunes"), or it's expected ("Expected delivery: Tuesday", "was
     expected on Monday", "Previsão de entrega"). A sentence about the
     e-mail itself ("Diese E-Mail wurde automatisch versandt") or another
-    parcel doesn't count, nor does a question, a condition or a negation
-    ("Did it arrive safely?", "If it doesn't arrive, …"), a comparison ("as
-    expected") or a greeting ("Estimado cliente").
+    parcel doesn't count, nor does news of something else (see
+    ``_other_news``), a question, a condition or a negation ("Did it arrive
+    safely?", "If it doesn't arrive, …"), a comparison ("as expected") or a
+    greeting ("Estimado cliente").
     """
     expected = phrase_regex(
         tuple(EXPECTED_WORDS | EXPECTATION_LABELS | (FORECAST_WORDS - SHOULD_WORDS))
@@ -1151,6 +1179,7 @@ def _told_coming(s: str, text: str, lang: str | None) -> bool:
                 or phrase_regex(MESSAGE_WORDS).search(s, start, found.start())
                 or _names_parcel(s, start, end) is False
                 or phrase_regex(OTHER_ORDER_PHRASES).search(s, start, end)
+                or _other_news(s, start, end)
             ):
                 continue
             if regex is expected:
@@ -1420,42 +1449,100 @@ def _goes_onward(
     return False
 
 
-def _continues_after(s: str, text: str, end: int, lang: str | None) -> bool:
-    """Return True when the sentences after a delivery to a country tell it goes on.
+def _following_sentences(
+    s: str, text: str, end: int, lang: str | None
+) -> Iterator[tuple[int, int]]:
+    """Yield the next two sentences after the one that ends at ``end``, past headings.
 
-    The next two, past a heading: "Our local delivery partner CTT will
-    deliver it within 2 days", "What happens next?\nOur partner CTT will
-    deliver it…", "It is now on its way to the local delivery depot", "A
-    entrega final é feita pelos CTT", "Track it on Correos' website". One
-    about another order or parcel says nothing ("We will deliver your next
-    order with the same care"), and nor does a last delivery told as done
-    ("Our partner CTT handled the final delivery").
+    A sentence about another order or parcel, or news of something else
+    (see ``_other_news``), is left out: "We will deliver your next order
+    with the same care", "Your invoice will be delivered by e-mail".
     """
     position, read = end, 0
     for _ in range(2 * _FOLLOWING_SENTENCES + 2):
         if read >= _FOLLOWING_SENTENCES:
-            break
+            return
         bounds = _next_sentence(s, text, position, lang)
         if bounds is None:
-            break
+            return
         start, stop = bounds
         if stop <= position:
-            break
+            return
         position = stop
         if _heading(s, start, stop):
             continue
         read += 1
-        if _names_parcel(s, start, stop) is False or phrase_regex(
-            OTHER_ORDER_PHRASES
-        ).search(s, start, stop):
-            continue
         if (
-            _will_deliver(s, start, stop)
-            or _goes_onward(s, start, stop, text, lang)
-            or _tracked_elsewhere(s, start, stop)
+            _names_parcel(s, start, stop) is False
+            or phrase_regex(OTHER_ORDER_PHRASES).search(s, start, stop)
+            or _other_news(s, start, stop)
+        ):
+            continue
+        yield start, stop
+
+
+def _foretold(
+    s: str, start: int, stop: int, lang: str | None, today: date | None
+) -> bool:
+    """Return True when the sentence ``s[start:stop]`` foretells the delivery.
+
+    It's expected, or a delivery window is given ("Expected delivery: 14
+    December", "Delivery is expected on 14 December", "Entrega prevista:
+    14/12", "Delivery window: 14-15 December"), or it tells of the delivery
+    or an arrival on a day to come: tomorrow, a date after ``today``, the
+    e-mail's day, or a weekday ahead in a sentence that isn't in the past
+    ("Delivery on Monday", "Arriving Monday"; not "It left Germany on
+    Monday"). Not in a question or a condition, and not a past or compared
+    expectation ("was expected on Monday").
+    """
+    if (stop < len(s) and s[stop] == "?") or _conditional_regex().search(
+        s, start, stop
+    ):
+        return False
+    for found in phrase_regex(FORETOLD_PHRASES).finditer(s, start, stop):
+        before = _tokens_before(s, start, found.start())
+        after = _TOKEN_RE.findall(s, found.end(), stop)[:1]
+        if not (
+            _past_expectation(before)
+            or _compared(before)
+            or _negated(before)
+            or (after and after[0] in SALUTATION_NOUNS)
         ):
             return True
-    return False
+    if today is None:
+        return False
+    tokens = _TOKEN_RE.findall(s, start, stop)
+    if not (
+        _DELIVERY_VERB_RE.search(s, start, stop)
+        or any(
+            token.startswith("deliver") or token in FORECAST_WORDS for token in tokens
+        )
+    ):
+        return False
+    past = any(token in _PAST_AUXILIARIES or token in ARRIVED_WORDS for token in tokens)
+    return _day_named(s, start, stop, today, past=past) == _LATER
+
+
+def _continues_after(
+    s: str, text: str, end: int, lang: str | None, today: date | None = None
+) -> bool:
+    """Return True when the sentences after a delivery to a country tell it goes on.
+
+    The next two, past a heading (see ``_following_sentences``): "Our local
+    delivery partner CTT will deliver it within 2 days", "What happens
+    next?\nOur partner CTT will deliver it…", "It is now on its way to the
+    local delivery depot", "A entrega final é feita pelos CTT", "Track it on
+    Correos' website", "Expected delivery: 14 December" (see
+    ``_foretold``). A last delivery told as done says nothing ("Our partner
+    CTT handled the final delivery").
+    """
+    return any(
+        _will_deliver(s, start, stop)
+        or _goes_onward(s, start, stop, text, lang)
+        or _tracked_elsewhere(s, start, stop)
+        or _foretold(s, start, stop, lang, today)
+        for start, stop in _following_sentences(s, text, end, lang)
+    )
 
 
 def _has_clock(s: str, start: int, end: int) -> bool:
@@ -1470,7 +1557,12 @@ def _has_clock(s: str, start: int, end: int) -> bool:
 
 
 def _delivered_there(
-    s: str, start: int, end: int, text: str = "", lang: str | None = None
+    s: str,
+    start: int,
+    end: int,
+    text: str = "",
+    lang: str | None = None,
+    today: date | None = None,
 ) -> bool:
     """Return True when ``s[start:end]``, after a delivery to a country, ends it.
 
@@ -1487,7 +1579,7 @@ def _delivered_there(
         return False
     if phrase_regex(DELIVERED_THERE_PHRASES).search(s, start, end):
         return True
-    if text and _continues_after(s, text, end, lang):
+    if text and _continues_after(s, text, end, lang, today):
         return False
     return phrase_regex(TODAY).search(s, start, end) is not None and _has_clock(
         s, start, end
@@ -1538,7 +1630,14 @@ _IN_COUNTRY = "in"
 _HANDOVER_IN_WORDS = HANDOVER_WHERE_WORDS | {"au", "aux"}
 
 
-def _handed_on(s: str, start: int, end: int, text: str, lang: str | None) -> bool:
+def _handed_on(
+    s: str,
+    start: int,
+    end: int,
+    text: str,
+    lang: str | None,
+    today: date | None = None,
+) -> bool:
     """Return True when, after a delivery in a country, someone still brings it.
 
     The rest of the sentence, from ``start``, says so, or the next ones (see
@@ -1551,7 +1650,7 @@ def _handed_on(s: str, start: int, end: int, text: str, lang: str | None) -> boo
         return False
     if _will_deliver(s, start, end) or _goes_onward(s, start, end, text, lang):
         return True
-    return bool(text) and _continues_after(s, text, end, lang)
+    return bool(text) and _continues_after(s, text, end, lang, today)
 
 
 def _handed_over(
@@ -1561,6 +1660,7 @@ def _handed_over(
     clause_end: int,
     text: str = "",
     lang: str | None = None,
+    today: date | None = None,
 ) -> bool:
     """Return True for a delivery to a partner, a facility or a country: a hand-over.
 
@@ -1588,7 +1688,7 @@ def _handed_over(
         ),
         (
             phrase_regex(HANDOVER_FACILITY_WORDS),
-            HANDOVER_TO_WORDS,
+            HANDOVER_FACILITY_LEADS,
             _PARTNER,
             HANDOVER_FILLER_WORDS | HANDOVER_CARRIER_WORDS,
             HANDOVER_PLACE_WORDS | HANDOVER_FACILITY_PLACES,
@@ -1614,9 +1714,9 @@ def _handed_over(
         if how == _PARTNER:
             return after and delivered_onward(s, rest, clause_end)
         if how == _IN_COUNTRY:
-            return not _handed_on(s, rest, clause_end, text, lang)
+            return not _handed_on(s, rest, clause_end, text, lang, today)
         return found in _NAMED_COUNTRIES and _delivered_there(
-            s, rest, clause_end, text, lang
+            s, rest, clause_end, text, lang, today
         )
 
     after = s[match.end : min(clause_end, match.end + _HANDOVER_REACH)]
@@ -1826,7 +1926,7 @@ def _kind_matches(
         elif (
             match.kind is MailKind.DELIVERED
             and not match.collected
-            and _handed_over(s, match, clause_start, clause_end, text, lang)
+            and _handed_over(s, match, clause_start, clause_end, text, lang, today)
         ):
             if collected_from_partner(s, match.end, clause_end):
                 # Left with a partner the user collects it from: it waits there.
@@ -3692,19 +3792,46 @@ def _without_handovers(text: str, matches: list[_KindMatch]) -> str:
     return text
 
 
+def _onward_eta(doc: _Doc, match: _KindMatch) -> Eta | None:
+    """Return the day a hand-over's next sentences give its delivery.
+
+    "… was delivered to Portugal today at 14:32. CTT will deliver it on
+    Monday."
+    """
+    s, text, lang = doc.folded, doc.text, doc.language
+    end = _clause(s, text, match.start, match.end, lang)[1]
+    for start, stop in _following_sentences(s, text, end, lang):
+        if _will_deliver(s, start, stop) or _foretold(
+            s, start, stop, lang, doc.sender_today
+        ):
+            eta = parse_eta(text[start:stop], doc.date, doc.tz, doc.language)
+            if eta is not None:
+                return eta
+    return None
+
+
 def _anchor_eta(
     doc: _Doc, matches: list[_KindMatch], subject: list[_KindMatch]
 ) -> Eta | None:
     """Find a date after a delivery phrase or an ETA label.
 
     ``subject`` holds the subject's status phrases. A hand-over's isn't
-    one: its day is when it was handed over.
+    one: its day is when it was handed over, but its next sentences may
+    give a day (see ``_onward_eta``).
     """
+    # A status in a hand-over's own sentence tells the hand-over's day too:
+    # "foi entregue no centro de distribuição local hoje às 14:32".
+    handed = [
+        _clause(doc.folded, doc.text, m.start, m.end, doc.language)
+        for m in matches
+        if m.handover
+    ]
     anchors = [
         (m.start, m.end)
         for m in matches
         if m.kind in (MailKind.OUT_FOR_DELIVERY, MailKind.IN_TRANSIT, MailKind.DELAYED)
         and not m.handover
+        and not any(start <= m.start < end for start, end in handed)
     ]
     anchors += [m.span() for m in phrase_regex(ETA_LABELS).finditer(doc.folded)]
     for start, end in sorted(anchors):
@@ -3722,6 +3849,9 @@ def _anchor_eta(
                         doc.text[next_start:next_end], doc.date, doc.tz, doc.language
                     )
         if eta is not None:
+            return eta
+    for match in matches:
+        if match.handover and (eta := _onward_eta(doc, match)) is not None:
             return eta
     for match in subject:
         if (

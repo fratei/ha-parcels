@@ -42,13 +42,15 @@ describe("etaRange", () => {
 });
 
 describe("undatedParcels", () => {
-  test("lists active parcels without an ETA, newest first", () => {
+  test("lists active parcels without an ETA, newest first, but those the week shows", () => {
     const parcels = [
       makeParcel({ id: "older", status: "shipped", status_time: "2026-07-10T08:00:00Z" }),
       makeParcel({ id: "no-time", status: "ordered" }),
       makeParcel({ id: "newer", status: "in_transit", status_time: "2026-07-12T08:00:00+02:00" }),
       makeParcel({ id: "pickup", status: "ready_for_pickup", status_time: "2026-07-11T08:00:00Z" }),
       makeParcel({ id: "a-no-time", status: "attempted" }),
+      makeParcel({ id: "missed", status: "attempted", status_time: "2026-07-12T09:00:00Z" }),
+      makeParcel({ id: "problem", status: "exception", status_time: "2026-07-11T09:00:00Z" }),
       makeParcel({ id: "dated", status: "shipped", eta_start: "2026-07-14" }),
       makeParcel({ id: "end-only", status: "shipped", eta_end: "2026-07-14" }),
       makeParcel({ id: "delivered", status: "delivered" }),

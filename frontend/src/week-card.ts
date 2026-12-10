@@ -12,11 +12,11 @@ import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import "./add-dialog.ts";
 import type { ParcelsAddDialog } from "./add-dialog.ts";
-import { attentionCount } from "./attention.ts";
+import { attentionAfter, attentionCount } from "./attention.ts";
 import { ParcelsChipCard } from "./base-card.ts";
 import { renderChip, renderReturnChip } from "./chip.ts";
 import { cardTitle, weekCardConfig, type WeekCardConfig } from "./config.ts";
-import { addDays, startOfWeek } from "./dates.ts";
+import { addDays, diffDays, startOfWeek } from "./dates.ts";
 import { FILTER_HINTS, FILTER_LABELS, PARCEL_FILTERS, type ParcelFilter } from "./filter.ts";
 import { RANGE_FORMAT, formatDate, formatDateRange } from "./format.ts";
 import {
@@ -179,6 +179,11 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       }
       .week-empty.stacked {
         padding: 8px 16px;
+      }
+      .later {
+        margin: 0;
+        padding: 4px 16px 12px;
+        font-size: 0.875rem;
       }
       .filters {
         display: flex;
@@ -440,9 +445,9 @@ export class ParcelsWeekCard extends ParcelsChipCard {
         </div>
         ${this._renderFilters()} ${this.renderBanners()}
         ${snapshot && layout
-          ? this._narrow
-            ? this._renderStacked(snapshot, layout, range)
-            : this._renderGrid(snapshot, layout, range)
+          ? html`${this._narrow
+              ? this._renderStacked(snapshot, layout, range)
+              : this._renderGrid(snapshot, layout, range)}${this._renderLater(snapshot, layout)}`
           : html`<div class="content">${this.renderLoading()}</div>`}
         ${this.renderAnnouncement()}
       </ha-card>
@@ -517,6 +522,37 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       chip?.scrollIntoView?.({ block: "nearest" });
       chip?.querySelector<HTMLElement>("button.chip-main")?.focus({ preventScroll: true });
     });
+  }
+
+  /**
+   * Under Needs attention, "1 more in a later week", a link to the first such
+   * week: the count under the title counts every week.
+   */
+  private _renderLater(snapshot: Snapshot, layout: WeekLayout): TemplateResult | typeof nothing {
+    if (this._filter !== "attention") {
+      return nothing;
+    }
+    const context = { today: snapshot.settings.today, timeZone: snapshot.settings.time_zone };
+    const later = attentionAfter(snapshot.parcels, layout.end, context);
+    if (!later) {
+      return nothing;
+    }
+    const { count, first } = later;
+    const offset = diffDays(startOfWeek(snapshot.settings.today), startOfWeek(first)) / 7;
+    return html`<p class="later">
+      <button
+        type="button"
+        class="link-btn"
+        title=${STRINGS.attentionLaterLabel}
+        @click=${() => this._showWeek(offset)}
+      >
+        ${count === 1 ? STRINGS.attentionLaterOne : fmt(STRINGS.attentionLater, { count })}
+      </button>
+    </p>`;
+  }
+
+  private _showWeek(offset: number): void {
+    this._weekOffset = offset;
   }
 
   /** Asks the page's review card to show Needs review; says so when the page has none. */

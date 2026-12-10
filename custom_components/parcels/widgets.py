@@ -8,8 +8,9 @@ notifications (see :mod:`.notifier`) when what its sensors show changes:
 the counts, the next delivery, the soonest pickup deadline and the returns
 waiting. At most once every ``MIN_INTERVAL`` (the newest change goes when
 that time is up), at most ``DAILY_LIMIT`` times a day, never as Parcels
-starts, and not while phone notifications are off. Android has no such
-command: its widgets follow the states themselves.
+starts, and not while phone notifications are off. The last reload and the
+day's count are kept with the engine data, so a restart doesn't start them
+over. Android has no such command: its widgets follow the states themselves.
 """
 
 from __future__ import annotations
@@ -28,7 +29,14 @@ from homeassistant.util import dt as dt_util
 
 from . import summary
 from .const import SIGNAL_DATA_UPDATED
-from .models import Parcel, ParcelsData, local_date
+from .models import (
+    Parcel,
+    ParcelsData,
+    date_from_str,
+    dt_from_str,
+    dt_to_str,
+    local_date,
+)
 from .notifier import DeviceKind, describe_error
 
 if TYPE_CHECKING:
@@ -37,6 +45,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 COMMAND: Final = "update_widgets"
+STATE_KEY: Final = "widget_reloads"
 MIN_INTERVAL: Final = timedelta(minutes=15)
 DAILY_LIMIT: Final = 24
 DEBOUNCE_COOLDOWN: Final = 10.0
@@ -52,11 +61,15 @@ class WidgetHost(Protocol):
     def visible_parcels(self) -> list[Parcel]:
         """Return the parcels that aren't archived."""
 
+    def async_schedule_save(self) -> None:
+        """Save the engine data soon."""
 
-def fingerprint(host: WidgetHost, today: date) -> str:
-    """Return what the sensors show, as a key that changes when they do."""
+
+def fingerprint(host: WidgetHost, now: datetime) -> str:
+    """Return what the sensors show at ``now``, as a key that changes when they do."""
+    today = local_date(now)
     parcels = host.visible_parcels()
-    found = summary.next_delivery(parcels, today)
+    found = summary.next_delivery(parcels, today, now)
     deadline = summary.pickup_deadline(parcels, today)
     return json.dumps(
         [
@@ -92,7 +105,13 @@ class WidgetRefresh:
         """Note what the sensors show now, then follow the parcels."""
         if self._debouncer is not None:
             return
-        self._shown = fingerprint(self._host, summary.today())
+        self._shown = fingerprint(self._host, dt_util.utcnow())
+        saved = self._host.data.engine.get(STATE_KEY)
+        if isinstance(saved, dict):
+            self._last = dt_from_str(saved.get("last"))
+            self._day = date_from_str(saved.get("day"))
+            sent = saved.get("sent")
+            self._sent_today = sent if isinstance(sent, int) and sent > 0 else 0
         self._debouncer = Debouncer(
             self.hass,
             _LOGGER,
@@ -133,7 +152,7 @@ class WidgetRefresh:
             return
         now = dt_util.utcnow()
         today = local_date(now)
-        shown = fingerprint(self._host, today)
+        shown = fingerprint(self._host, now)
         if shown == self._shown:
             return
         if self._last is not None and now - self._last < MIN_INTERVAL:
@@ -148,6 +167,12 @@ class WidgetRefresh:
             return
         self._shown, self._last = shown, now
         self._sent_today += 1
+        self._host.data.engine[STATE_KEY] = {
+            "last": dt_to_str(now),
+            "day": today.isoformat(),
+            "sent": self._sent_today,
+        }
+        self._host.async_schedule_save()
         for device in notifier.phone_recipients():
             if device.kind not in _APPLE:
                 continue

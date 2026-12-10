@@ -417,6 +417,27 @@ _FREE_WORDS = frozenset(
         "kostenlosen",
     }
 )
+# Anchors before these words name a place, not when: "delivered to the
+# local delivery depot today at 14:32", "arrived at the delivery station".
+_PLACE_WORDS = frozenset(
+    {
+        "depot",
+        "depots",
+        "hub",
+        "hubs",
+        "station",
+        "stations",
+        "centre",
+        "centres",
+        "center",
+        "centers",
+        "office",
+        "offices",
+        "facility",
+        "facilities",
+        "base",
+    }
+)
 # A negation right before an anchor means the date is not the delivery date
 # ("will not arrive today", "nao chega hoje", "n'arrivera pas demain").
 _NEGATIONS = frozenset(
@@ -1177,7 +1198,7 @@ def find_eta(
         for anchor in anchor_re.finditer(s):
             if (
                 _previous_word(s, anchor.start()) in _FREE_WORDS
-                or _next_word(s, anchor.end()) in _FREE_WORDS
+                or _next_word(s, anchor.end()) in _FREE_WORDS | _PLACE_WORDS
                 or _negated(s, anchor.start())
             ):
                 continue

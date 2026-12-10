@@ -14,6 +14,7 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
+from .attention import window_missed
 from .const import CARRIER_NAMES, TERMINAL_STATUSES, ParcelStatus
 from .models import (
     Parcel,
@@ -296,16 +297,19 @@ def _expected(state: ParcelState, today: date) -> tuple[date, Eta | None] | None
     return None
 
 
-def next_delivery(parcels: Iterable[Parcel], today: date) -> NextDelivery | None:
+def next_delivery(
+    parcels: Iterable[Parcel], today: date, now: datetime | None = None
+) -> NextDelivery | None:
     """Return the parcel expected soonest, from today on.
 
     Private parcels aren't named anywhere, so they don't count. Neither do
     late parcels nor estimates (see :mod:`.estimates`): only a day a source
-    gave.
+    gave. At ``now``, a parcel that missed today's delivery window is like a
+    late one (see :func:`.attention.window_missed`).
     """
     found: list[tuple[date, time, str, str, Parcel, Eta | None]] = []
     for parcel in parcels:
-        if parcel.private:
+        if parcel.private or (now is not None and window_missed(parcel.state, now)):
             continue
         expected = _expected(parcel.state, today)
         if expected is None:

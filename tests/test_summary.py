@@ -520,6 +520,19 @@ def test_next_delivery_after_a_missed_delivery_out_for_delivery() -> None:
     assert later.day == day(19)
 
 
+def test_next_delivery_leaves_a_missed_window_out() -> None:
+    """Half an hour after its window ended, a parcel is like a late one."""
+    missed = expected("missed", Eta(TODAY, TODAY, time(13), time(14)))
+    later = expected("later", Eta(day(18), day(18)))
+
+    found = next_delivery([missed, later], TODAY, nov(17, 14, 29))
+    assert found is not None
+    assert found.parcel.id == "missed"
+    found = next_delivery([missed, later], TODAY, nov(17, 14, 30))
+    assert found is not None
+    assert (found.parcel.id, found.text) == ("later", "Later, tomorrow")
+
+
 def test_next_delivery_leaves_private_parcels_out() -> None:
     """A private parcel is never named: the next delivery is another one, or none."""
     secret = expected("secret", Eta(TODAY, TODAY))

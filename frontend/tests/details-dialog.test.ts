@@ -496,7 +496,7 @@ describe("a parcel that needs attention", () => {
     const html = renderText(dialog(parcel)._renderView(parcel));
     assert.match(
       html,
-      /data-attention>.*It was expected Mon, Mar 4, 2030 and isn't delivered yet\. The carrier said it's delayed \(Mon, Mar 4 at 9:15\sAM\)\./su,
+      /data-attention>.*It was expected on Mon, Mar 4, 2030 and isn't delivered yet\. The carrier said it's delayed \(Mon, Mar 4 at 9:15\sAM\)\./su,
     );
     const quiet = makeParcel({ id: "p1", attention: [concern({ reason: "stuck", days: 5, last_news: "2030-02-26T10:00:00+00:00" })] });
     assert.match(

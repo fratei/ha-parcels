@@ -535,11 +535,13 @@ def test_find_eta_anchored(text: str, expected: Eta, tz: ZoneInfo) -> None:
         "Votre colis n'arrivera pas aujourd'hui.",
         "Il pacco non arriverà oggi.",
         "Je pakket wordt vandaag niet bezorgd.",
+        "Your parcel was handed to the local delivery depot today at 14:32.",
+        "Your parcel arrived at the delivery station today at 06:10.",
         "",
     ],
 )
 def test_find_eta_ignores_unanchored_dates(text: str, tz: ZoneInfo) -> None:
-    """Order dates, footers, offers, deadlines and negations are no ETA."""
+    """Order dates, footers, offers, deadlines, negations and places are no ETA."""
     assert find_eta(text, REF, tz) is None
 
 

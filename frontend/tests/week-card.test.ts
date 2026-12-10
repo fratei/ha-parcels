@@ -21,6 +21,7 @@ interface WeekHost {
   _weekOffset: number;
   _layout(): WeekLayout | null;
   _renderAttention(snapshot: Snapshot): unknown;
+  _renderLater(snapshot: Snapshot, layout: WeekLayout): unknown;
   _renderStacked(snapshot: Snapshot, layout: WeekLayout, range: string): unknown;
   _showAttention(): void;
   _showReview(): void;
@@ -180,6 +181,43 @@ describe("the week card's attention line", () => {
     } finally {
       host.window = saved;
     }
+  });
+});
+
+describe("the week card's line for parcels needing attention in a later week", () => {
+  function later(card: WeekHost): unknown {
+    const snapshot = card._snapshots.snapshot;
+    const layout = card._layout();
+    assert.ok(snapshot && layout);
+    return card._renderLater(snapshot, layout);
+  }
+
+  const DELAYED: Concern = { ...STUCK, reason: "delayed", days: null };
+  const NEXT_WEEK = [
+    expectedOn("n", "2030-03-11", { attention: [DELAYED] }),
+    expectedOn("m", "2030-03-20", { attention: [DELAYED] }),
+    expectedOn("q", "2030-03-12"),
+  ];
+
+  test("under Needs attention, counts them and goes to the first such week", () => {
+    const card = weekCard([...LATE, ...NEXT_WEEK], { filter: "attention" });
+    assert.equal(plain(attention(card)), "4 need attention");
+    const line = later(card);
+    assert.equal(plain(line), "2 more in later weeks");
+    const go = listener(line, STRINGS.attentionLaterLabel);
+    assert.equal(typeof go, "function");
+    (go as () => void)();
+    assert.equal(card._weekOffset, 1);
+    assert.equal(plain(later(card)), "1 more in a later week");
+    (listener(later(card), STRINGS.attentionLaterLabel) as () => void)();
+    assert.equal(card._weekOffset, 2);
+    assert.equal(renderText(later(card)), "");
+  });
+
+  test("is left out under other filters, and when every one is in the week", () => {
+    assert.equal(renderText(later(weekCard([...LATE, ...NEXT_WEEK]))), "");
+    assert.equal(renderText(later(weekCard([...LATE, ...NEXT_WEEK], { filter: "active" }))), "");
+    assert.equal(renderText(later(weekCard(LATE, { filter: "attention" }))), "");
   });
 });
 

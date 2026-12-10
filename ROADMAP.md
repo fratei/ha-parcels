@@ -1,50 +1,62 @@
 # Roadmap
 
-What's planned for Parcels after the 0.1 bug-fix releases, by milestone. Each item links to its issue, where the details are. The order may change, and comments are welcome in the issues.
+What's planned for Parcels, by milestone: the next releases first, then what comes later. Each item links to its issue, where the details are. The order may change, and comments are welcome in the issues.
 
 Size: S small, M medium, L large.
 
-## 0.2.0 – Deadlines
+## 0.2.0 – Needs attention and estimates
 
-Never miss a pickup, return or customs deadline, and make the next delivery available everywhere.
-
-Shipped in [0.2.0](https://github.com/fratei/ha-parcels/releases/tag/v0.2.0):
+Needs-attention alerts and filter, estimated delivery days, next-delivery sensors and an ETA-changed event. Shipped in [0.2.0](https://github.com/fratei/ha-parcels/releases/tag/v0.2.0):
 
 - [Needs-attention alerts and filter](https://github.com/fratei/ha-parcels/issues/4) (M)
 - [Next-delivery sensors and an ETA-changed event](https://github.com/fratei/ha-parcels/issues/5) (S)
-- [Estimated dates for undated parcels](https://github.com/fratei/ha-parcels/issues/23) (M), brought forward from 0.5.0
+- [Estimated dates for undated parcels](https://github.com/fratei/ha-parcels/issues/23) (M)
 
-Still planned:
+## 0.2.1 – Heads-up and returns
+
+A heads-up the day before a delivery, muting per shop or carrier, and the return-window countdown.
+
+- [Notification controls](https://github.com/fratei/ha-parcels/issues/9): the heads-up the day before and muting per shop or carrier (S–M)
+- [Return-window countdown](https://github.com/fratei/ha-parcels/issues/2) (M)
+
+## 0.3.0 – Today at a glance
+
+A compact Today / Next card, Assist's answer to what arrives today, and deliveries in the phone's calendar.
+
+- [Compact Today / Next card](https://github.com/fratei/ha-parcels/issues/15) (S–M)
+- [Ask Assist what arrives today](https://github.com/fratei/ha-parcels/issues/13) (M)
+- [Deliveries in the phone's calendar](https://github.com/fratei/ha-parcels/issues/16) (M)
+
+## Later
+
+### Deadlines
+
+Pickup reminders, and customs and import fees.
 
 - [Pickup reminders and a counter view](https://github.com/fratei/ha-parcels/issues/1) (S–M)
-- [Return-window countdown](https://github.com/fratei/ha-parcels/issues/2) (M)
 - [Customs and import fees](https://github.com/fratei/ha-parcels/issues/3) (M)
 
-## 0.3.0 – Act on a delivery
+### Act on a delivery
 
 Reschedule, redirect or chase a delivery from Parcels, and control what notifies.
 
 - [Manage-delivery links](https://github.com/fratei/ha-parcels/issues/6) (S–M)
 - [Nobody-home alert](https://github.com/fratei/ha-parcels/issues/7) (S–M)
 - ["Not received" helper](https://github.com/fratei/ha-parcels/issues/8) (S–M)
-- [Notification controls](https://github.com/fratei/ha-parcels/issues/9) (S–M)
 - [Actions on iPad and Android notifications](https://github.com/fratei/ha-parcels/issues/10) (S–M)
 - [Open the original e-mail](https://github.com/fratei/ha-parcels/issues/11) (S)
 - [Share a parcel](https://github.com/fratei/ha-parcels/issues/12) (S)
 
-## 0.4.0 – Home Assistant everywhere
+### Home Assistant everywhere
 
-Assist, blueprints, cards, calendars, device triggers and cameras.
+Blueprints, device triggers, community cards and cameras.
 
-- [Ask Assist what arrives today](https://github.com/fratei/ha-parcels/issues/13) (M)
 - [Announcements and automation blueprints](https://github.com/fratei/ha-parcels/issues/14) (S)
-- [Compact Today / Next card](https://github.com/fratei/ha-parcels/issues/15) (S–M)
-- [Deliveries in the phone's calendar](https://github.com/fratei/ha-parcels/issues/16) (M)
 - [Device triggers](https://github.com/fratei/ha-parcels/issues/17) (M)
 - [Community parcel card compatibility](https://github.com/fratei/ha-parcels/issues/18) (M)
 - [Doorbell and camera delivery evidence](https://github.com/fratei/ha-parcels/issues/19) (M)
 
-## 0.5.0 – Sources and history
+### Sources and history
 
 More mailboxes, search, statistics and new sources.
 

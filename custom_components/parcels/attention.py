@@ -6,7 +6,9 @@ the working days, and change nothing.
 
 window_missed
     Expected today in a delivery window that ended ``WINDOW_GRACE`` ago, and
-    still on its way.
+    still on its way. Not alerted when the news giving the window came after
+    it ended: that news told the phones, as the Live Activity of "out for
+    delivery" does, and an alert would sound a second time.
 late
     Its expected day (the last day of its estimate) passed, and it's still on
     its way. Or a missed delivery or a problem, without an expected day, is
@@ -43,6 +45,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import MailKind, ParcelStatus
 from .models import Parcel, ParcelState, Source, is_carrier_mail, local_date
+from .parsers.base import Eta
 
 S = ParcelStatus
 
@@ -98,9 +101,10 @@ class Concern:
 
     ``alert`` is False for what the phones were already told of. ``expected``
     is a late parcel's expected day, or with ``since`` the day of its
-    problem; ``days`` and ``last_news`` say how long a stuck parcel has been
-    quiet; ``window_start`` and ``window_end`` are the missed window; ``at`` is
-    when a delay notice came.
+    problem, or the day a delay notice gives, if it gives one; ``days`` and
+    ``last_news`` say how long a stuck parcel has been quiet;
+    ``window_start`` and ``window_end`` are the missed window; ``at`` is when
+    a delay notice came.
     """
 
     reason: str
@@ -137,7 +141,29 @@ def _window_end(state: ParcelState, today: date) -> datetime | None:
     )
 
 
-def _window_missed(state: ParcelState, now: datetime, today: date) -> Concern | None:
+def _window_came_late(parcel: Parcel, eta: Eta, today: date, end: datetime) -> bool:
+    """Return True when the first news giving today's window came after it ended.
+
+    News comes when its e-mail was sent, or later when it tells of a later
+    time, as a tracker's does.
+    """
+    came = [
+        max(entry.time, origin.time)
+        if (origin := parcel.origins.get(entry.origin or "")) is not None
+        else entry.time
+        for entry in parcel.state.timeline
+        if not entry.inferred
+        and (given := entry.eta) is not None
+        and given.start <= today <= given.end
+        and given.window_start == eta.window_start
+        and given.window_end == eta.window_end
+    ]
+    return bool(came) and min(came) >= end
+
+
+def _window_missed(
+    state: ParcelState, now: datetime, today: date, parcel: Parcel | None = None
+) -> Concern | None:
     if state.status not in _EN_ROUTE:
         return None
     end = _window_end(state, today)
@@ -151,9 +177,18 @@ def _window_missed(state: ParcelState, now: datetime, today: date) -> Concern | 
         REASON_WINDOW,
         key,
         fresh=True,
+        alert=parcel is None or not _window_came_late(parcel, eta, today, end),
         window_start=start,
         window_end=eta.window_end,
     )
+
+
+def window_missed(state: ParcelState, now: datetime) -> bool:
+    """Return True when a parcel on its way missed today's delivery window.
+
+    The next-delivery sensor no longer counts it, as for a late parcel.
+    """
+    return _window_missed(state, now, local_date(now)) is not None
 
 
 def _late(state: ParcelState, today: date) -> Concern | None:
@@ -258,6 +293,7 @@ def _delayed(state: ParcelState, now: datetime) -> Concern | None:
         REASON_DELAYED,
         f"delayed:{newest.time.isoformat()}",
         fresh=now - newest.time <= DELAY_FRESH,
+        expected=newest.eta.end if newest.eta is not None else None,
         at=newest.time,
     )
 
@@ -269,7 +305,7 @@ def concerns(parcel: Parcel, now: datetime, workdays: WorkingDaysLike) -> list[C
         return []
     today = local_date(now)
     found = (
-        _window_missed(state, now, today),
+        _window_missed(state, now, today, parcel),
         _late(state, today),
         _stuck(parcel, today, workdays),
         _delayed(state, now),

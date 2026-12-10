@@ -3,6 +3,7 @@
  * attention.py), and estimated deliveries: who needs attention, how many, and
  * the words the cards and the details use for them.
  */
+import { compareYmd } from "./dates.ts";
 import { EXPECTED_FORMAT } from "./facts.ts";
 import { formatDate, formatDateRange, formatDayTime, formatWindow, type LocaleOptions } from "./format.ts";
 import { carrierLabel } from "./labels.ts";
@@ -27,6 +28,31 @@ export function attentionCount(parcels: readonly Parcel[], context: PlacementCon
     }
   }
   return boxes.size;
+}
+
+/**
+ * The parcels that need attention after a day, the packages of a shipment
+ * counting once, and the first day one of them shows on: those a week's
+ * Needs attention leaves for a later week.
+ */
+export function attentionAfter(
+  parcels: readonly Parcel[],
+  day: string,
+  context: PlacementContext,
+): { count: number; first: string } | null {
+  const boxes = new Set<string>();
+  let first: string | null = null;
+  for (const parcel of parcels) {
+    const placement = placeParcel(parcel, context);
+    if (!placement || compareYmd(placement.from, day) <= 0 || !needsAttention(parcel, context)) {
+      continue;
+    }
+    boxes.add(parcel.shipment_group ?? parcel.id);
+    if (first === null || compareYmd(placement.from, first) < 0) {
+      first = placement.from;
+    }
+  }
+  return first === null ? null : { count: boxes.size, first };
 }
 
 /** "No news for 5 working days". */

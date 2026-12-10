@@ -360,7 +360,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   unless the parcel is at a pickup point. The day of a hand-over to a
   partner, a depot or a country isn't an expected date: after "delivered to
   the GLS depot in Lisbon today at 14:32", the parcel stays in transit, with
-  no Live Activity, until news gives it a date.
+  no Live Activity, until news gives it a date. A day the same e-mail
+  expects it on still counts, as in "Expected delivery: 14 December" or
+  "CTT will deliver it on Monday".
 
   When newer news takes a parcel from its pickup point to in transit or out
   for delivery, also after a failed attempt or a problem there, its pickup
@@ -907,11 +909,11 @@ add a resource.
   marketplace seller ("Sold by"), name in the Parcel app and parcel ID, and
   to mark it delivered, edit it, make it private, merge, split or archive it.
   Its expected date ends in "· Parcel app" when it comes from the Parcel app.
-  Without one, an estimate may take its place, as "Estimated Thu 7 – Fri 8
-  Mar", with where it comes from (see
+  Without one, an estimate may take its place, as "Estimated Fri, 11 Dec –
+  Mon, 14 Dec 2026", with where it comes from (see
   [Estimated delivery days](#estimated-delivery-days)). A parcel that needs
-  attention says why at the top of its details, as "It was expected Mon 4
-  Mar and isn't delivered yet."
+  attention says why at the top of its details, as "It was expected on Tue,
+  8 Dec 2026 and isn't delivered yet."
   When the e-mail about a missed attempt doesn't say when it happened, its
   status gives the e-mail's time as "reported …". Merges and deliveries
   that Parcels guessed are marked there, to keep or undo. **Undo** and
@@ -966,8 +968,10 @@ add a resource.
   string hides it) and `show_archived` (default `true`).
 - **Parcels without a date** (`custom:parcels-list-card`): active parcels that
   don't have a delivery date yet, with an estimate when Parcels has one, as
-  "Estimated Thu 7 – Fri 8 Mar", and why one needs attention, as "No news
-  for 5 working days". Option: `title`.
+  "Estimated Fri 11 Dec – Mon 14 Dec", and why one needs attention, as "No
+  news for 5 working days". A missed delivery or a problem without a new
+  date isn't listed: the week shows it on its day, and in today once it's
+  late. Option: `title`.
 - **Parcels review** (`custom:parcels-review-card`): **Needs review** lists the
   e-mails Parcels wasn't sure about, with what it found filled in, to accept,
   edit or dismiss, and to trust or ignore a sender Parcels doesn't know (see
@@ -1615,6 +1619,8 @@ Parcels waiting at a pickup point, delivered, returned, cancelled or
 archived need nothing. The Parcels page shows why on the parcel's box and at
 the top of its details, counts them under the week's title, and lists them
 under **Needs attention** (see [The Parcels page](#the-parcels-page)).
+There, the week says how many more need attention in a later week, as "1
+more in a later week", with a link to the first such week.
 Someone else's private parcel says only that it's late or missed its
 window.
 
@@ -1628,7 +1634,11 @@ one found at night waits for the start time, unless it's old by then. A
 parcel's newer alert replaces its earlier one, and its alert goes once the
 parcel needs nothing. Tapping it opens the parcel's details. A missed
 delivery or a problem isn't alerted again as late: its own notification
-told it. A private parcel alerts its owners only.
+told it. Neither is a time window that had already ended when the news
+giving it came, as in an "out for delivery" e-mail read late: its Live
+Activity told it. A delay notice's alert says when the parcel is now
+expected only when the notice gives that day. A private parcel alerts its
+owners only.
 
 ## Estimated delivery days
 
@@ -1641,8 +1651,8 @@ the newest 20, and gives the days that the middle half of them took.
 Deliveries that Parcels inferred, private parcels and deliveries that took
 more than 30 working days don't count.
 
-An estimate shows only on the Parcels page, as "Estimated Thu 7 – Fri 8
-Mar", with where it comes from, as "From 6 earlier deliveries by DPD from
+An estimate shows only on the Parcels page, as "Estimated Fri 11 Dec – Mon
+14 Dec", with where it comes from, as "From 6 earlier deliveries by DPD from
 this shop, which mostly took 2–4 working days after shipping." It never
 starts a Live Activity, the persistent notification or an alert, never
 makes a parcel late, and isn't in the sensors or the calendar. Someone
@@ -2113,7 +2123,7 @@ with made-up e-mails before you rely on it.
 | `sensor.parcels_in_transit` | Parcels on their way. |
 | `sensor.parcels_ready_for_pickup` | Parcels waiting at a pickup point or locker. |
 | `sensor.parcels_delivered_today` | Parcels delivered today. |
-| `sensor.parcels_next_delivery` | When the next parcel is expected: its time window's start, or its day's. Its `text` attribute reads like "Example Shop, today 13:00–14:00". After a missed delivery, a parcel counts on its next attempt. Private and late parcels don't count, and neither do estimates. |
+| `sensor.parcels_next_delivery` | When the next parcel is expected: its time window's start, or its day's. Its `text` attribute reads like "Example Shop, today 13:00–14:00". After a missed delivery, a parcel counts on its next attempt. Private and late parcels don't count, nor one whose time window today was missed, and neither do estimates. |
 | `sensor.parcels_pickup_deadline` | The last day to collect the parcel whose day comes first, with `days_left`, `pickup_point` and `text`. Private parcels don't count. |
 | `sensor.parcels_returns_waiting` | Return pickups still to come, with their day, shop and carrier in `returns`; a private one has only its day. |
 | `sensor.parcels_ai_queue` | E-mails waiting for the local AI. |
@@ -2125,7 +2135,7 @@ The count sensors have a `parcels` attribute with each parcel's ID, shop,
 carrier, status and dates. None of the sensors' attributes holds item names
 or PINs. When what the sensors show changes, Parcels asks the Home Assistant
 app on the iPhones and iPads of the people to notify to reload its widgets,
-at most every 15 minutes and 24 times a day, while
+at most every 15 minutes and 24 times a day, also across restarts, while
 `switch.parcels_live_activities` is on; iOS decides when it may. Android
 widgets follow the states themselves. Each mailbox has a **Last sync** sensor and a
 **Problem** sensor, which is on while the mailbox can't be checked, such as
@@ -2160,7 +2170,8 @@ downloaded or read, headers included, doesn't turn it on.
 `carrier`, `eta_start`, `eta_end`, `private` and `owners`, and for shared
 parcels also `merchant` and `tracking_number`. They never carry item names.
 `parcels_eta_changed` fires when news changes a parcel's expected date or
-time window, with `window_start` and `window_end`, and the date and window
+time window, or when a merge, split or Undo changes it, while the parcel's
+news is recent, with `window_start` and `window_end`, and the date and window
 it had before as `previous_eta_start`, `previous_eta_end`,
 `previous_window_start` and `previous_window_end`. A parcel's changes fire it
 at most every 10 minutes: the first at once, then the newest. A new
@@ -2606,14 +2617,32 @@ actions:
   entrega final foi feita pelos CTT". Since 0.2.0, such a weekday is the
   last one, unless the e-mail says the parcel is still to come, as in "Your
   order has been dispatched", "is in transit" or "will arrive on Monday",
-  or that it's expected; and a last delivery told as done ends the
-  parcel's journey.
+  or that it's expected; an invoice, a refund or another order named by
+  its number doesn't count, as in "Your invoice will arrive by e-mail" or
+  "Your order #5502 is still on its way". A last delivery told as done
+  ends the parcel's journey.
 - **A hand-over showed as out for delivery.** Before 0.2.0, a hand-over
-  dated today, as in "delivered to the GLS depot in Lisbon today at 14:32"
-  or "entregado a nuestro socio local hoy a las 14:32", made today the
-  parcel's expected day: it showed out for delivery, started a Live
-  Activity, and was late the next day. Since 0.2.0, it stays in transit
-  until news gives it a date. For a parcel read before the update, run
+  dated today, as in "delivered to the GLS depot in Lisbon today at 14:32",
+  "delivered to the local delivery depot today at 14:32" or "entregado a
+  nuestro socio local hoy a las 14:32", made today the parcel's expected
+  day: it showed out for delivery, started a Live Activity, and was late the
+  next day. So did "arrived at the delivery station today". Since 0.2.0, it
+  stays in transit until news gives it a date, and "delivered to the
+  delivery station", which every release read as a delivery, is a hand-over
+  too. For a parcel read before the update, run `parcels.reprocess` with its
+  `parcel_id`.
+- **A hand-over or a delivery to come showed as delivered.** Before 0.2.0,
+  Parcels read these as a delivery: a delivery to a country followed by when
+  the parcel is expected, as in "… was delivered to Portugal today at 14:32.
+  Expected delivery: 14 December.", "Delivery window: 14–15 December" or
+  "Entrega prevista: 14/12"; a delivery to a local depot, as in "an den
+  Zustellstützpunkt zugestellt", "entregue no centro de distribuição local",
+  "entregado en la delegación local", "livré à l'agence locale",
+  "consegnata al centro di distribuzione" or "bezorgd in het
+  distributiecentrum"; and a delivery in a country whose final delivery
+  someone takes on, as in "Die Zustellung übernimmt unser Partner CTT.".
+  Since 0.2.0, the parcel stays on its way, expected on the day the e-mail
+  gives, if it gives one. For a parcel read before the update, run
   `parcels.reprocess` with its `parcel_id`.
 - **A reminder of a cart showed as an order.** Before 0.1.33, a shop's
   reminder of a cart or checkout you left unfinished, as in "Complete your
