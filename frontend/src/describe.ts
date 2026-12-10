@@ -3,6 +3,7 @@
  * carrier line, items) and the full description used as the chip's accessible
  * name and tooltip.
  */
+import { estimateText, stuckText } from "./attention.ts";
 import {
   formatDate,
   formatDateRange,
@@ -40,6 +41,8 @@ export interface MetaOptions {
   showStatus?: boolean;
   /** Add the dates of a span over several days (the stacked layout). */
   showRange?: boolean;
+  /** Add the estimated delivery of a parcel without an expected day (the list card). */
+  showEstimate?: boolean;
 }
 
 /**
@@ -75,6 +78,63 @@ export function lateText(placement: Placement | null | undefined, locale: Locale
 function lateLabel(placement: Placement | null, locale: LocaleOptions): string | null {
   const date = lateDate(placement, locale);
   return date && fmt(placement?.since ? STRINGS.lateSinceLabel : STRINGS.lateExpectedLabel, { date });
+}
+
+/**
+ * The first line of a chip that needs attention, from its first concern:
+ * "Late · expected Tue 14" (the week's, when it's late there), "Window missed
+ * · 13:00–14:00", "No news for 5 working days" or "Delayed"; with `label`,
+ * the accessible form. Null when it needs none.
+ */
+function attentionLine(
+  parcel: Parcel,
+  placement: Placement | null,
+  locale: LocaleOptions,
+  label: boolean,
+): string | null {
+  const late = label ? lateLabel(placement, locale) : lateText(placement, locale);
+  if (late) {
+    return late;
+  }
+  const concern = parcel.attention[0];
+  switch (concern?.reason) {
+    case "window_missed": {
+      const window = formatWindow(concern.window_start, concern.window_end, locale);
+      if (!window) {
+        return label ? STRINGS.windowMissedLabel : STRINGS.windowMissed;
+      }
+      return fmt(label ? STRINGS.windowMissedAtLabel : STRINGS.windowMissedAt, { window });
+    }
+    case "late": {
+      if (!concern.expected) {
+        return STRINGS.lateGroup;
+      }
+      const date = formatDate(concern.expected, locale, OLDER_DAY);
+      const template = concern.since
+        ? label
+          ? STRINGS.lateSinceLabel
+          : STRINGS.lateSince
+        : label
+          ? STRINGS.lateExpectedLabel
+          : STRINGS.lateExpected;
+      return fmt(template, { date });
+    }
+    case "stuck":
+      return stuckText(concern.days);
+    case "delayed":
+      return STRINGS.delayed;
+    default:
+      return null;
+  }
+}
+
+/** The first line of a chip that needs attention; null when it needs none. */
+export function attentionText(
+  parcel: Parcel,
+  placement: Placement | null | undefined,
+  locale: LocaleOptions,
+): string | null {
+  return attentionLine(parcel, placement ?? null, locale, false);
 }
 
 /** Whether to say the carrier isn't known yet: never for another user's private parcel. */
@@ -147,10 +207,19 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
   if (window) {
     parts.push(window);
   }
+  const estimate = options.showEstimate ? estimateOf(parcel) : null;
+  if (estimate) {
+    parts.push(estimateText(estimate, options.locale));
+  }
   if (carrierUnknown(parcel)) {
     parts.push(STRINGS.carrierNotKnown);
   }
   return parts.join(" · ");
+}
+
+/** The estimated delivery of a parcel without an expected day. */
+function estimateOf(parcel: Parcel): Parcel["estimate"] {
+  return parcel.restricted || etaRange(parcel) !== null ? null : parcel.estimate;
 }
 
 const QUANTITY = /^\d{1,3}\s*[x×]\s+/i;
@@ -244,14 +313,15 @@ export function possiblyLine(candidates: readonly Parcel[]): string | null {
 /**
  * Everything a chip shows, as one sentence for screen readers and the tooltip,
  * e.g. "Example Shop, carrier DPD, In transit, expected Tue 14 Jul,
- * 13:00–14:00, 2 items · Lumen lamp, Brava bin, PIN 4711, private". A late
- * parcel's starts with "Late, expected Tue 14", as its chip does.
+ * 13:00–14:00, 2 items · Lumen lamp, Brava bin, PIN 4711, private". A parcel
+ * that needs attention starts with why, as its chip does: "Late, expected Tue
+ * 14". Off the calendar, an estimated delivery follows the status.
  */
 export function describeParcel(parcel: Parcel, context: ChipContext): string {
   const { locale } = context;
   const placement = context.placement ?? null;
-  const late = lateLabel(placement, locale);
-  const parts: string[] = late ? [late, sellerLine(parcel)] : [sellerLine(parcel)];
+  const flag = attentionLine(parcel, placement, locale, true);
+  const parts: string[] = flag ? [flag, sellerLine(parcel)] : [sellerLine(parcel)];
   const packages = packagesText(context.count);
   if (packages) {
     parts.push(packages);
@@ -290,11 +360,18 @@ export function describeParcel(parcel: Parcel, context: ChipContext): string {
         fmt(STRINGS.expectedOn, { date: formatDateRange(placement.from, placement.to, locale) }),
       );
       break;
-    default:
+    default: {
       if (status) {
         parts.push(status);
       }
+      const estimate = placement ? null : estimateOf(parcel);
+      if (estimate) {
+        parts.push(
+          fmt(STRINGS.estimatedOn, { date: formatDateRange(estimate.start, estimate.end, locale) }),
+        );
+      }
       break;
+    }
   }
   const window = windowText(parcel, placement, locale);
   if (window) {

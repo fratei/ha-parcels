@@ -63,6 +63,50 @@ export interface AmazonTracking {
   place: string | null;
 }
 
+/** Why a parcel needs attention, by priority: a parcel's first concern is the one shown. */
+export const ATTENTION_REASONS = ["window_missed", "late", "stuck", "delayed"] as const;
+export type AttentionReason = (typeof ATTENTION_REASONS)[number];
+
+/**
+ * Why a parcel needs attention: its delivery window passed, its expected day
+ * passed, it has had no news for days, or the carrier said it's delayed.
+ */
+export interface Concern {
+  reason: AttentionReason;
+  /** A late parcel's expected day ("YYYY-MM-DD"), or with `since` the day of its problem. */
+  expected: string | null;
+  /** Late since a missed delivery or a problem, as it has no expected day. */
+  since: boolean;
+  /** How many working days a stuck parcel has had no news. */
+  days: number | null;
+  /** When a stuck parcel's last news came. */
+  last_news: string | null;
+  /** The missed delivery window ("HH:MM"). */
+  window_start: string | null;
+  window_end: string | null;
+  /** When the delay notice came. */
+  at: string | null;
+}
+
+/**
+ * When a parcel without an expected day may arrive, from the earlier
+ * deliveries of its shop and carrier: never a real expected day.
+ */
+export interface Estimate {
+  /** The days, "YYYY-MM-DD"; `start` is today at the earliest. */
+  start: string;
+  end: string;
+  /** The working days after `basis` that most of those deliveries took. */
+  low: number;
+  high: number;
+  /** How many deliveries the estimate is from. */
+  samples: number;
+  /** Counted from when the parcel was shipped, or ordered. */
+  basis: "shipped" | "ordered";
+  /** Whose deliveries: the shop's with the same carrier, the carrier's or the shop's. */
+  scope: "shop_carrier" | "carrier" | "shop";
+}
+
 export interface Parcel {
   id: string;
   merchant: string | null;
@@ -164,6 +208,13 @@ export interface Parcel {
   awaiting_number: boolean;
   /** The shop's order page from its e-mail, while it awaits a number; only for its owners. */
   order_link: string | null;
+  /**
+   * Why it needs attention, first the one shown; empty when it doesn't.
+   * Someone else's private parcel only says it's late or missed its window.
+   */
+  attention: Concern[];
+  /** When it may arrive, while it has no expected day; null without one or when restricted. */
+  estimate: Estimate | null;
 }
 
 /** What the parser or the AI read from an e-mail; also the shape of accept overrides. */

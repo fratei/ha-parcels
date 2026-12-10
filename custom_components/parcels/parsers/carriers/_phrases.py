@@ -1619,51 +1619,188 @@ HANDOVER_FACILITY_PLACES: Final[frozenset[str]] = frozenset(
     {"office", "offices", "box", "boxes"}
 )
 # What tells, in the sentences after a delivery to a country, that the parcel
-# goes on to the user: it's on its way, who makes the last delivery, or where
-# to follow it. "It is now on its way to the local delivery depot", "A
-# entrega final é feita pelos CTT", "La livraison finale est assurée par
-# CTT", "Sie wird in 2 Tagen bei Ihnen sein".
+# goes on to the user: it's on its way, or will be with them. "It is now on
+# its way to the local delivery depot", "Sie wird in 2 Tagen bei Ihnen sein".
 ONWARD_PHRASES: Final[tuple[str, ...]] = (
     "on its way",
     "on the way",
     "en route",
     "in transit",
-    "final delivery",
-    "last mile",
-    "handled by",
-    "carried out by",
     "be with you",
     "unterwegs",
     "auf dem weg",
     "bei ihnen sein",
-    "zustellung an sie",
-    "erfolgt durch",
     "a caminho",
     "em transito",
+    "en camino",
+    "en transito",
+    "en chemin",
+    "en transit",
+    "in viaggio",
+    "in transito",
+    "onderweg",
+)
+# Who makes the last delivery, which tells the same unless it's told as done
+# (``LAST_LEG_DONE_PHRASES``): "A entrega final é feita pelos CTT", "La
+# livraison finale est assurée par CTT", "The last mile is handled by CTT".
+LAST_LEG_PHRASES: Final[tuple[str, ...]] = (
+    "final delivery",
+    "last mile",
+    "handled by",
+    "carried out by",
+    "zustellung an sie",
+    "erfolgt durch",
     "entrega final",
     "e feita pelos",
     "e feita pela",
     "e feita por",
     "fica a cargo",
-    "en camino",
-    "en transito",
     "la realiza",
     "lo realiza",
-    "en chemin",
-    "en transit",
     "livraison finale",
     "assuree par",
     "pris en charge par",
     "prise en charge par",
-    "in viaggio",
-    "in transito",
     "consegna finale",
     "affidata a",
     "affidato a",
-    "onderweg",
     "laatste bezorging",
     "gebeurt door",
     "verzorgd door",
+)
+# A last delivery told as done, next to its words: "Our partner CTT handled
+# the final delivery", "The last mile was handled by CTT", "A entrega final
+# foi feita pelos CTT", "La entrega final la realizó nuestro socio CTT", "La
+# livraison finale a été assurée par CTT". A hand-over in the past ("a été
+# pris en charge par CTT") isn't one.
+LAST_LEG_DONE_PHRASES: Final[tuple[str, ...]] = (
+    "was handled",
+    "were handled",
+    "been handled",
+    "handled the",
+    "took care",
+    "taken care",
+    "was carried out",
+    "were carried out",
+    "been carried out",
+    "carried out the",
+    "was made by",
+    "made the final",
+    "made the last",
+    "was done by",
+    "did the final",
+    "did the last",
+    "was completed by",
+    "completed the final",
+    "completed the last",
+    "erfolgte",
+    "ubernahm",
+    "erledigte",
+    "foi feita",
+    "foi efetuada",
+    "foi realizada",
+    "foi assegurada",
+    "ficou a cargo",
+    "fez a entrega",
+    "efetuou a entrega",
+    "realizou a entrega",
+    "assegurou a entrega",
+    "la realizo",
+    "lo realizo",
+    "fue realizada",
+    "fue realizado",
+    "fue efectuada",
+    "fue efectuado",
+    "fue hecha",
+    "fue hecho",
+    "realizo la entrega",
+    "hizo la entrega",
+    "efectuo la entrega",
+    "se encargo",
+    "a ete assuree",
+    "a ete assure",
+    "a ete effectuee",
+    "a ete effectue",
+    "a ete realisee",
+    "a ete realise",
+    "a assure la",
+    "a effectue la",
+    "a realise la",
+    "e stata affidata",
+    "e stato affidato",
+    "e stata effettuata",
+    "e stata eseguita",
+    "ha effettuato",
+    "ha eseguito",
+    "werd verzorgd",
+    "werd gedaan",
+    "werd uitgevoerd",
+    "gebeurde",
+    "verzorgde",
+)
+# What tells that an e-mail's parcel is still to come: it was sent, or it's
+# on its way (ONWARD_PHRASES too). "Delivered by DPD on Tuesday", without
+# "was", is then next Tuesday's; without them, last Tuesday's ("Delivered by
+# DPD on Monday at 14:32"). EXPECTED_WORDS, these labels and FORECAST_WORDS
+# but SHOULD_WORDS tell the same, unless compared ("as expected").
+COMING_PHRASES: Final[tuple[str, ...]] = (
+    "on its way",
+    "on the way",
+    "dispatched",
+    "shipped",
+    "unterwegs",
+    "auf dem weg",
+    "versandt",
+    "verschickt",
+    "a caminho",
+    "enviada",
+    "enviado",
+    "expedida",
+    "expedido",
+    "en camino",
+    "despachado",
+    "despachada",
+    "en route",
+    "expedie",
+    "expediee",
+    "in viaggio",
+    "spedito",
+    "spedita",
+    "onderweg",
+    "verzonden",
+    "verstuurd",
+)
+# FORECAST_WORDS that say "should", which a delivered e-mail's footer uses
+# too ("deve contactar-nos"); the verbs after them tell the forecast.
+SHOULD_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "deve",
+        "devem",
+        "devera",
+        "deverao",
+        "debe",
+        "deben",
+        "deberia",
+        "deberian",
+        "devrait",
+        "devraient",
+        "dovrebbe",
+        "dovrebbero",
+    }
+)
+EXPECTATION_LABELS: Final[frozenset[str]] = frozenset(
+    {
+        "previsao",
+        "voraussichtliche",
+        "voraussichtlichen",
+        "estimada",
+        "estimado",
+        "estimee",
+        "stimata",
+        "stimato",
+        "verwachte",
+        "geschatte",
+    }
 )
 # A sentence that tells where to follow the parcel next: "Track it on
 # Correos' website with the same number". It names a carrier, or a local one.

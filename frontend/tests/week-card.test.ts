@@ -3,13 +3,13 @@ import { describe, test } from "node:test";
 
 import "./dom.ts";
 
-import type { ParcelFilter } from "../src/filter.ts";
+import { FILTER_EVENT, type ParcelFilter } from "../src/filter.ts";
 import { ParcelsListCard } from "../src/list-card.ts";
 import { normalizeSnapshot } from "../src/normalize.ts";
 import type { WeekLayout } from "../src/placement.ts";
 import { REVIEW_DONE_EVENT, SHOW_REVIEW_EVENT, type ReviewDone } from "../src/review-state.ts";
 import { STRINGS } from "../src/strings.ts";
-import type { MergeSuggestion, Parcel, ReviewItem, Snapshot } from "../src/types.ts";
+import type { Concern, MergeSuggestion, Parcel, ReviewItem, Snapshot } from "../src/types.ts";
 import { ParcelsWeekCard } from "../src/week-card.ts";
 import { makeParcel } from "./helpers.ts";
 import { listener, renderText } from "./render.ts";
@@ -22,7 +22,7 @@ interface WeekHost {
   _layout(): WeekLayout | null;
   _renderAttention(snapshot: Snapshot): unknown;
   _renderStacked(snapshot: Snapshot, layout: WeekLayout, range: string): unknown;
-  _showLate(): void;
+  _showAttention(): void;
   _showReview(): void;
   showActionError(message: string): void;
   render(): unknown;
@@ -85,54 +85,81 @@ function plain(value: unknown): string {
     .trim();
 }
 
+const STUCK: Concern = {
+  reason: "stuck",
+  expected: null,
+  since: false,
+  days: 5,
+  last_news: null,
+  window_start: null,
+  window_end: null,
+  at: null,
+};
+
 describe("the week card's attention line", () => {
-  test("counts the late parcels and what needs review", () => {
+  test("counts the parcels that need attention and what needs review", () => {
     const card = weekCard([...LATE, ...NOT_LATE], { review: 1 });
-    assert.equal(plain(attention(card)), "2 late · 1 to review");
+    assert.equal(plain(attention(card)), "2 need attention · 1 to review");
     assert.match(renderText(attention(card)), /^<p class="attention">/);
   });
 
+  test("counts what the integration says needs attention, a shipment's packages once", () => {
+    const quiet = (id: string, group: string | null): Parcel =>
+      makeParcel({ id, merchant: `Shop ${id}`, shipment_group: group, attention: [STUCK] });
+    assert.equal(plain(attention(weekCard([quiet("h", null)]))), "1 needs attention");
+    const box = [quiet("h", "h"), quiet("i", "h"), quiet("j", null)];
+    assert.equal(plain(attention(weekCard([...box, ...LATE]))), "4 need attention");
+  });
+
   test("tells only administrators what needs review", () => {
-    assert.equal(plain(attention(weekCard(LATE, { review: 2 }))), "2 late · 2 to review");
-    assert.equal(plain(attention(weekCard(LATE, { admin: false, review: 2 }))), "2 late");
+    assert.equal(plain(attention(weekCard(LATE, { review: 2 }))), "2 need attention · 2 to review");
+    assert.equal(plain(attention(weekCard(LATE, { admin: false, review: 2 }))), "2 need attention");
     assert.equal(plain(attention(weekCard(NOT_LATE, { review: 1 }))), "1 to review");
   });
 
   test("tells everyone else about the possible duplicates theirs to decide", () => {
     assert.equal(plain(attention(weekCard(NOT_LATE, { admin: false, suggestions: 1 }))), "1 to review");
     const both = weekCard(LATE, { admin: false, review: 3, suggestions: 2 });
-    assert.equal(plain(attention(both)), "2 late · 2 to review");
+    assert.equal(plain(attention(both)), "2 need attention · 2 to review");
   });
 
-  test("is left out when nothing is late or to review", () => {
+  test("is left out when nothing needs attention or review", () => {
     assert.equal(renderText(attention(weekCard(NOT_LATE))), "");
     assert.equal(renderText(attention(weekCard(NOT_LATE, { admin: false, review: 3 }))), "");
   });
 
-  test("counts only the late parcels the chosen filter shows", () => {
-    assert.equal(plain(attention(weekCard(LATE, { filter: "recent" }))), "2 late");
-    assert.equal(plain(attention(weekCard(LATE, { filter: "completed", review: 1 }))), "1 to review");
+  test("counts them whatever the chosen filter shows", () => {
+    assert.equal(plain(attention(weekCard(LATE, { filter: "recent" }))), "2 need attention");
+    assert.equal(plain(attention(weekCard(LATE, { filter: "completed", review: 1 }))), "2 need attention · 1 to review");
   });
 
-  test("follows a new filter or snapshot on the same card", () => {
+  test("follows a new snapshot on the same card", () => {
     const card = weekCard(LATE);
-    assert.equal(plain(attention(card)), "2 late");
-    card._filter = "completed";
-    assert.equal(plain(attention(card)), "");
-    card._filter = "all";
-    assert.equal(plain(attention(card)), "2 late");
+    assert.equal(plain(attention(card)), "2 need attention");
     const snapshot = card._snapshots.snapshot;
     assert.ok(snapshot);
     card._snapshots.snapshot = { ...snapshot, parcels: [LATE[0] as Parcel] };
-    assert.equal(plain(attention(card)), "1 late");
+    assert.equal(plain(attention(card)), "1 needs attention");
   });
 
-  test("its late link goes back to this week, where they are", () => {
+  test("its link shows them: Needs attention on every card, back to this week", () => {
     const card = weekCard(LATE);
-    assert.equal(listener(attention(card), STRINGS.attentionLateLabel), card._showLate);
-    card._weekOffset = -2;
-    card._showLate();
+    assert.equal(listener(attention(card), STRINGS.attentionLabel), card._showAttention);
+    const host = globalThis as { window?: unknown };
+    const saved = host.window;
+    const page = new EventTarget();
+    const told: unknown[] = [];
+    page.addEventListener(FILTER_EVENT, (event) => told.push((event as CustomEvent<unknown>).detail));
+    host.window = page;
+    try {
+      card._weekOffset = -2;
+      card._showAttention();
+    } finally {
+      host.window = saved;
+    }
     assert.equal(card._weekOffset, 0);
+    assert.equal(card._filter, "attention");
+    assert.deepEqual(told, ["attention"]);
   });
 
   test("its review link asks the review card to show Needs review, or says to add one", () => {

@@ -71,6 +71,7 @@ HUB_INPUT: dict[str, Any] = {
     "collapse_threshold": 4,
     "item_names_on_lock_screen": True,
     "pin_on_lock_screen": True,
+    "attention_alerts": True,
     "seventeentrack": False,
     "test_mode": False,
     "archive_days": 7,

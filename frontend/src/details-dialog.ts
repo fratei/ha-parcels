@@ -11,6 +11,7 @@ import {
 import { live } from "lit/directives/live.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { callParcelsCommand, callParcelsService, callParcelsServiceForParcel } from "./api.ts";
+import { concernNotice, estimateReason, estimateText } from "./attention.ts";
 import { canCheckAgain, checkAgainText, normalizeCheckAgain } from "./check-again.ts";
 import { parseInstant } from "./dates.ts";
 import { amazonTrackingLine, candidateLabel, candidateLines, couldAlsoBe } from "./describe.ts";
@@ -816,6 +817,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       ${!restricted && parcel.inferred ? this._renderInferredNotice(parcel) : nothing}
       ${!restricted && parcel.delivered_by_hand ? this._renderHandNotice(parcel) : nothing}
       ${!restricted && parcel.awaiting_number ? this._renderAwaitingNotice(parcel) : nothing}
+      ${!restricted && parcel.attention.length ? this._renderAttentionNotice(parcel) : nothing}
       ${!restricted && parcel.provisional
         ? html`<p class="hint">${STRINGS.provisionalHint}</p>`
         : nothing}
@@ -1160,9 +1162,22 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     </div>`;
   }
 
+  /**
+   * Why it needs attention, the first reason first: "It was expected Tue 14
+   * Jul and isn't delivered yet."
+   */
+  private _renderAttentionNotice(parcel: Parcel): TemplateResult {
+    const locale = this.locale;
+    return html`<div class="alert warning" data-attention>
+      <ha-icon icon="mdi:alert-circle-outline" aria-hidden="true"></ha-icon>
+      <span class="grow">${parcel.attention.map((concern) => concernNotice(concern, locale)).join(" ")}</span>
+    </div>`;
+  }
+
   private _renderFacts(parcel: Parcel): TemplateResult {
     const locale = this.locale;
     const eta = etaRange(parcel);
+    const estimate = eta || parcel.restricted ? null : parcel.estimate;
     const window = formatWindow(parcel.window_start, parcel.window_end, locale);
     const carrier = carrierLabel(parcel);
     const url = parcel.restricted ? null : safeHttpsUrl(parcel.tracking_url);
@@ -1189,7 +1204,13 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
             STRINGS.expected,
             `${formatDateRange(eta.start, eta.end, locale, EXPECTED_FORMAT)}${etaSource ? ` · ${etaSource}` : ""}`,
           )
-        : nothing}
+        : estimate
+          ? row(
+              STRINGS.expected,
+              html`${estimateText(estimate, locale, EXPECTED_FORMAT)}
+                <p class="hint" data-estimate-reason>${estimateReason(estimate, parcel)}</p>`,
+            )
+          : nothing}
       ${window ? row(STRINGS.timeWindow, window) : nothing}
       ${returns.length
         ? row(

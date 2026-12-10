@@ -3,13 +3,16 @@
  * missing or malformed field can never break rendering.
  */
 import { isYmd, localDateOf } from "./dates.ts";
-import { LEFT_AT } from "./types.ts";
+import { ATTENTION_REASONS, LEFT_AT } from "./types.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type {
   AiMode,
   AmazonTracking,
+  AttentionReason,
   AutoMerged,
+  Concern,
   CustomerReturn,
+  Estimate,
   FilteredItem,
   IgnoredSender,
   InferredReason,
@@ -120,6 +123,43 @@ function amazonTracking(value: unknown): AmazonTracking | null {
   return { delivered, timeless: value.timeless === true, place: id(value.place) };
 }
 
+function wholeNumber(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null;
+}
+
+function concern(raw: unknown): Concern | null {
+  if (!isObj(raw) || !(ATTENTION_REASONS as readonly unknown[]).includes(raw.reason)) {
+    return null;
+  }
+  return {
+    reason: raw.reason as AttentionReason,
+    expected: day(raw.expected),
+    since: raw.since === true,
+    days: wholeNumber(raw.days),
+    last_news: id(raw.last_news),
+    window_start: id(raw.window_start),
+    window_end: id(raw.window_end),
+    at: id(raw.at),
+  };
+}
+
+function estimate(raw: unknown): Estimate | null {
+  if (!isObj(raw)) {
+    return null;
+  }
+  const start = day(raw.start);
+  const end = day(raw.end);
+  const low = wholeNumber(raw.low);
+  const high = wholeNumber(raw.high);
+  const basis = raw.basis === "shipped" || raw.basis === "ordered" ? raw.basis : null;
+  const scope =
+    raw.scope === "shop_carrier" || raw.scope === "carrier" || raw.scope === "shop" ? raw.scope : null;
+  if (!start || !end || end < start || low === null || high === null || low > high || !basis || !scope) {
+    return null;
+  }
+  return { start, end, low, high, samples: count(raw.samples), basis, scope };
+}
+
 function sender(raw: unknown): ParcelSender | null {
   if (!isObj(raw)) {
     return null;
@@ -196,6 +236,8 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     amazon_tracking: amazonTracking(raw.amazon_tracking),
     awaiting_number: raw.awaiting_number === true,
     order_link: safeHttpsUrl(raw.order_link),
+    attention: list(raw.attention, concern),
+    estimate: estimate(raw.estimate),
   };
 }
 

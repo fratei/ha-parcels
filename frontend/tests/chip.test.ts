@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 
 import { renderChip, type ChipOptions } from "../src/chip.ts";
 import type { LocaleOptions } from "../src/format.ts";
-import type { Parcel } from "../src/types.ts";
+import type { Concern, Parcel } from "../src/types.ts";
 import { makeParcel } from "./helpers.ts";
 import { listener, renderText } from "./render.ts";
 
@@ -17,6 +17,20 @@ const OPTIONS: ChipOptions = {
   onUndoInferred: ignore,
   onKeepInferred: ignore,
 };
+
+function concern(overrides: Partial<Concern>): Concern {
+  return {
+    reason: "late",
+    expected: null,
+    since: false,
+    days: null,
+    last_news: null,
+    window_start: null,
+    window_end: null,
+    at: null,
+    ...overrides,
+  };
+}
 
 function chip(overrides: Partial<Parcel>): string {
   return renderText(renderChip(makeParcel(overrides), OPTIONS));
@@ -45,16 +59,32 @@ describe("renderChip", () => {
     const parcel = makeParcel({ merchant: "Example Shop", carrier: "ups", window_start: "13:00", window_end: "15:00" });
     const placement = { kind: "late", from: "2026-07-15", to: "2026-07-15", expected: "2026-07-14" } as const;
     const text = renderText(renderChip(parcel, { ...OPTIONS, placement }));
-    assert.match(text, /<div class="chip late"/);
+    assert.match(text, /<div class="chip late attention"/);
     assert.match(
       text,
-      /<span class="chip-text"> <span class="chip-late">Late · expected Tue 14<\/span> <span class="chip-title">Example Shop</,
+      /<span class="chip-text"> <span class="chip-flag">Late · expected Tue 14<\/span> <span class="chip-title">Example Shop</,
     );
     assert.match(text, /aria-label="Late, expected Tue 14, Example Shop, carrier UPS, In transit"/);
     assert.doesNotMatch(text, /13:00/);
     const onTime = renderText(renderChip(parcel, { ...OPTIONS, placement: { kind: "eta", from: "2026-07-15", to: "2026-07-15" } }));
     assert.match(onTime, /<div class="chip"/);
-    assert.doesNotMatch(onTime, /chip-late|Late/);
+    assert.doesNotMatch(onTime, /chip-flag|Late/);
+  });
+
+  test("says first why a parcel needs attention, a box's first reason", () => {
+    const stuck = makeParcel({
+      id: "a",
+      merchant: "Example Shop",
+      carrier: "dpd",
+      shipment_group: "a",
+      attention: [concern({ reason: "delayed" })],
+    });
+    const quiet = makeParcel({ ...stuck, id: "b", attention: [concern({ reason: "stuck", days: 5 })] });
+    const text = renderText(renderChip(stuck, { ...OPTIONS, members: [stuck, quiet] }));
+    assert.match(text, /<div class="chip attention"/);
+    assert.match(text, /<span class="chip-flag">No news for 5 working days<\/span>/);
+    assert.match(text, /aria-label="No news for 5 working days, Example Shop, 2 packages, carrier DPD, In transit"/);
+    assert.match(renderText(renderChip(stuck, OPTIONS)), /<span class="chip-flag">Delayed<\/span>/);
   });
 });
 

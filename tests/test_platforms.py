@@ -82,6 +82,7 @@ PICKUP_POINT = "Cacifo CTT Saldanha, Avenida Exemplo 1, 1050-001 Lisboa"
 ITEMS = ("Merino Wool Beanie", "Waxed Cotton Jacket")
 
 COUNTS = ("arriving_today", "in_transit", "ready_for_pickup", "delivered_today")
+ATTRIBUTES = ("text", "day", "all_day", "window_start", "window_end", "count", "parcel")
 SWITCHES = ("switch.parcels_live_activities", "switch.parcels_daily_notification")
 # The tests check the mailbox on demand: no scheduled check while they move the
 # clock.
@@ -268,6 +269,85 @@ async def test_parcel_lists_not_recorded(
         assert "parcels" in state.attributes
         assert "parcels" not in recorded
         assert recorded["unit_of_measurement"] == "parcels"
+
+
+async def test_next_delivery_and_pickup_deadline(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """The next expected parcel and the soonest last day to collect one.
+
+    Zalando's parcel is expected today from 13:00 to 14:00; the locker keeps
+    its parcel for a week. A private parcel is left out.
+    """
+    state = get(hass, "sensor.parcels_next_delivery")
+    assert state.state == "2026-11-17T13:00:00+00:00"
+    assert state.attributes["device_class"] == "timestamp"
+    zalando = parcel_with(engine, ZALANDO)
+    assert {key: state.attributes[key] for key in ATTRIBUTES} == {
+        "text": "Zalando, today 13:00\u201314:00",
+        "day": "2026-11-17",
+        "all_day": False,
+        "window_start": "13:00",
+        "window_end": "14:00",
+        "count": 1,
+        "parcel": {
+            "id": zalando.id,
+            "status": "out_for_delivery",
+            "eta_start": "2026-11-17",
+            "eta_end": "2026-11-17",
+            "window_start": "13:00",
+            "window_end": "14:00",
+            "merchant": "Zalando",
+            "carrier": "DPD",
+            "tracking_number": ZALANDO,
+        },
+    }
+    deadline = get(hass, "sensor.parcels_pickup_deadline")
+    locker = parcel_with(engine, LOCKER)
+    assert locker.state.collect_by is not None
+    assert deadline.state == locker.state.collect_by.isoformat()
+    assert deadline.attributes["device_class"] == "date"
+    assert deadline.attributes["pickup_point"] == PICKUP_POINT
+    assert deadline.attributes["parcel"]["tracking_number"] == LOCKER
+    assert (
+        deadline.attributes["days_left"]
+        == (locker.state.collect_by - date(2026, 11, 17)).days
+    )
+    assert get(hass, "sensor.parcels_returns_waiting").state == "0"
+
+    engine.update(zalando.id, {"private": True})
+    engine.update(locker.id, {"private": True})
+    await hass.async_block_till_done()
+
+    state = get(hass, "sensor.parcels_next_delivery")
+    assert state.state == "2026-11-18T09:00:00+00:00"
+    assert state.attributes["text"] == "Yoox, tomorrow 09:00\u201312:00"
+    assert get(hass, "sensor.parcels_pickup_deadline").state == "unknown"
+    states = all_states(hass)
+    assert LOCKER not in states
+    assert ZALANDO not in states
+    assert PICKUP_POINT not in states
+
+
+async def test_next_delivery_lists_not_recorded(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """The recorder keeps when, but not which parcel nor where."""
+    for entity_id, unrecorded in (
+        ("sensor.parcels_next_delivery", {"parcel", "text"}),
+        ("sensor.parcels_pickup_deadline", {"parcel", "text", "pickup_point"}),
+        ("sensor.parcels_returns_waiting", {"returns"}),
+    ):
+        state = get(hass, entity_id)
+        event = Event(
+            EVENT_STATE_CHANGED,
+            {"entity_id": state.entity_id, "old_state": None, "new_state": state},
+        )
+        recorded = json.loads(
+            StateAttributes.shared_attrs_bytes_from_event(event, None)
+        )
+        assert unrecorded <= state.attributes.keys()
+        assert not unrecorded & recorded.keys()
 
 
 async def test_ai_queue_sensor(

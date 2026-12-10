@@ -9,13 +9,21 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from homeassistant.util import dt as dt_util
 
-from .const import TERMINAL_STATUSES, ParcelStatus
-from .models import Parcel, ParcelState, local_date, time_to_str
+from .const import CARRIER_NAMES, TERMINAL_STATUSES, ParcelStatus
+from .models import (
+    Parcel,
+    ParcelsData,
+    ParcelState,
+    ReturnEntry,
+    local_date,
+    time_to_str,
+)
+from .parsers.base import Eta
 
 S = ParcelStatus
 
@@ -207,3 +215,214 @@ def window_bounds(parcel: Parcel, place: Placement) -> tuple[datetime, datetime]
 def day_after(day: date) -> date:
     """Return the next day (all-day calendar events end exclusively)."""
     return day + timedelta(days=1)
+
+
+# -- The next delivery, the soonest pickup deadline and the returns waiting --
+
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+_DASH = "\u2013"
+# Statuses of a parcel still to arrive at the user's door.
+_COMING = frozenset(
+    {S.ORDERED, S.SHIPPED, S.IN_TRANSIT, S.OUT_FOR_DELIVERY, S.ATTEMPTED, S.EXCEPTION}
+)
+_HOLDING = frozenset({S.READY_FOR_PICKUP, S.ATTEMPTED})
+
+
+def day_text(day: date, today: date) -> str:
+    """Return a day as "today", "tomorrow", "yesterday" or "Thu 19 Nov"."""
+    if day == today:
+        return "today"
+    if day == today + timedelta(days=1):
+        return "tomorrow"
+    if day == today - timedelta(days=1):
+        return "yesterday"
+    return f"{_WEEKDAYS[day.weekday()]} {day.day} {_MONTHS[day.month - 1]}"
+
+
+def _hm(value: time) -> str:
+    return f"{value.hour:02d}:{value.minute:02d}"
+
+
+@dataclass(frozen=True, slots=True)
+class NextDelivery:
+    """The parcel expected soonest: its day, and the window when one is known.
+
+    ``at`` is the start of the window, else the start of the day. ``count``
+    is how many parcels are expected that day.
+    """
+
+    parcel: Parcel
+    day: date
+    at: datetime
+    window_start: time | None
+    window_end: time | None
+    count: int
+    text: str
+
+
+def _expected(state: ParcelState, today: date) -> tuple[date, Eta | None] | None:
+    """Return the day a parcel still to come is expected, and its estimate.
+
+    As for "Arriving today", the last day of its estimate; out for delivery
+    since today, today; after a missed attempt, the next one, unless the
+    parcel was given a later day since: out for delivery keeps that day as
+    its estimate. The estimate is None when the day isn't its.
+    """
+    if state.status not in _COMING:
+        return None
+    eta = state.eta
+    attempt = state.next_attempt if state.status is S.ATTEMPTED else None
+    missed = _status_day(state)
+    if attempt is not None and (eta is None or missed is None or eta.end <= missed):
+        return (attempt, None) if attempt >= today else None
+    if eta is not None:
+        return (eta.end, eta) if eta.end >= today else None
+    if state.status is S.OUT_FOR_DELIVERY and missed == today:
+        return today, None
+    return None
+
+
+def next_delivery(parcels: Iterable[Parcel], today: date) -> NextDelivery | None:
+    """Return the parcel expected soonest, from today on.
+
+    Private parcels aren't named anywhere, so they don't count. Neither do
+    late parcels nor estimates (see :mod:`.estimates`): only a day a source
+    gave.
+    """
+    found: list[tuple[date, time, str, str, Parcel, Eta | None]] = []
+    for parcel in parcels:
+        if parcel.private:
+            continue
+        expected = _expected(parcel.state, today)
+        if expected is None:
+            continue
+        day, eta = expected
+        one_day = eta is not None and eta.start == eta.end
+        start = eta.window_start if one_day and eta is not None else None
+        found.append(
+            (
+                day,
+                start or time.min,
+                parcel_title(parcel).casefold(),
+                parcel.id,
+                parcel,
+                eta,
+            )
+        )
+    if not found:
+        return None
+    day, start, _, _, parcel, eta = min(found, key=lambda row: row[:4])
+    one_day = eta is not None and eta.start == eta.end
+    window_start = eta.window_start if one_day and eta is not None else None
+    window_end = eta.window_end if one_day and eta is not None else None
+    when = day_text(day, today)
+    if eta is not None and eta.start < eta.end:
+        when = (
+            f"{day_text(eta.start, today)} {_DASH} {when}"
+            if eta.start > today
+            else f"by {when}"
+        )
+    if window_start and window_end and window_end > window_start:
+        when = f"{when} {_hm(window_start)}{_DASH}{_hm(window_end)}"
+    elif window_end:
+        when = f"{when} by {_hm(window_end)}"
+    elif window_start:
+        when = f"{when} from {_hm(window_start)}"
+    tz = dt_util.get_default_time_zone()
+    return NextDelivery(
+        parcel=parcel,
+        day=day,
+        at=datetime.combine(day, window_start or time.min, tzinfo=tz),
+        window_start=window_start,
+        window_end=window_end,
+        count=sum(1 for row in found if row[0] == day),
+        text=f"{parcel_title(parcel)}, {when}",
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PickupDeadline:
+    """The parcel to collect soonest, and the last day to collect it."""
+
+    parcel: Parcel
+    day: date
+    count: int
+    text: str
+
+
+def pickup_deadline(parcels: Iterable[Parcel], today: date) -> PickupDeadline | None:
+    """Return the parcel whose last day to collect it comes first, from today on.
+
+    Private parcels don't count, as for :func:`next_delivery`.
+    """
+    found = sorted(
+        (
+            (state.collect_by, parcel_title(parcel).casefold(), parcel.id, parcel)
+            for parcel in parcels
+            if not parcel.private
+            and (state := parcel.state).status in _HOLDING
+            and state.collect_by is not None
+            and state.collect_by >= today
+        ),
+        key=lambda row: row[:3],
+    )
+    if not found:
+        return None
+    day, _, _, parcel = found[0]
+    place = _clean(parcel.state.pickup_point)
+    where = f" at {place.split(',', 1)[0].strip()}" if place else ""
+    return PickupDeadline(
+        parcel=parcel,
+        day=day,
+        count=len(found),
+        text=f"{parcel_title(parcel)}{where}, until {day_text(day, today)}",
+    )
+
+
+def returns_waiting(data: ParcelsData, today: date) -> list[ReturnEntry]:
+    """Return the customer returns still to be picked up, soonest first."""
+    return sorted(
+        (
+            entry
+            for entry in data.returns.values()
+            if entry.archived is None and not entry.done(today)
+        ),
+        key=lambda entry: (entry.day, entry.id),
+    )
+
+
+def return_attributes(entry: ReturnEntry, linked: Iterable[Parcel]) -> dict[str, Any]:
+    """Return what a sensor attribute shows of a customer return: no item names.
+
+    ``linked`` are the parcels of its orders: a private one makes the return
+    private too, as in the calendar.
+    """
+    data: dict[str, Any] = {
+        "id": entry.id,
+        "day": entry.day.isoformat(),
+        "pickup_day_known": entry.pickup is not None,
+    }
+    if entry.private or any(parcel.private for parcel in linked):
+        data["private"] = True
+        return data
+    carrier = entry.carrier
+    data["merchant"] = entry.merchant
+    data["carrier"] = (
+        CARRIER_NAMES.get(carrier, carrier) if carrier and carrier != "other" else None
+    )
+    data["tracking_number"] = entry.tracking_number
+    return data

@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.1.33"
+VERSION: Final = "0.2.0"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1
@@ -60,6 +60,8 @@ CONF_PARCEL_APP_EVERYONE: Final = "parcel_app_everyone"
 CONF_PARCEL_APP_DAILY: Final = "parcel_app_daily"
 CONF_PARCEL_APP_POSTCODE: Final = "parcel_app_postcode"
 CONF_PARCEL_APP_IMPORT: Final = "parcel_app_import"
+# Phone alerts for parcels that need attention (see alerts.py): off by default.
+CONF_ATTENTION_ALERTS: Final = "attention_alerts"
 
 DEFAULT_START_TIME: Final = "08:00:00"
 DEFAULT_CUTOFF_TIME: Final = "22:00:00"
@@ -70,6 +72,7 @@ DEFAULT_DASHBOARD_PATH: Final = "/dashboard-parcels/week"
 DEFAULT_SEVENTEENTRACK: Final = True
 DEFAULT_ITEM_NAMES: Final = False
 DEFAULT_PIN_ON_LOCK_SCREEN: Final = False
+DEFAULT_ATTENTION_ALERTS: Final = False
 DEFAULT_PARCEL_APP_ADD: Final = True
 DEFAULT_PARCEL_APP_EVERYONE: Final = False
 DEFAULT_PARCEL_APP_IMPORT: Final = True
@@ -315,6 +318,7 @@ CARRIER_NAMES: Final[dict[str, str]] = {
 EVENT_PARCEL_ADDED: Final = "parcels_parcel_added"
 EVENT_STATUS_CHANGED: Final = "parcels_status_changed"
 EVENT_DELIVERED: Final = "parcels_delivered"
+EVENT_ETA_CHANGED: Final = "parcels_eta_changed"
 
 # Dispatcher signals
 SIGNAL_DATA_UPDATED: Final = "parcels_data_updated"

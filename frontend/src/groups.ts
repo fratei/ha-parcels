@@ -4,7 +4,7 @@
  * status on the same days in one box, so packages delivered on different days
  * never share one.
  */
-import type { Parcel } from "./types.ts";
+import { ATTENTION_REASONS, type Concern, type Parcel } from "./types.ts";
 
 /** Splits items into boxes: items with the same non-null key share one, in first-seen order. */
 export function groupItems<T>(items: readonly T[], key: (item: T) => string | null): T[][] {
@@ -67,10 +67,25 @@ function latest(values: readonly (string | null)[]): string | null {
   );
 }
 
+/** The concerns of a box's packages, first the one to show, each reason once. */
+function boxConcerns(members: readonly Parcel[]): Concern[] {
+  const rank = (concern: Concern): number => ATTENTION_REASONS.indexOf(concern.reason);
+  const seen = new Set<string>();
+  const concerns: Concern[] = [];
+  for (const concern of members.flatMap((member) => member.attention).sort((a, b) => rank(a) - rank(b))) {
+    if (!seen.has(concern.reason)) {
+      seen.add(concern.reason);
+      concerns.push(concern);
+    }
+  }
+  return concerns;
+}
+
 /**
  * What a box of packages shows: the parcel that stands for it, with the time
  * window covering every package's, and the AI badge, the lock, the PIN hint and
- * the auto-merge and inferred-delivery flags when any package has them.
+ * the auto-merge and inferred-delivery flags when any package has them, and
+ * every package's concerns.
  */
 export function boxParcel(parcel: Parcel, members: readonly Parcel[]): Parcel {
   if (members.length < 2) {
@@ -89,6 +104,7 @@ export function boxParcel(parcel: Parcel, members: readonly Parcel[]): Parcel {
     auto_merged: members.find((member) => member.auto_merged)?.auto_merged ?? null,
     inferred: members.some((member) => member.inferred),
     awaiting_number: members.some((member) => member.awaiting_number),
+    attention: boxConcerns(members),
   };
 }
 

@@ -8,11 +8,17 @@ Size: S small, M medium, L large.
 
 Never miss a pickup, return or customs deadline, and make the next delivery available everywhere.
 
+Shipped in [0.2.0](https://github.com/fratei/ha-parcels/releases/tag/v0.2.0):
+
+- [Needs-attention alerts and filter](https://github.com/fratei/ha-parcels/issues/4) (M)
+- [Next-delivery sensors and an ETA-changed event](https://github.com/fratei/ha-parcels/issues/5) (S)
+- [Estimated dates for undated parcels](https://github.com/fratei/ha-parcels/issues/23) (M), brought forward from 0.5.0
+
+Still planned:
+
 - [Pickup reminders and a counter view](https://github.com/fratei/ha-parcels/issues/1) (S–M)
 - [Return-window countdown](https://github.com/fratei/ha-parcels/issues/2) (M)
 - [Customs and import fees](https://github.com/fratei/ha-parcels/issues/3) (M)
-- [Needs-attention alerts and filter](https://github.com/fratei/ha-parcels/issues/4) (M)
-- [Next-delivery sensors and an ETA-changed event](https://github.com/fratei/ha-parcels/issues/5) (S)
 
 ## 0.3.0 – Act on a delivery
 
@@ -40,12 +46,11 @@ Assist, blueprints, cards, calendars, device triggers and cameras.
 
 ## 0.5.0 – Sources and history
 
-More mailboxes, smarter dates, search, statistics and new sources.
+More mailboxes, search, statistics and new sources.
 
 - [Search and export](https://github.com/fratei/ha-parcels/issues/20) (S–M)
 - [Delivery statistics](https://github.com/fratei/ha-parcels/issues/21) (M)
 - [More mailbox types](https://github.com/fratei/ha-parcels/issues/22) (M–L)
-- [Estimated dates for undated parcels](https://github.com/fratei/ha-parcels/issues/23) (M)
 - [Translate carrier events](https://github.com/fratei/ha-parcels/issues/24) (S–M)
 - [Recipient check](https://github.com/fratei/ha-parcels/issues/25) (M)
 - [Outgoing parcels](https://github.com/fratei/ha-parcels/issues/26) (M)

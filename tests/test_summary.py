@@ -10,7 +10,16 @@ from homeassistant.util import dt as dt_util
 import pytest
 
 from custom_components.parcels.const import ParcelStatus
-from custom_components.parcels.models import Origin, Parcel, ParcelEvent, Source
+from custom_components.parcels.models import (
+    Origin,
+    Parcel,
+    ParcelEvent,
+    ParcelsData,
+    PickupRule,
+    ReturnEntry,
+    ReturnOrigin,
+    Source,
+)
 from custom_components.parcels.parsers.base import Eta
 from custom_components.parcels.summary import (
     KIND_DELIVERED,
@@ -23,9 +32,13 @@ from custom_components.parcels.summary import (
     count,
     delivered_today,
     in_transit,
+    next_delivery,
     parcel_attributes,
     parcel_title,
+    pickup_deadline,
     placement,
+    return_attributes,
+    returns_waiting,
     window_bounds,
 )
 
@@ -383,3 +396,245 @@ def test_count_lists_matches_newest_first() -> None:
 
     assert [p.id for p in count(parcels, in_transit)] == ["newer", "older"]
     assert [p.id for p in count(parcels, arriving_today, TODAY)] == ["newer"]
+
+
+def expected(
+    parcel_id: str,
+    eta: Eta | None,
+    *,
+    status: ParcelStatus = S.IN_TRANSIT,
+    **origin: Any,
+) -> Parcel:
+    """Return a parcel on its way, expected as ``eta`` says."""
+    return build(
+        step(status, nov(16, 8), eta),
+        parcel_id=parcel_id,
+        **{"merchant": parcel_id.title(), "carrier": "dpd", **origin},
+    )
+
+
+def test_next_delivery_is_the_soonest_expected_day() -> None:
+    """The window's start when there is one; the day's start otherwise."""
+    parcels = [
+        expected("later", Eta(day(19), day(19))),
+        expected("window", Eta(TODAY, TODAY, time(13), time(14))),
+        expected("today", Eta(TODAY, TODAY), merchant="Zalando"),
+        expected("late", Eta(day(15), day(16))),
+    ]
+
+    found = next_delivery(parcels, TODAY)
+
+    assert found is not None
+    assert found.parcel.id == "today"
+    assert found.at == datetime(2026, 11, 17, 0, 0, tzinfo=UTC)
+    assert found.count == 2
+    assert found.text == "Zalando, today"
+    found = next_delivery(parcels[:2], TODAY)
+    assert found is not None
+    assert found.parcel.id == "window"
+    assert found.at == datetime(2026, 11, 17, 13, 0, tzinfo=UTC)
+    assert (found.window_start, found.window_end) == (time(13), time(14))
+    assert found.text == "Window, today 13:00\u201314:00"
+
+
+@pytest.mark.parametrize(
+    ("eta", "text"),
+    [
+        (Eta(day(19), day(21)), "Shop, Thu 19 Nov \u2013 Sat 21 Nov"),
+        (Eta(day(16), day(18)), "Shop, by tomorrow"),
+        (Eta(day(18), day(18), None, time(12)), "Shop, tomorrow by 12:00"),
+        (Eta(day(18), day(18), time(9)), "Shop, tomorrow from 09:00"),
+    ],
+)
+def test_next_delivery_text(eta: Eta, text: str) -> None:
+    """A range, a window's end or its start, as a person would say it."""
+    found = next_delivery([expected("shop", eta)], TODAY)
+
+    assert found is not None
+    assert found.text == text
+    assert found.day == eta.end
+
+
+def test_next_delivery_without_a_date() -> None:
+    """Out for delivery since today counts today; after a missed attempt, the next."""
+    out = build(step(S.OUT_FOR_DELIVERY, nov(17, 8)), parcel_id="out", carrier="dpd")
+    missed = build(
+        ParcelEvent(
+            time=nov(17, 11),
+            source=Source.PARSER,
+            origin="o1",
+            status=S.ATTEMPTED,
+            next_attempt=day(18),
+        ),
+        parcel_id="missed",
+        carrier="ctt",
+        merchant="Loja Exemplo",
+    )
+
+    found = next_delivery([missed], TODAY)
+    assert found is not None
+    assert (found.day, found.text) == (day(18), "Loja Exemplo, tomorrow")
+    found = next_delivery([missed, out], TODAY)
+    assert found is not None
+    assert found.parcel.id == "out"
+
+
+def test_next_delivery_after_a_missed_delivery_out_for_delivery() -> None:
+    """Out for delivery, then missed: the next attempt, without the missed window.
+
+    A later day the carrier gives after the attempt wins over it.
+    """
+    out = step(S.OUT_FOR_DELIVERY, nov(17, 7), Eta(TODAY, TODAY, time(13), time(14)))
+
+    def missed(eta: Eta | None = None) -> Parcel:
+        return build(
+            out,
+            ParcelEvent(
+                time=nov(17, 14),
+                source=Source.PARSER,
+                origin="o1",
+                status=S.ATTEMPTED,
+                next_attempt=day(18),
+                eta=eta,
+            ),
+            parcel_id="missed",
+            carrier="ctt",
+            merchant="Loja Exemplo",
+        )
+
+    assert missed().state.eta == Eta(TODAY, TODAY, time(13), time(14))
+    for today in (TODAY, day(18)):
+        found = next_delivery([missed()], today)
+        assert found is not None
+        assert (found.day, found.window_start, found.window_end) == (
+            day(18),
+            None,
+            None,
+        )
+    found = next_delivery([missed()], TODAY)
+    assert found is not None
+    assert found.text == "Loja Exemplo, tomorrow"
+    assert next_delivery([missed()], day(19)) is None
+    later = next_delivery([missed(Eta(day(19), day(19)))], TODAY)
+    assert later is not None
+    assert later.day == day(19)
+
+
+def test_next_delivery_leaves_private_parcels_out() -> None:
+    """A private parcel is never named: the next delivery is another one, or none."""
+    secret = expected("secret", Eta(TODAY, TODAY))
+    secret.private = True
+    public = expected("public", Eta(day(18), day(18)))
+
+    found = next_delivery([secret, public], TODAY)
+    assert found is not None
+    assert (found.parcel.id, found.count) == ("public", 1)
+    assert next_delivery([secret], TODAY) is None
+
+
+def waiting(parcel_id: str, collect_by: date, **origin: Any) -> Parcel:
+    """Return a parcel waiting at a pickup point until a day."""
+    return build(
+        step(S.IN_TRANSIT, nov(15)),
+        ParcelEvent(
+            time=nov(16, 10),
+            source=Source.PARSER,
+            origin="o1",
+            status=S.READY_FOR_PICKUP,
+            collect_by=collect_by,
+        ),
+        parcel_id=parcel_id,
+        **{"merchant": parcel_id.title(), "carrier": "ctt", **origin},
+    )
+
+
+def test_pickup_deadline_is_the_soonest_day_to_collect() -> None:
+    """The first day to collect from today on; private parcels left out."""
+    soon = waiting("soon", day(18), pickup_point="Papelaria Exemplo, Rua Um 1")
+    later = waiting("later", day(24))
+    past = waiting("past", day(16))
+    secret = waiting("secret", TODAY)
+    secret.private = True
+
+    found = pickup_deadline([later, past, secret, soon], TODAY)
+
+    assert found is not None
+    assert (found.parcel.id, found.day, found.count) == ("soon", day(18), 2)
+    assert found.text == "Soon at Papelaria Exemplo, until tomorrow"
+    assert pickup_deadline([past, secret], TODAY) is None
+
+
+def customer_return(
+    entry_id: str,
+    pickup: date,
+    *,
+    private: bool = False,
+    received: bool = False,
+    picked_up: datetime | None = None,
+    order_numbers: tuple[str, ...] = (),
+) -> ReturnEntry:
+    """Return a customer return whose e-mail gives its pickup day."""
+    origin = ReturnOrigin(
+        message=f"m-{entry_id}",
+        time=nov(15),
+        merchant="Zalando",
+        carrier="ctt",
+        tracking_number="RR123456785PT",
+        pickup=pickup,
+        pickup_rule=PickupRule.EMAIL,
+        received=received,
+        order_numbers=order_numbers,
+    )
+    return ReturnEntry(
+        id=entry_id,
+        created=nov(15),
+        updated=nov(15),
+        origins={origin.message: origin},
+        private=private,
+        picked_up=picked_up,
+    )
+
+
+def test_returns_waiting_until_picked_up() -> None:
+    """Returns whose pickup is to come, soonest first; done or archived ones aren't."""
+    data = ParcelsData()
+    for entry in (
+        customer_return("ret_later", day(20)),
+        customer_return("ret_today", TODAY),
+        customer_return("ret_past", day(16)),
+        customer_return("ret_marked", day(18), picked_up=nov(17)),
+        customer_return("ret_received", day(18), received=True),
+    ):
+        data.returns[entry.id] = entry
+    data.returns["ret_archived"] = customer_return("ret_archived", day(19))
+    data.returns["ret_archived"].archived = nov(17)
+
+    assert [entry.id for entry in returns_waiting(data, TODAY)] == [
+        "ret_today",
+        "ret_later",
+    ]
+
+
+def test_return_attributes_hide_private_returns() -> None:
+    """A private return, or one of a private parcel's order, says only when."""
+    public = customer_return("ret_1", TODAY)
+    assert return_attributes(public, []) == {
+        "id": "ret_1",
+        "day": "2026-11-17",
+        "pickup_day_known": True,
+        "merchant": "Zalando",
+        "carrier": "CTT",
+        "tracking_number": "RR123456785PT",
+    }
+    secret = expected("secret", None)
+    secret.private = True
+    private = {
+        "id": "ret_1",
+        "day": "2026-11-17",
+        "pickup_day_known": True,
+        "private": True,
+    }
+    assert return_attributes(public, [secret]) == private
+    assert (
+        return_attributes(customer_return("ret_1", TODAY, private=True), []) == private
+    )

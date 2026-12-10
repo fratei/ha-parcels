@@ -1,8 +1,9 @@
 /**
  * The parcel filter of the week and list cards: All, Active, Recent (changed or
- * expected this week) or Completed. The choice is kept on the device and
- * shared by the cards on the page.
+ * expected this week), Needs attention or Completed. The choice is kept on the
+ * device and shared by the cards on the page.
  */
+import { needsAttention } from "./attention.ts";
 import { addDays, compareYmd, localDateOf, startOfWeek } from "./dates.ts";
 import { etaRange } from "./parcels.ts";
 import { placeParcel } from "./placement.ts";
@@ -11,14 +12,21 @@ import { isActiveStatus } from "./status.ts";
 import { STRINGS } from "./strings.ts";
 import type { CustomerReturn, Parcel } from "./types.ts";
 
-export const PARCEL_FILTERS = ["all", "active", "recent", "completed"] as const;
+export const PARCEL_FILTERS = ["all", "active", "recent", "attention", "completed"] as const;
 export type ParcelFilter = (typeof PARCEL_FILTERS)[number];
 
 export const FILTER_LABELS: Readonly<Record<ParcelFilter, string>> = {
   all: STRINGS.filterAll,
   active: STRINGS.filterActive,
   recent: STRINGS.filterRecent,
+  attention: STRINGS.filterAttention,
   completed: STRINGS.filterCompleted,
+};
+
+/** What a filter's button explains, for those that need it. */
+export const FILTER_HINTS: Readonly<Partial<Record<ParcelFilter, string>>> = {
+  recent: STRINGS.filterRecentHint,
+  attention: STRINGS.filterAttentionHint,
 };
 
 export const FILTER_KEY = "parcels-filter";
@@ -94,12 +102,15 @@ function isRecent(parcel: Parcel, { today, timeZone }: FilterContext): boolean {
 /**
  * Whether a parcel shows under a filter. Active parcels are on their way;
  * Completed ones were delivered (inferred deliveries too), returned or
- * cancelled.
+ * cancelled; those that need attention are late, past their delivery window,
+ * without news for days or delayed.
  */
 export function matchesFilter(parcel: Parcel, filter: ParcelFilter, context: FilterContext): boolean {
   switch (filter) {
     case "active":
       return isActiveStatus(parcel.status);
+    case "attention":
+      return needsAttention(parcel, context);
     case "completed":
       return !isActiveStatus(parcel.status);
     case "recent":
@@ -111,7 +122,8 @@ export function matchesFilter(parcel: Parcel, filter: ParcelFilter, context: Fil
 
 /**
  * Whether a customer return shows under a filter: Active until it's picked up,
- * then Completed; Recent when its day is in the current week.
+ * then Completed; Recent when its day is in the current week. None needs
+ * attention.
  */
 export function matchesReturnFilter(
   ret: CustomerReturn,
@@ -123,6 +135,8 @@ export function matchesReturnFilter(
       return !isReturnDone(ret, today);
     case "completed":
       return isReturnDone(ret, today);
+    case "attention":
+      return false;
     case "recent": {
       const monday = startOfWeek(today);
       return compareYmd(ret.day, monday) >= 0 && compareYmd(ret.day, addDays(monday, 6)) <= 0;

@@ -19,12 +19,17 @@ from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant.common import MockConfigEntry, get_scheduled_timer_handles
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    get_scheduled_timer_handles,
+)
 
 from custom_components.parcels.const import (
     CONF_OWNER,
     DOMAIN,
     EVENT_DELIVERED,
+    EVENT_ETA_CHANGED,
     EVENT_PARCEL_ADDED,
     EVENT_STATUS_CHANGED,
     PERSISTENT_NOTIFICATION_ID,
@@ -2516,3 +2521,162 @@ async def test_relist_survives_a_restart(hass: HomeAssistant) -> None:
     assert client.syncs == [None, None]
     assert RELIST_KEY not in engine.data.engine
     assert len(engine.data.parcels) == 1
+
+
+def _listen_eta(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Record the parcels_eta_changed events, in order."""
+    fired: list[dict[str, Any]] = []
+
+    @callback
+    def record(event: Event) -> None:
+        fired.append(dict(event.data))
+
+    hass.bus.async_listen(EVENT_ETA_CHANGED, record)
+    return fired
+
+
+def _days(
+    start: int, end: int | None = None, window: tuple[int, int] | None = None
+) -> Eta:
+    """Return an expected date in November 2026, with a window in hours."""
+    first, last = date(2026, 11, start), date(2026, 11, end or start)
+    if window is None:
+        return Eta(first, last)
+    return Eta(first, last, time(window[0]), time(window[1]))
+
+
+ETA_KEYS = (
+    "eta_start",
+    "eta_end",
+    "window_start",
+    "window_end",
+    "previous_eta_start",
+    "previous_eta_end",
+    "previous_window_start",
+    "previous_window_end",
+)
+
+
+def _etas(fired: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return [tuple(event[key] for key in ETA_KEYS) for event in fired]
+
+
+async def test_a_new_expected_date_is_told(hass: HomeAssistant) -> None:
+    """A parcel's first date isn't a change; a new date or window is."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen_eta(hass)
+    number = {"carrier": "ctt", "number": "RR482915732PT"}
+
+    _read(engine, "msg:one#0", 5, eta=_days(18), **number)
+    await hass.async_block_till_done()
+    assert fired == []
+
+    _read(
+        engine,
+        "msg:two#0",
+        1,
+        MailKind.IN_TRANSIT,
+        eta=_days(19, window=(9, 12)),
+        **number,
+    )
+    await hass.async_block_till_done()
+
+    parcel = _holder(engine, "msg:two#0")
+    [event] = fired
+    assert {
+        key: event[key] for key in ("parcel_id", "status", "merchant", "carrier")
+    } == {
+        "parcel_id": parcel.id,
+        "status": "in_transit",
+        "merchant": "Loja Exemplo",
+        "carrier": "ctt",
+    }
+    assert _etas(fired) == [
+        (
+            "2026-11-19",
+            "2026-11-19",
+            "09:00",
+            "12:00",
+            "2026-11-18",
+            "2026-11-18",
+            None,
+            None,
+        )
+    ]
+
+
+async def test_expected_date_changes_are_throttled(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Changes within ten minutes of a told one are told once, when they're up."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen_eta(hass)
+    number = {"carrier": "ctt", "number": "RR482915732PT"}
+    _read(engine, "msg:one#0", 5, eta=_days(18), **number)
+    _read(engine, "msg:two#0", 1, eta=_days(19), **number)
+    await hass.async_block_till_done()
+    assert len(fired) == 1
+
+    freezer.tick(timedelta(minutes=2))
+    _read(engine, "msg:three#0", 0.5, eta=_days(20), **number)
+    freezer.tick(timedelta(minutes=3))
+    _read(engine, "msg:four#0", 0.25, eta=_days(21, window=(14, 16)), **number)
+    await hass.async_block_till_done()
+    assert len(fired) == 1
+
+    freezer.tick(timedelta(minutes=5, seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert _etas(fired)[1:] == [
+        (
+            "2026-11-21",
+            "2026-11-21",
+            "14:00",
+            "16:00",
+            "2026-11-19",
+            "2026-11-19",
+            None,
+            None,
+        )
+    ]
+    freezer.tick(timedelta(minutes=30))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(fired) == 2
+
+
+async def test_old_news_changes_no_date_out_loud(hass: HomeAssistant) -> None:
+    """A date from news over a day old, or of a delivered parcel, isn't told."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen_eta(hass)
+    number = {"carrier": "ctt", "number": "RR482915732PT"}
+
+    _read(engine, "msg:old#0", 50, eta=_days(15), **number)
+    _read(engine, "msg:older#0", 30, eta=_days(16), **number)
+    _read(engine, "msg:done#0", 1, MailKind.DELIVERED, **number)
+    await hass.async_block_till_done()
+
+    assert fired == []
+
+
+async def test_a_private_parcels_new_date_names_nothing(hass: HomeAssistant) -> None:
+    """As the other events, a private parcel's tells no shop or number."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    number = {"carrier": "ctt", "number": "RR482915732PT"}
+    _read(engine, "msg:one#0", 5, eta=_days(18), **number)
+    engine.update(_holder(engine, "msg:one#0").id, {"private": True})
+    await hass.async_block_till_done()
+    fired = _listen_eta(hass)
+
+    _read(engine, "msg:two#0", 1, eta=_days(19), **number)
+    await hass.async_block_till_done()
+
+    [event] = fired
+    assert event["private"] is True
+    assert "merchant" not in event
+    assert "tracking_number" not in event

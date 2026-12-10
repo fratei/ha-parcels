@@ -2,7 +2,15 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { classMap } from "lit/directives/class-map.js";
 import { styleMap } from "lit/directives/style-map.js";
-import { chipMeta, chipPin, describeParcel, itemsSummary, lateText, sellerLine, sellerName } from "./describe.ts";
+import {
+  attentionText,
+  chipMeta,
+  chipPin,
+  describeParcel,
+  itemsSummary,
+  sellerLine,
+  sellerName,
+} from "./describe.ts";
 import type { LocaleOptions } from "./format.ts";
 import { boxParcel } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
@@ -22,6 +30,8 @@ export interface ChipOptions {
   showStatus?: boolean;
   /** Show the dates of a span over several days (the stacked week). */
   showRange?: boolean;
+  /** Show the estimated delivery of a parcel without an expected day (the list card). */
+  showEstimate?: boolean;
   /** The packages of a shipment shown as one box, the parcel among them; absent when alone. */
   members?: readonly Parcel[];
   /** "Possibly: …", shown instead of "Items not known yet" when a suggestion names candidates. */
@@ -178,7 +188,8 @@ const BLANK = "\u00a0";
 
 /**
  * A parcel coloured by its status, on three lines: the seller; the carrier,
- * window and PIN; the items. Then the "AI" badge, a lock when private, a hint
+ * window and PIN; the items. Above them, why it needs attention, when it
+ * does ("Late · expected Tue 14"). Then the "AI" badge, a lock when private, a hint
  * when only the details hold a PIN and the auto-merge and inferred-delivery
  * notes, and the note of a package the shop shipped without a tracking
  * number. Packages of one shipment show as one
@@ -210,11 +221,13 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
     count: members.length,
     showStatus: options.showStatus,
     showRange: options.showRange,
+    showEstimate: options.showEstimate,
   });
-  const late = lateText(placement, locale);
+  const flag = attentionText(parcel, placement, locale);
   const classes = {
     chip: true,
-    late: late !== null,
+    late: placement?.kind === "late",
+    attention: flag !== null,
     "cont-before": options.continuesBefore === true,
     "cont-after": options.continuesAfter === true,
     returned: parcel.status === "returned",
@@ -225,7 +238,7 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
     ${options.continuesBefore ? html`<span class="cont">‹</span>` : nothing}
     ${parcel.status === "delivered" ? html`<span class="check">✓</span>` : nothing}
     <span class="chip-text">
-      ${late ? html`<span class="chip-late">${late}</span>` : nothing}
+      ${flag ? html`<span class="chip-flag">${flag}</span>` : nothing}
       <span class=${classMap({ "chip-title": true, unknown: !parcel.restricted && sellerName(parcel) === null })}
         >${sellerLine(parcel)}</span
       >

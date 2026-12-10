@@ -47,6 +47,7 @@ from .const import (
     CONF_AI_MODE,
     CONF_AI_TASK,
     CONF_ARCHIVE_DAYS,
+    CONF_ATTENTION_ALERTS,
     CONF_COLLAPSE_THRESHOLD,
     CONF_CUTOFF_TIME,
     CONF_ENTRY_TYPE,
@@ -73,6 +74,7 @@ from .const import (
     CONF_TEST_MODE,
     DEFAULT_AI_MODE,
     DEFAULT_ARCHIVE_DAYS,
+    DEFAULT_ATTENTION_ALERTS,
     DEFAULT_COLLAPSE_THRESHOLD,
     DEFAULT_CUTOFF_TIME,
     DEFAULT_INTERVAL_MINUTES,
@@ -133,6 +135,7 @@ HUB_DEFAULTS: dict[str, Any] = {
     CONF_COLLAPSE_THRESHOLD: DEFAULT_COLLAPSE_THRESHOLD,
     CONF_ITEM_NAMES: DEFAULT_ITEM_NAMES,
     CONF_PIN_ON_LOCK_SCREEN: DEFAULT_PIN_ON_LOCK_SCREEN,
+    CONF_ATTENTION_ALERTS: DEFAULT_ATTENTION_ALERTS,
     CONF_SEVENTEENTRACK: DEFAULT_SEVENTEENTRACK,
     CONF_TEST_MODE: False,
     CONF_ARCHIVE_DAYS: DEFAULT_ARCHIVE_DAYS,
@@ -211,6 +214,9 @@ HUB_SCHEMA = probatio.Schema(
         ): BooleanSelector(),
         probatio.Required(
             CONF_PIN_ON_LOCK_SCREEN, default=DEFAULT_PIN_ON_LOCK_SCREEN
+        ): BooleanSelector(),
+        probatio.Required(
+            CONF_ATTENTION_ALERTS, default=DEFAULT_ATTENTION_ALERTS
         ): BooleanSelector(),
         probatio.Required(
             CONF_SEVENTEENTRACK, default=DEFAULT_SEVENTEENTRACK
@@ -502,6 +508,9 @@ class HubOptionsFlow(OptionsFlow):
             CONF_COLLAPSE_THRESHOLD: int(user_input[CONF_COLLAPSE_THRESHOLD]),
             CONF_ITEM_NAMES: bool(user_input[CONF_ITEM_NAMES]),
             CONF_PIN_ON_LOCK_SCREEN: bool(user_input[CONF_PIN_ON_LOCK_SCREEN]),
+            CONF_ATTENTION_ALERTS: bool(
+                user_input.get(CONF_ATTENTION_ALERTS, DEFAULT_ATTENTION_ALERTS)
+            ),
             CONF_SEVENTEENTRACK: bool(user_input[CONF_SEVENTEENTRACK]),
             CONF_TEST_MODE: test_mode,
             CONF_ARCHIVE_DAYS: int(user_input[CONF_ARCHIVE_DAYS]),

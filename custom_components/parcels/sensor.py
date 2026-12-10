@@ -1,10 +1,16 @@
-"""Sensors of Parcels: parcel counts, the AI queue and mailbox syncs."""
+"""Sensors of Parcels: parcel counts, the next delivery, the soonest pickup
+deadline, the returns waiting, the AI queue and mailbox syncs.
+
+None of them shows item names, PINs or estimates (see :mod:`.estimates`). The
+next delivery and the pickup deadline leave private parcels out; the other
+lists show them without what they are.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -23,9 +29,10 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import summary
 from .const import CONF_ENTRY_TYPE, ENTRY_TYPE_MAILBOX, SIGNAL_AI_UPDATED
 from .coordinator import MailboxCoordinator
+from .customer_returns import linked_parcels, order_index
 from .engine import MailboxRuntime, ParcelsEngine
 from .entity import ParcelsEntity, mailbox_device_info
-from .models import Parcel
+from .models import Parcel, ReturnEntry, time_to_str
 
 PARALLEL_UPDATES = 0
 
@@ -94,6 +101,9 @@ async def async_setup_entry(
     async_add_entities(
         [
             *(ParcelCountSensor(engine, description) for description in COUNT_SENSORS),
+            NextDeliverySensor(engine),
+            PickupDeadlineSensor(engine),
+            ReturnsWaitingSensor(engine),
             AIQueueSensor(engine),
         ]
     )
@@ -136,6 +146,152 @@ class ParcelCountSensor(ParcelsEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the parcels, without item names."""
         return {"parcels": [summary.parcel_attributes(p) for p in self._parcels]}
+
+
+class _ComputedSensor(ParcelsEntity, SensorEntity):
+    """A sensor worked out again from the parcels at each change, and at midnight."""
+
+    @callback
+    def _async_compute(self) -> None:
+        raise NotImplementedError
+
+    async def async_added_to_hass(self) -> None:
+        """Work it out before the first state is written."""
+        self._async_compute()
+        await super().async_added_to_hass()
+
+    @callback
+    def _async_data_updated(self) -> None:
+        self._async_compute()
+        super()._async_data_updated()
+
+
+class NextDeliverySensor(_ComputedSensor):
+    """When the next parcel is expected: its window's start, or its day's.
+
+    Its text, such as "Zalando, today 13:00-14:00", and the parcel are in
+    attributes, for widgets, watches and automations.
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _unrecorded_attributes = frozenset({"parcel", "text"})
+
+    def __init__(self, engine: ParcelsEngine) -> None:
+        """Initialise the sensor."""
+        super().__init__(engine, "next_delivery")
+        self._next: summary.NextDelivery | None = None
+
+    @callback
+    def _async_compute(self) -> None:
+        self._next = summary.next_delivery(
+            self.engine.visible_parcels(), summary.today()
+        )
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return when the next parcel is expected."""
+        return self._next.at if self._next is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the text, the day and window, and the parcel."""
+        found = self._next
+        if found is None:
+            return {
+                "text": None,
+                "day": None,
+                "all_day": None,
+                "window_start": None,
+                "window_end": None,
+                "count": 0,
+                "parcel": None,
+            }
+        return {
+            "text": found.text,
+            "day": found.day.isoformat(),
+            "all_day": found.window_start is None,
+            "window_start": time_to_str(found.window_start),
+            "window_end": time_to_str(found.window_end),
+            "count": found.count,
+            "parcel": summary.parcel_attributes(found.parcel),
+        }
+
+
+class PickupDeadlineSensor(_ComputedSensor):
+    """The last day to collect the parcel whose deadline comes first."""
+
+    _attr_device_class = SensorDeviceClass.DATE
+    _unrecorded_attributes = frozenset({"parcel", "text", "pickup_point"})
+
+    def __init__(self, engine: ParcelsEngine) -> None:
+        """Initialise the sensor."""
+        super().__init__(engine, "pickup_deadline")
+        self._deadline: summary.PickupDeadline | None = None
+        self._today = summary.today()
+
+    @callback
+    def _async_compute(self) -> None:
+        self._today = summary.today()
+        self._deadline = summary.pickup_deadline(
+            self.engine.visible_parcels(), self._today
+        )
+
+    @property
+    def native_value(self) -> date | None:
+        """Return the last day to collect it."""
+        return self._deadline.day if self._deadline is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the text, the days left, the pickup point and the parcel."""
+        found = self._deadline
+        if found is None:
+            return {
+                "text": None,
+                "days_left": None,
+                "pickup_point": None,
+                "count": 0,
+                "parcel": None,
+            }
+        return {
+            "text": found.text,
+            "days_left": (found.day - self._today).days,
+            "pickup_point": found.parcel.state.pickup_point,
+            "count": found.count,
+            "parcel": summary.parcel_attributes(found.parcel),
+        }
+
+
+class ReturnsWaitingSensor(_ComputedSensor):
+    """How many customer returns wait for their pickup; they're in an attribute."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _unrecorded_attributes = frozenset({"returns"})
+
+    def __init__(self, engine: ParcelsEngine) -> None:
+        """Initialise the sensor."""
+        super().__init__(engine, "returns_waiting")
+        self._returns: list[dict[str, Any]] = []
+
+    @callback
+    def _async_compute(self) -> None:
+        data = self.engine.data
+        waiting: list[ReturnEntry] = summary.returns_waiting(data, summary.today())
+        index = order_index(data) if waiting else {}
+        self._returns = [
+            summary.return_attributes(entry, linked_parcels(entry, index))
+            for entry in waiting
+        ]
+
+    @property
+    def native_value(self) -> int:
+        """Return the number of returns waiting."""
+        return len(self._returns)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the returns, without item names."""
+        return {"returns": self._returns}
 
 
 class AIQueueSensor(ParcelsEntity, SensorEntity):

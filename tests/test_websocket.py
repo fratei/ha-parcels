@@ -26,6 +26,7 @@ from pytest_homeassistant.common import (
 )
 from pytest_homeassistant.typing import MockHAClientWebSocket, WebSocketGenerator
 
+from custom_components.parcels.attention import REASON_LATE, REASON_STUCK, Concern
 from custom_components.parcels.const import (
     DOMAIN,
     EVENT_DELIVERED,
@@ -46,6 +47,7 @@ from custom_components.parcels.dedup import (
     apply_contribution,
 )
 from custom_components.parcels.engine import RELIST_KEY, ParcelsEngine
+from custom_components.parcels.estimates import Estimate
 from custom_components.parcels.mail.errors import MailError, MailServerError
 from custom_components.parcels.models import (
     FINAL_ATTEMPTS,
@@ -55,6 +57,7 @@ from custom_components.parcels.models import (
     MessageRecord,
     MessageState,
     Origin,
+    Parcel,
     ParcelEvent,
     PickupRule,
     ReturnEntry,
@@ -72,6 +75,7 @@ from custom_components.parcels.views import (
     Viewer,
     async_viewer,
     mailbox_owner,
+    parcel_json,
     viewer_for,
 )
 from custom_components.parcels.websocket import OVERRIDES_SCHEMA, UPDATE_DELAY
@@ -2631,3 +2635,88 @@ async def test_mailbox_owner(
     assert mailbox_owner(hass, replace(item, owner="person.nobody")) == ADDRESS
     assert mailbox_owner(hass, replace(item, owner=None, mailbox="gone")) is None
     assert mailbox_owner(hass, replace(item, owner=None, mailbox=None)) is None
+
+
+def test_attention_and_estimate_for_whoever_may_see_the_parcel() -> None:
+    """Whoever may not see a private parcel learns only that it's late."""
+    parcel = Parcel(
+        id="p_private",
+        created=datetime(2026, 11, 2, tzinfo=UTC),
+        updated=datetime(2026, 11, 2, tzinfo=UTC),
+        origins={
+            "o1": Origin(
+                id="o1",
+                source=Source.PARSER,
+                time=datetime(2026, 11, 2, tzinfo=UTC),
+                carrier="ctt",
+                tracking_number=CTT_NUMBER,
+                owners=(OWNER,),
+            )
+        },
+        private=True,
+    )
+    news = datetime(2026, 11, 9, 18, tzinfo=UTC)
+    attention = [
+        Concern(
+            REASON_LATE, "late:2026-11-16", fresh=True, expected=date(2026, 11, 16)
+        ),
+        Concern(REASON_STUCK, "stuck:x", fresh=True, days=5, last_news=news),
+    ]
+    estimate = Estimate(
+        date(2026, 11, 18), date(2026, 11, 19), 1, 2, 5, "shipped", "carrier"
+    )
+    late = {
+        "reason": "late",
+        "expected": "2026-11-16",
+        "since": False,
+        "days": None,
+        "last_news": None,
+        "window_start": None,
+        "window_end": None,
+        "at": None,
+    }
+
+    owner = Viewer(is_admin=False, persons=frozenset({OWNER}))
+    shown = parcel_json(parcel, owner, attention=attention, estimate=estimate)
+    assert shown["attention"] == [
+        late,
+        {
+            **late,
+            "reason": "stuck",
+            "expected": None,
+            "days": 5,
+            "last_news": news.isoformat(),
+        },
+    ]
+    assert shown["estimate"] == {
+        "start": "2026-11-18",
+        "end": "2026-11-19",
+        "low": 1,
+        "high": 2,
+        "samples": 5,
+        "basis": "shipped",
+        "scope": "carrier",
+    }
+
+    other = Viewer(is_admin=False, persons=frozenset({OTHER_OWNER}))
+    hidden = parcel_json(parcel, other, attention=attention, estimate=estimate)
+    assert hidden["attention"] == [late]
+    assert hidden["estimate"] is None
+
+
+async def test_list_says_which_parcels_need_attention(
+    hass: HomeAssistant, engine: ParcelsEngine, ws: MockHAClientWebSocket
+) -> None:
+    """A parcel expected by yesterday is late on the page."""
+    (parcel_id,) = engine.data.parcels
+    await call(
+        hass,
+        "update",
+        {"parcel_id": parcel_id, "eta_start": "2026-11-15", "eta_end": "2026-11-16"},
+    )
+
+    listed = {p["id"]: p for p in (await result(ws, "parcels/list"))["parcels"]}
+    assert [concern["reason"] for concern in listed[parcel_id]["attention"]] == ["late"]
+    assert listed[parcel_id]["attention"][0]["expected"] == "2026-11-16"
+    shown = await result(ws, "parcels/get", parcel_id=parcel_id)
+    assert shown["parcel"]["attention"] == listed[parcel_id]["attention"]

@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import {
   FILTER_EVENT,
   matchesFilter,
+  matchesReturnFilter,
   readFilter,
   saveFilter,
   type FilterContext,
@@ -62,6 +63,31 @@ describe("matchesFilter", () => {
       }),
       ["changed", "mondayMorning", "overlapping", "lastDay", "deliveredNow"],
     );
+  });
+
+  test("shows the parcels that need attention, late ones too, and no return", () => {
+    const stuck = {
+      reason: "stuck",
+      expected: null,
+      since: false,
+      days: 5,
+      last_news: null,
+      window_start: null,
+      window_end: null,
+      at: null,
+    } as const;
+    assert.deepEqual(
+      shown("attention", {
+        ...PARCELS,
+        stuck: { status: "in_transit", attention: [stuck] },
+        late: { eta_start: "2026-07-13", eta_end: "2026-07-14" },
+        lateArchived: { eta_start: "2026-07-13", eta_end: "2026-07-14", archived: true },
+        today: { eta_start: "2026-07-15", eta_end: "2026-07-15" },
+      }),
+      ["stuck", "late"],
+    );
+    const ret = { id: "r1", day: "2026-07-15" } as Parameters<typeof matchesReturnFilter>[0];
+    assert.equal(matchesReturnFilter(ret, "attention", CONTEXT), false);
   });
 
   test("keeps late parcels, which the week shows today", () => {

@@ -392,7 +392,7 @@ export const chipStyles = css`
     flex-direction: column;
     min-width: 0;
   }
-  .chip-late,
+  .chip-flag,
   .chip-title,
   .chip-meta,
   .chip-items {
@@ -400,8 +400,11 @@ export const chipStyles = css`
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* "Late · expected Tue 14", in a red that keeps 4.5:1 on every chip colour, light or dark. */
-  .chip-late {
+  /*
+   * Why it needs attention ("Late · expected Tue 14"), in a red that keeps
+   * 4.5:1 on every chip colour, light or dark.
+   */
+  .chip-flag {
     font-size: 0.75rem;
     font-weight: 600;
     line-height: 1.3;

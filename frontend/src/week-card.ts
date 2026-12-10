@@ -12,16 +12,16 @@ import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import "./add-dialog.ts";
 import type { ParcelsAddDialog } from "./add-dialog.ts";
+import { attentionCount } from "./attention.ts";
 import { ParcelsChipCard } from "./base-card.ts";
 import { renderChip, renderReturnChip } from "./chip.ts";
 import { cardTitle, weekCardConfig, type WeekCardConfig } from "./config.ts";
 import { addDays, startOfWeek } from "./dates.ts";
-import { FILTER_LABELS, PARCEL_FILTERS, type ParcelFilter } from "./filter.ts";
+import { FILTER_HINTS, FILTER_LABELS, PARCEL_FILTERS, type ParcelFilter } from "./filter.ts";
 import { RANGE_FORMAT, formatDate, formatDateRange } from "./format.ts";
 import {
   isLateItem,
   itemKey,
-  lateItems,
   layoutWeek,
   type LayoutItem,
   type WeekItem,
@@ -77,7 +77,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       .attention .link-btn:first-child {
         margin-inline-start: -4px;
       }
-      .attention .late-link,
+      .attention .attention-link,
       .day.late-group .day-label {
         /* As the chips' "Late" line: at least 4.5:1, light and dark. */
         color: color-mix(in srgb, var(--error-color, #db4437) 40%, var(--primary-text-color, #212121));
@@ -276,7 +276,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
     filter: ParcelFilter;
     layout: WeekLayout;
   } | null = null;
-  private _lateCache: { snapshot: Snapshot; filter: ParcelFilter; count: number } | null = null;
+  private _attentionCache: { snapshot: Snapshot; count: number } | null = null;
 
   constructor() {
     super();
@@ -454,25 +454,26 @@ export class ParcelsWeekCard extends ParcelsChipCard {
   }
 
   /**
-   * "2 late · 1 to review" under the title, each a link; nothing when there's
-   * neither. Anyone but an administrator reviews only possible duplicates.
+   * "2 need attention · 1 to review" under the title, each a link; nothing
+   * when there's neither. Anyone but an administrator reviews only possible
+   * duplicates.
    */
   private _renderAttention(snapshot: Snapshot): TemplateResult | typeof nothing {
-    const late = this._lateCount(snapshot);
+    const count = this._attentionCount(snapshot);
     const review = snapshot.settings.user_is_admin
       ? reviewCount(snapshot)
       : snapshot.merge_suggestions.length;
-    if (late === 0 && review === 0) {
+    if (count === 0 && review === 0) {
       return nothing;
     }
-    const lateLink = late
+    const attentionLink = count
       ? html`<button
           type="button"
-          class="link-btn late-link"
-          title=${STRINGS.attentionLateLabel}
-          @click=${this._showLate}
+          class="link-btn attention-link"
+          title=${STRINGS.attentionLabel}
+          @click=${this._showAttention}
         >
-          ${fmt(STRINGS.attentionLate, { count: late })}
+          ${count === 1 ? STRINGS.attentionOne : fmt(STRINGS.attentionMany, { count })}
         </button>`
       : nothing;
     const reviewLink = review
@@ -485,28 +486,34 @@ export class ParcelsWeekCard extends ParcelsChipCard {
           ${review === 1 ? STRINGS.attentionReviewOne : fmt(STRINGS.attentionReview, { count: review })}
         </button>`
       : nothing;
-    const separator = late && review ? html`<span aria-hidden="true"> · </span>` : nothing;
-    return html`<p class="attention">${lateLink}${separator}${reviewLink}</p>`;
+    const separator = count && review ? html`<span aria-hidden="true"> · </span>` : nothing;
+    return html`<p class="attention">${attentionLink}${separator}${reviewLink}</p>`;
   }
 
-  /** The late parcels the chosen filter shows, a box counting once, as today's column has them. */
-  private _lateCount(snapshot: Snapshot): number {
-    const filter = this._filter;
-    const cache = this._lateCache;
-    if (cache && cache.snapshot === snapshot && cache.filter === filter) {
+  /**
+   * The parcels that need attention, whatever the filter shows, a shipment's
+   * packages counting once.
+   */
+  private _attentionCount(snapshot: Snapshot): number {
+    const cache = this._attentionCache;
+    if (cache && cache.snapshot === snapshot) {
       return cache.count;
     }
     const context = { today: snapshot.settings.today, timeZone: snapshot.settings.time_zone };
-    const count = lateItems(this.filterParcels(snapshot, snapshot.parcels), context).length;
-    this._lateCache = { snapshot, filter, count };
+    const count = attentionCount(snapshot.parcels, context);
+    this._attentionCache = { snapshot, count };
     return count;
   }
 
-  /** Back to this week, to the first late parcel at the top of today. */
-  private _showLate(): void {
+  /**
+   * Needs attention for every card on the page, back to this week, at the
+   * first such parcel: the late ones are at the top of today.
+   */
+  private _showAttention(): void {
+    this.setFilter("attention");
     this._thisWeek();
     void this.updateComplete.then(() => {
-      const chip = this.renderRoot.querySelector<HTMLElement>(".chip.late");
+      const chip = this.renderRoot.querySelector<HTMLElement>(".chip.attention");
       chip?.scrollIntoView?.({ block: "nearest" });
       chip?.querySelector<HTMLElement>("button.chip-main")?.focus({ preventScroll: true });
     });
@@ -653,7 +660,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
     });
   }
 
-  /** All, Active, Recent or Completed; the choice is kept on this device. */
+  /** All, Active, Recent, Needs attention or Completed; the choice is kept on this device. */
   private _renderFilters(): TemplateResult {
     return html`<div class="filters" role="group" aria-label=${STRINGS.filterLabel}>
       ${PARCEL_FILTERS.map(
@@ -662,7 +669,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
             type="button"
             class="filter-btn"
             aria-pressed=${this._filter === filter ? "true" : "false"}
-            title=${filter === "recent" ? STRINGS.filterRecentHint : nothing}
+            title=${FILTER_HINTS[filter] ?? nothing}
             @click=${() => this.setFilter(filter)}
           >
             ${FILTER_LABELS[filter]}

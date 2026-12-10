@@ -7,7 +7,7 @@ import type { TemplateResult } from "lit";
 
 import { ParcelsDetailsDialog, type DetailsOpenOptions } from "../src/details-dialog.ts";
 import { normalizeDetails, normalizeSnapshot } from "../src/normalize.ts";
-import type { Parcel, ParcelDetails, Snapshot } from "../src/types.ts";
+import type { Concern, Estimate, Parcel, ParcelDetails, Snapshot } from "../src/types.ts";
 import { flush, makeParcel } from "./helpers.ts";
 import { listener, renderText } from "./render.ts";
 
@@ -464,5 +464,69 @@ describe("a package the shop shipped without a tracking number", () => {
       mode: "view",
       focused: ["dialog [data-autofocus]"],
     });
+  });
+});
+
+function concern(overrides: Partial<Concern>): Concern {
+  return {
+    reason: "late",
+    expected: null,
+    since: false,
+    days: null,
+    last_news: null,
+    window_start: null,
+    window_end: null,
+    at: null,
+    ...overrides,
+  };
+}
+
+describe("a parcel that needs attention", () => {
+  test("says why in its details, each reason", () => {
+    const parcel = makeParcel({
+      id: "p1",
+      merchant: "Example Shop",
+      eta_start: "2030-03-04",
+      eta_end: "2030-03-04",
+      attention: [
+        concern({ reason: "late", expected: "2030-03-04" }),
+        concern({ reason: "delayed", at: "2030-03-04T09:15:00+00:00" }),
+      ],
+    });
+    const html = renderText(dialog(parcel)._renderView(parcel));
+    assert.match(
+      html,
+      /data-attention>.*It was expected Mon, Mar 4, 2030 and isn't delivered yet\. The carrier said it's delayed \(Mon, Mar 4 at 9:15\sAM\)\./su,
+    );
+    const quiet = makeParcel({ id: "p1", attention: [concern({ reason: "stuck", days: 5, last_news: "2030-02-26T10:00:00+00:00" })] });
+    assert.match(
+      renderText(dialog(quiet)._renderView(quiet)),
+      /No news for 5 working days: the last came Tue, Feb 26 at 10:00\sAM\. The carrier's tracking may know more\./u,
+    );
+    assert.doesNotMatch(renderText(dialog(MARKED)._renderView(MARKED)), /data-attention/);
+  });
+});
+
+describe("an estimated delivery", () => {
+  const estimate: Estimate = { start: "2030-03-07", end: "2030-03-08", low: 2, high: 4, samples: 6, basis: "shipped", scope: "shop_carrier" };
+
+  test("is the Expected row, labelled and explained, while there's no expected day", () => {
+    const parcel = makeParcel({ id: "p1", merchant: "Example Shop", carrier: "dpd", estimate });
+    const html = renderText(dialog(parcel)._renderView(parcel));
+    assert.match(html, /<dt>Expected<\/dt><dd>Estimated Thu, Mar 7 – Fri, Mar 8, 2030 /);
+    assert.match(
+      html,
+      /data-estimate-reason>From 6 earlier deliveries by DPD from this shop, which mostly took 2–4 working days after shipping\.</,
+    );
+    const ordered = { ...parcel, estimate: { ...estimate, low: 3, high: 3, basis: "ordered", scope: "shop" } } as Parcel;
+    assert.match(
+      renderText(dialog(ordered)._renderView(ordered)),
+      /From 6 earlier deliveries from this shop, which mostly took 3 working days after the order\./,
+    );
+  });
+
+  test("gives way to an expected day", () => {
+    const parcel = makeParcel({ id: "p1", estimate, eta_start: "2030-03-09", eta_end: "2030-03-09" });
+    assert.doesNotMatch(renderText(dialog(parcel)._renderView(parcel)), /Estimated/);
   });
 });

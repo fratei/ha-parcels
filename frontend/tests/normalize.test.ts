@@ -239,8 +239,81 @@ describe("normalizeParcel", () => {
       amazon_tracking: { delivered: "2026-07-14T09:27:00+00:00", timeless: true, place: "Vila Exemplo" },
       awaiting_number: true,
       order_link: "https://shop.example.com/order/1?customer=2",
+      attention: [
+        {
+          reason: "late",
+          expected: "2026-07-13",
+          since: false,
+          days: null,
+          last_news: null,
+          window_start: null,
+          window_end: null,
+          at: null,
+        },
+        {
+          reason: "stuck",
+          expected: null,
+          since: false,
+          days: 5,
+          last_news: "2026-07-07T09:00:00+00:00",
+          window_start: null,
+          window_end: null,
+          at: null,
+        },
+      ],
+      estimate: { start: "2026-07-16", end: "2026-07-17", low: 2, high: 3, samples: 6, basis: "shipped", scope: "carrier" },
     });
     assert.deepEqual(normalizeParcel(JSON.parse(JSON.stringify(parcel))), parcel);
+  });
+
+  test("reads why a parcel needs attention, and its estimate, defensively", () => {
+    const parcel = normalizeParcel({
+      id: "p1",
+      attention: [
+        { reason: "window_missed", window_start: "13:00", window_end: "14:00", since: "yes", days: -1 },
+        { reason: "lost" },
+        "late",
+        { reason: "late", expected: "yesterday", since: true, days: 2.5 },
+      ],
+      estimate: { start: "2026-07-16", end: "2026-07-15", low: 2, high: 3, samples: 6, basis: "shipped", scope: "carrier" },
+    });
+    assert.ok(parcel);
+    assert.deepEqual(parcel.attention, [
+      {
+        reason: "window_missed",
+        expected: null,
+        since: false,
+        days: null,
+        last_news: null,
+        window_start: "13:00",
+        window_end: "14:00",
+        at: null,
+      },
+      {
+        reason: "late",
+        expected: null,
+        since: true,
+        days: null,
+        last_news: null,
+        window_start: null,
+        window_end: null,
+        at: null,
+      },
+    ]);
+    assert.equal(parcel.estimate, null);
+    const good = { start: "2026-07-16", end: "2026-07-17", low: 2, high: 3, samples: 6, basis: "ordered", scope: "shop" };
+    assert.deepEqual(normalizeParcel({ id: "p1", estimate: good })?.estimate, good);
+    for (const bad of [
+      { ...good, basis: "guessed" },
+      { ...good, scope: "everyone" },
+      { ...good, low: 4 },
+      { ...good, high: -1 },
+      { ...good, start: "soon" },
+      "2026-07-16",
+    ]) {
+      assert.equal(normalizeParcel({ id: "p1", estimate: bad })?.estimate, null, JSON.stringify(bad));
+    }
+    assert.deepEqual(normalizeParcel({ id: "p1", attention: "late" })?.attention, []);
   });
 
   test("reads who told about a parcel defensively", () => {

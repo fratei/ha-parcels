@@ -30,6 +30,7 @@ from homeassistant.auth.models import User
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .attention import REASON_LATE, REASON_WINDOW, Concern, concerns
 from .awaiting import awaiting_number, parcel_order_link
 from .const import CARRIER_NAMES, CONF_DASHBOARD_PATH, CONF_SEVENTEENTRACK
 from .customer_returns import linked_parcels, order_index
@@ -49,6 +50,7 @@ from .dedup import (
     shipped_at,
     split_problem,
 )
+from .estimates import Estimate, Estimator
 from .models import (
     FILL_ORIGIN_SUFFIX,
     FilteredItem,
@@ -63,6 +65,7 @@ from .models import (
     dt_to_str,
     inference_reason,
     is_carrier_mail,
+    local_date,
     merchant_key,
     one_day,
     shown_items,
@@ -77,6 +80,9 @@ if TYPE_CHECKING:
 PERSON_DOMAIN = "person"
 # How many senders the page names for the e-mails Parcels couldn't read.
 UNREAD_SENDERS = 5
+# What a viewer who may not see a parcel learns of what it needs: when it
+# comes, as the week shows it, not what its tracking says.
+_PUBLIC_REASONS = frozenset({REASON_WINDOW, REASON_LATE})
 # How the parcel details name the source of an inferred delivery.
 _INFERRED_SOURCES: dict[InferredReason, str] = {
     "shop": "inferred",
@@ -303,13 +309,17 @@ def parcel_json(
     *,
     shipment: str | None = None,
     code: bool = False,
+    attention: Iterable[Concern] = (),
+    estimate: Estimate | None = None,
 ) -> dict[str, Any]:
     """Return a parcel as the page shows it.
 
     ``shipment`` is the parcel's group from :func:`shipment_groups`. The PIN
     or pickup code is only included with ``code``, and never for a viewer who
     may not see the parcel. Such a viewer sees when it comes, including the
-    next attempt, but not where it waits or was left, nor until when.
+    next attempt, but not where it waits or was left, nor until when; of
+    what it needs (``attention``, see :mod:`.attention`), only that it's
+    late or missed its window, and no estimate (see :mod:`.estimates`).
     """
     state = parcel.state
     eta = state.eta
@@ -377,6 +387,12 @@ def parcel_json(
         "order_link": (
             parcel_order_link(parcel) if awaiting and viewer.owns(parcel) else None
         ),
+        "attention": [
+            concern_json(concern)
+            for concern in attention
+            if not restricted or concern.reason in _PUBLIC_REASONS
+        ],
+        "estimate": estimate_json(estimate) if estimate and not restricted else None,
         "restricted": restricted,
     }
     if restricted:
@@ -414,6 +430,33 @@ def parcel_json(
             order_link=None,
         )
     return result
+
+
+def concern_json(concern: Concern) -> dict[str, Any]:
+    """Return why a parcel needs attention, as the page shows it."""
+    return {
+        "reason": concern.reason,
+        "expected": concern.expected.isoformat() if concern.expected else None,
+        "since": concern.since,
+        "days": concern.days,
+        "last_news": dt_to_str(concern.last_news),
+        "window_start": time_to_str(concern.window_start),
+        "window_end": time_to_str(concern.window_end),
+        "at": dt_to_str(concern.at),
+    }
+
+
+def estimate_json(estimate: Estimate) -> dict[str, Any]:
+    """Return an estimated delivery and its reasons, as the page shows them."""
+    return {
+        "start": estimate.start.isoformat(),
+        "end": estimate.end.isoformat(),
+        "low": estimate.low,
+        "high": estimate.high,
+        "samples": estimate.samples,
+        "basis": estimate.basis,
+        "scope": estimate.scope,
+    }
 
 
 # How a parcel's list of senders names where its news came from.
@@ -683,6 +726,9 @@ def snapshot(engine: ParcelsEngine, viewer: Viewer) -> dict[str, Any]:
         parcel for parcel in data.parcels.values() if viewer.can_see(parcel)
     )
     index = order_index(data)
+    now = dt_util.utcnow()
+    today = local_date(now)
+    estimator = Estimator(data.parcels.values(), engine.workdays)
     return {
         "parcels": [
             parcel_json(
@@ -690,6 +736,8 @@ def snapshot(engine: ParcelsEngine, viewer: Viewer) -> dict[str, Any]:
                 viewer,
                 shipment=groups.get(parcel.id),
                 code=not parcel.state.terminal,
+                attention=concerns(parcel, now, engine.workdays),
+                estimate=estimator.estimate(parcel, today),
             )
             for parcel in data.parcels.values()
         ],
@@ -806,9 +854,17 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
         and viewer.can_see(other)
         and amazon_disagree(parcel, other)
     )
+    now = dt_util.utcnow()
     return {
         "parcel": parcel_json(
-            parcel, viewer, shipment=groups.get(parcel.id), code=True
+            parcel,
+            viewer,
+            shipment=groups.get(parcel.id),
+            code=True,
+            attention=concerns(parcel, now, engine.workdays),
+            estimate=Estimator(data.parcels.values(), engine.workdays).estimate(
+                parcel, local_date(now)
+            ),
         ),
         "timeline": timeline,
         "orders": orders,

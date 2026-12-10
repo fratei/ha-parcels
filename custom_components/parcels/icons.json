@@ -26,6 +26,15 @@
       "delivered_today": {
         "default": "mdi:package-variant-closed-check"
       },
+      "next_delivery": {
+        "default": "mdi:truck-delivery-outline"
+      },
+      "pickup_deadline": {
+        "default": "mdi:store-clock-outline"
+      },
+      "returns_waiting": {
+        "default": "mdi:package-up"
+      },
       "ai_queue": {
         "default": "mdi:robot-outline"
       },

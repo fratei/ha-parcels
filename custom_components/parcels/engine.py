@@ -25,7 +25,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager
 import copy
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 import hashlib
 import logging
 from typing import TYPE_CHECKING, Any
@@ -35,7 +35,10 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.event import (
+    async_track_point_in_utc_time,
+    async_track_time_change,
+)
 from homeassistant.util import dt as dt_util
 
 from .ai_worker import AIWorker, error_location
@@ -58,6 +61,7 @@ from .const import (
     DOMAIN,
     ENTRY_TYPE_HUB,
     EVENT_DELIVERED,
+    EVENT_ETA_CHANGED,
     EVENT_PARCEL_ADDED,
     EVENT_STATUS_CHANGED,
     ISSUE_PARSER_OUTDATED,
@@ -165,6 +169,7 @@ from .models import (
     is_carrier_mail,
     new_id,
     one_day,
+    time_to_str,
 )
 from .parcelapp.sync import DATES_REPAIR_KEY, repair_parcel_dates
 from .parsers import (
@@ -175,6 +180,7 @@ from .parsers import (
 )
 from .parsers.auth import verify_sender
 from .parsers.base import (
+    Eta,
     Link,
     MailMessage,
     ParsedShipment,
@@ -215,12 +221,14 @@ from .store import FORGOTTEN_KEY, ParcelsStore, apply_retention, forgotten_befor
 from .workdays import WorkingDays
 
 if TYPE_CHECKING:
+    from .alerts import AttentionAlerts
     from .coordinator import MailboxCoordinator
     from .mail import MailClient, MessageMeta
     from .notifier import Notifier
     from .parcelapp.sync import ParcelAppSync
     from .reminders import NumberReminders
     from .seventeentrack import SeventeenTrackSync
+    from .widgets import WidgetRefresh
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -235,6 +243,9 @@ EVENT_MAX_AGE = timedelta(days=1)
 # placed again isn't told again: until it can't be news any more, which for
 # a delivery with only its day is a day after that day ends.
 TOLD_FOR = EVENT_MAX_AGE + timedelta(days=2)
+# A parcel's new expected date or window is told at most this often: the
+# first change at once, the last one when this time is up.
+ETA_EVENT_THROTTLE = timedelta(minutes=10)
 # An e-mail that fails to download or parse is tried again after these
 # delays, one per failed try. After FINAL_ATTEMPTS tries, almost four days,
 # Parcels gives up on it: Needs review shows it until the user retries or
@@ -604,6 +615,8 @@ class ParcelsEngine:
         self.tracker: SeventeenTrackSync | None = None
         self.parcelapp: ParcelAppSync | None = None
         self.reminders: NumberReminders | None = None
+        self.widgets: WidgetRefresh | None = None
+        self.alerts: AttentionAlerts | None = None
         self.ai = AIWorker(self)
         self.workdays = WorkingDays(hass)
         self.mailboxes: dict[str, MailboxRuntime] = {}
@@ -635,6 +648,12 @@ class ParcelsEngine:
         self._placed_again: dict[str, str] = {}
         # What each parcel was made of as the engine started (see started_with()).
         self._started_with: dict[str, tuple[frozenset[str], ParcelState]] = {}
+        # The expected date and window automations last heard of, by parcel,
+        # when they last heard of a change, and the timer for a change that
+        # waits for ETA_EVENT_THROTTLE.
+        self._etas: dict[str, _EtaKey] = {}
+        self._eta_told: dict[str, datetime] = {}
+        self._eta_timer: CALLBACK_TYPE | None = None
 
     # -- Properties -------------------------------------------------------
 
@@ -796,6 +815,7 @@ class ParcelsEngine:
             if before.get(pid) != _held(parcel)
         }
         self._statuses = {pid: p.state.news_status for pid, p in data.parcels.items()}
+        self._etas = {pid: _eta_key(p.state.eta) for pid, p in data.parcels.items()}
         self._load_told(now)
         if clear_order_links(data):
             self.store.async_schedule_save()
@@ -821,6 +841,7 @@ class ParcelsEngine:
         """
         while self._unsubs:
             self._unsubs.pop()()
+        self._cancel_eta_timer()
         await self.ai.async_stop()
         if self._started and self._events_waiting:
             with one_day():
@@ -1256,6 +1277,8 @@ class ParcelsEngine:
                 self.notifier.async_parcels_changed()
             if self.reminders is not None:
                 self.reminders.async_parcels_changed()
+            if self.alerts is not None:
+                self.alerts.async_parcels_changed()
 
     def _events_due(self) -> bool:
         """Return whether events wait for mailboxes no longer being read."""
@@ -1319,6 +1342,71 @@ class ParcelsEngine:
         self._events_waiting = False
         self._taken_back.clear()
         self._note_told(told, now)
+        self._fire_eta_events(now)
+
+    @callback
+    def _fire_eta_events(self, now: datetime) -> None:
+        """Tell automations of the parcels whose expected date or window changed.
+
+        Only news counts: a parcel on its way, not archived, whose newest
+        news is at most EVENT_MAX_AGE old; other changes are taken quietly,
+        as a new parcel's first date is (``parcels_parcel_added`` tells it).
+        A parcel's changes are told at most once per ETA_EVENT_THROTTLE: the
+        first at once, then the newest when that time is up, from the date
+        last told.
+        """
+        etas: dict[str, _EtaKey] = {}
+        wake: datetime | None = None
+        for parcel in self.data.parcels.values():
+            state = parcel.state
+            key = _eta_key(state.eta)
+            etas[parcel.id] = key
+            if parcel.id not in self._etas or (told := self._etas[parcel.id]) == key:
+                continue
+            if (
+                parcel.archived is not None
+                or state.terminal
+                or state.last_event is None
+                or now - state.last_event > EVENT_MAX_AGE
+            ):
+                continue
+            last = self._eta_told.get(parcel.id)
+            if last is not None and now - last < ETA_EVENT_THROTTLE:
+                etas[parcel.id] = told
+                due = last + ETA_EVENT_THROTTLE
+                wake = due if wake is None else min(wake, due)
+                continue
+            self.hass.bus.async_fire(EVENT_ETA_CHANGED, _eta_payload(parcel, told))
+            self._eta_told[parcel.id] = now
+        self._etas = etas
+        self._eta_told = {
+            parcel_id: when
+            for parcel_id, when in self._eta_told.items()
+            if parcel_id in etas and now - when < ETA_EVENT_THROTTLE
+        }
+        self._cancel_eta_timer()
+        if wake is not None and self._started:
+            self._eta_timer = async_track_point_in_utc_time(
+                self.hass, self._async_eta_due, wake
+            )
+
+    @callback
+    def _cancel_eta_timer(self) -> None:
+        if self._eta_timer is not None:
+            self._eta_timer()
+            self._eta_timer = None
+
+    @callback
+    def _async_eta_due(self, _now: datetime) -> None:
+        """Tell the changes that waited, unless mailboxes are being read."""
+        self._eta_timer = None
+        if not self._started:
+            return
+        if self._syncing or self._more:
+            self._events_waiting = True
+            return
+        with one_day():
+            self._fire_eta_events(dt_util.utcnow())
 
     def _told_before(self, parcel: Parcel) -> bool:
         """Return whether automations were told of a parcel's delivery.
@@ -4924,6 +5012,31 @@ def _delivery_keys(parcel: Parcel) -> Iterator[tuple[str, datetime]]:
             yield f"origin:{origin.id}", event.time
         else:
             yield f"event:{event.id}", event.time
+
+
+type _EtaKey = tuple[date, date, time | None, time | None] | None
+
+
+def _eta_key(eta: Eta | None) -> _EtaKey:
+    """Return what automations hear of an expected date and window."""
+    if eta is None:
+        return None
+    return (eta.start, eta.end, eta.window_start, eta.window_end)
+
+
+def _eta_payload(parcel: Parcel, previous: _EtaKey) -> dict[str, Any]:
+    """Return a parcel's new expected date and window, and the ones told before."""
+    eta = parcel.state.eta
+    before = previous or (None, None, None, None)
+    return {
+        **_event_payload(parcel),
+        "window_start": time_to_str(eta.window_start) if eta else None,
+        "window_end": time_to_str(eta.window_end) if eta else None,
+        "previous_eta_start": before[0].isoformat() if before[0] else None,
+        "previous_eta_end": before[1].isoformat() if before[1] else None,
+        "previous_window_start": time_to_str(before[2]),
+        "previous_window_end": time_to_str(before[3]),
+    }
 
 
 def _event_payload(parcel: Parcel) -> dict[str, Any]:

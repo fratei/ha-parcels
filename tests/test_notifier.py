@@ -118,6 +118,8 @@ SEP = " \u00b7 "
 CHECK = "\u2713"
 ELLIPSIS = "\u2026"
 
+# What the hub sends iPhones and iPads when its sensors change.
+WIDGET_RELOAD = {"message": "update_widgets"}
 ALEX = "person.alex_doe"
 SAM = "person.sam_example"
 JO = "person.jo_tester"
@@ -282,7 +284,14 @@ class Phone:
     error: Exception | None = None
 
     def take(self) -> list[dict[str, Any]]:
-        """Return the payloads received so far and forget them."""
+        """Return the payloads received so far and forget them.
+
+        Requests to reload widgets (see test_widgets.py) are left out.
+        """
+        return [payload for payload in self.take_all() if payload != WIDGET_RELOAD]
+
+    def take_all(self) -> list[dict[str, Any]]:
+        """Return every payload received so far and forget them."""
         payloads = [dict(call.data) for call in self.calls]
         self.calls.clear()
         return payloads

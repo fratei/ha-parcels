@@ -853,10 +853,20 @@ def test_a_past_weekday_is_a_delivery(line: str) -> None:
         "A sua encomenda {n} está a caminho, entregue pelo nosso parceiro na"
         " segunda-feira.",
         "Tu envío {n} está en camino, entregado por nuestro socio el lunes.",
+        "Your parcel {n}\nExpected delivery: Monday\nDelivered by DPD on Tuesday at"
+        " 14:32",
+        "Your parcel {n} is in transit, delivered by our partner on Monday.",
+        "Your parcel {n} arrives on Monday, delivered by our partner on Monday.",
+        "Tu envío {n} llegará el lunes, entregado por nuestro socio el lunes.",
+        "A sua encomenda {n} chegará na segunda-feira, entregue pelo nosso parceiro na"
+        " segunda-feira.",
+        "Your parcel {n} will arrive on Monday. Delivered by DPD on Monday.",
     ],
 )
 def test_a_weekday_after_a_bare_participle_is_to_come(line: str) -> None:
-    """ "Delivered by DPD on Tuesday", without "was", is a forecast."""
+    """ "Delivered by DPD on Tuesday", without "was", after words that the
+    parcel is still to come, is a forecast.
+    """
     message = _dhl_notice(line.format(n=INTERNATIONAL))
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
@@ -882,6 +892,18 @@ def test_a_weekday_after_a_bare_participle_is_to_come(line: str) -> None:
         " la realiza nuestro socio local.",
         "Votre colis {n} a été livré au Portugal aujourd'hui à 14h32. La livraison"
         " finale est assurée par CTT.",
+        "Your parcel {n} was delivered in Portugal today at 14:32. The last mile is"
+        " handled by CTT.",
+        "Ihre Sendung {n} wurde heute um 14:32 Uhr in Portugal zugestellt. Die Übergabe"
+        " erfolgte am Morgen, die Zustellung an Sie erfolgt durch CTT.",
+        "Votre colis {n} a été livré au Portugal aujourd'hui à 14h32. Il a été pris en"
+        " charge par notre partenaire CTT.",
+        "Ihre Sendung {n} wurde heute um 14:32 Uhr in Portugal zugestellt. Die Übergabe"
+        " erfolgte am Morgen und die Zustellung an Sie erfolgt durch CTT.",
+        "Your parcel {n} was delivered in Portugal today at 14:32. The handover was done"
+        " by our hub and the final delivery is made by CTT.",
+        "A sua encomenda {n} foi entregue em Portugal hoje às 14:32. A triagem foi feita"
+        " e a entrega final é feita pelos CTT.",
     ],
 )
 def test_delivery_in_a_country_that_goes_on_is_no_delivery(line: str) -> None:
@@ -928,3 +950,121 @@ def test_hand_over_to_a_depot_or_a_local_carrier_is_no_delivery(line: str) -> No
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n}\nDelivered by DPD on Monday at 14:32",
+        "Your parcel {n}\nDelivered by our partner on Sunday",
+        "Ihre Sendung {n}\nZugestellt von DPD am Montag um 14:32 Uhr",
+        "Ihre Sendung {n}\nZugestellt durch unseren Partner am Dienstag",
+        "A sua encomenda {n}\nEntregue pelo estafeta na segunda-feira às 14:32",
+        "Tu envío {n}\nEntregado por SEUR el lunes a las 14:32",
+        "Delivered by DPD on Monday at 14:32. Parcel {n}.\nHow was your delivery?",
+        "Your parcel {n}\nDelivered by DPD on Monday at 14:32, as expected.",
+        "Ihre Sendung {n}\nZugestellt von DPD am Montag um 14:32 Uhr\n\nDiese E-Mail"
+        " wurde automatisch versandt.",
+        "Your parcel {n}\nDelivered by DPD on Monday at 14:32. Your other parcel is on"
+        " its way.",
+        "Your parcel {n}\nDelivered by DPD on Monday at 14:32\n\nIf it didn't arrive,"
+        " please contact us.",
+        "Your parcel {n}\nDelivered by DPD on Monday at 14:32\n\nDid it arrive safely?"
+        " Rate your delivery.",
+        "A sua encomenda {n}\nEntregue pelo estafeta na segunda-feira às 14:32\n\nSe"
+        " não recebeu a encomenda, deve contactar-nos.",
+    ],
+)
+@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
+def test_a_weekday_after_a_bare_participle_is_the_last_one(
+    line: str, subject: str
+) -> None:
+    """Without words that the parcel is still to come, a weekday is last week's.
+
+    The subject, the e-mail's own footer, a comparison and another parcel
+    don't tell it. The e-mail is Friday 4 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), subject=subject)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} was delivered in Portugal today at 14:32. Our partner CTT"
+        " handled the final delivery.",
+        "Your parcel {n} was delivered to Portugal today at 14:32. The last mile was"
+        " handled by CTT.",
+        "Your parcel {n} was delivered in Portugal today at 14:32. CTT took care of the"
+        " last mile.",
+        "Ihre Sendung {n} wurde heute um 14:32 Uhr in Portugal zugestellt. Die"
+        " Zustellung an Sie erfolgte durch CTT.",
+        "A sua encomenda {n} foi entregue em Portugal hoje às 14:32. A entrega final foi"
+        " feita pelos CTT.",
+        "Tu envío {n} ha sido entregado en Portugal hoy a las 14:32. La entrega final la"
+        " realizó nuestro socio CTT.",
+        "Votre colis {n} a été livré au Portugal aujourd'hui à 14h32. La livraison"
+        " finale a été assurée par CTT.",
+        "La tua spedizione {n} è stata consegnata in Portogallo oggi alle 14:32. La"
+        " consegna finale è stata affidata a SDA.",
+        "Je pakket {n} is vandaag om 14:32 bezorgd in Portugal. De laatste bezorging"
+        " werd verzorgd door CTT.",
+    ],
+)
+def test_delivery_in_a_country_with_its_last_delivery_done_stays_delivered(
+    line: str,
+) -> None:
+    """A last delivery told as done, in the next sentence, was this one."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} was delivered to the GLS depot in Lisbon today at 14:32.",
+        "Your parcel {n} was delivered to Portugal today at 14:32. Our local delivery"
+        " partner CTT will deliver it within 2 days.",
+        "Tu envío {n} fue entregado a nuestro socio local hoy a las 14:32.",
+        "A sua encomenda {n} foi entregue ao operador postal de destino hoje às 14:32.",
+        "A sua encomenda {n} foi entregue em Portugal hoje às 14:32. A entrega final é"
+        " feita pelos CTT.",
+    ],
+)
+def test_a_hand_overs_day_is_no_eta(line: str) -> None:
+    """A hand-over dated today stays in transit: that's when it was handed over."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    assert all(shipment.eta is None for shipment in result.shipments)
+
+
+@pytest.mark.parametrize(
+    ("line", "day"),
+    [
+        (
+            "A sua encomenda {n} foi entregue ao nosso parceiro local hoje às 14:32 e"
+            " será entregue amanhã.",
+            date(2026, 12, 5),
+        ),
+        (
+            "Your parcel {n} was delivered to our partner in Portugal today at 14:32."
+            " Expected delivery: 8 December.",
+            date(2026, 12, 8),
+        ),
+    ],
+)
+def test_a_hand_over_keeps_the_day_it_is_expected_on(line: str, day: date) -> None:
+    """A day the parcel is expected on, besides the hand-over's, is its ETA."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    expected = result.shipments[0].eta
+    assert expected is not None
+    assert (expected.start, expected.end) == (day, day)

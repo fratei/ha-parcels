@@ -155,6 +155,7 @@ export class ParcelsListCard extends ParcelsChipCard {
             ${renderChip(parcel, {
               locale,
               showStatus: true,
+              showEstimate: true,
               members,
               possibly: this.possiblyFor(members),
               busy: members.some((member) => this._busyParcels.has(member.id)),

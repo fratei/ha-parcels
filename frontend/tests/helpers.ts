@@ -53,6 +53,8 @@ export function makeParcel(overrides: Partial<Parcel> = {}): Parcel {
     amazon_tracking: null,
     awaiting_number: false,
     order_link: null,
+    attention: [],
+    estimate: null,
     ...overrides,
   };
 }

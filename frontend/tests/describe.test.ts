@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 
 import {
   amazonTrackingLine,
+  attentionText,
   candidateLabel,
   candidateLines,
   numberTail,
@@ -18,7 +19,7 @@ import {
 } from "../src/describe.ts";
 import { formatDate, formatDateRange, type LocaleOptions } from "../src/format.ts";
 import type { Placement } from "../src/placement.ts";
-import type { Parcel } from "../src/types.ts";
+import type { Concern, Estimate, Parcel } from "../src/types.ts";
 import { makeParcel } from "./helpers.ts";
 
 const GB: LocaleOptions = { language: "en-GB", hour12: false, timeZone: "Europe/Lisbon" };
@@ -509,5 +510,81 @@ describe("amazonTrackingLine", () => {
     assert.equal(amazonTrackingLine(makeParcel(), GB), null);
     const unreadable = { ...tracking, delivered: "soon" };
     assert.equal(amazonTrackingLine(makeParcel({ amazon_tracking: unreadable }), GB), null);
+  });
+});
+
+function concern(overrides: Partial<Concern>): Concern {
+  return {
+    reason: "late",
+    expected: null,
+    since: false,
+    days: null,
+    last_news: null,
+    window_start: null,
+    window_end: null,
+    at: null,
+    ...overrides,
+  };
+}
+
+const ESTIMATE: Estimate = {
+  start: "2026-07-16",
+  end: "2026-07-17",
+  low: 2,
+  high: 3,
+  samples: 6,
+  basis: "shipped",
+  scope: "shop_carrier",
+};
+
+describe("parcels that need attention", () => {
+  const late: Placement = { kind: "late", from: "2026-07-15", to: "2026-07-15", expected: "2026-07-14" };
+
+  test("say why on the chip's first line, the first reason only", () => {
+    const text = (attention: Concern[], placement: Placement | null = null): string | null =>
+      attentionText({ ...shop, attention }, placement, GB);
+    assert.equal(text([]), null);
+    assert.equal(
+      text([concern({ reason: "window_missed", window_start: "13:00", window_end: "14:00" })], on("eta")),
+      "Window missed · 13:00–14:00",
+    );
+    assert.equal(text([concern({ reason: "window_missed" })]), "Window missed");
+    assert.equal(text([concern({ reason: "stuck", days: 5 }), concern({ reason: "delayed" })]), "No news for 5 working days");
+    assert.equal(text([concern({ reason: "stuck", days: 1 })]), "No news for 1 working day");
+    assert.equal(text([concern({ reason: "stuck" })]), "No news for a while");
+    assert.equal(text([concern({ reason: "delayed" })]), "Delayed");
+    assert.equal(text([concern({ expected: "2026-07-08", since: true })]), "Late · since 8 Jul");
+    // The week's own late placement says it first.
+    assert.equal(text([concern({ reason: "delayed" })], late), "Late · expected Tue 14");
+  });
+
+  test("start their description with it", () => {
+    const stuck = { ...shop, attention: [concern({ reason: "stuck", days: 5 })] };
+    assert.equal(describeParcel(stuck, { locale: GB }), "No news for 5 working days, Example Shop, carrier DHL, In transit");
+    const missed = { ...windowed, attention: [concern({ reason: "window_missed", window_start: "13:00", window_end: "14:00" })] };
+    assert.equal(
+      describeParcel(missed, { locale: GB, placement: on("eta") }).split(", ")[0],
+      "Delivery window 13:00–14:00 missed",
+    );
+  });
+});
+
+describe("estimated deliveries", () => {
+  const range = formatDateRange(ESTIMATE.start, ESTIMATE.end, GB);
+
+  test("show in the list card's line and description, off the calendar only", () => {
+    const parcel = { ...shop, estimate: ESTIMATE };
+    assert.equal(chipMeta(parcel, { locale: GB, showStatus: true, showEstimate: true }), `DHL · In transit · Estimated ${range}`);
+    assert.equal(chipMeta(parcel, { locale: GB }), "DHL");
+    assert.equal(describeParcel(parcel, { locale: GB }), `Example Shop, carrier DHL, In transit, estimated ${range}`);
+    assert.doesNotMatch(describeParcel(parcel, { locale: GB, placement: on("status") }), /estimated/);
+  });
+
+  test("never beat an expected day, nor show on someone else's private parcel", () => {
+    const dated = { ...shop, estimate: ESTIMATE, eta_start: "2026-07-20", eta_end: "2026-07-20" };
+    assert.doesNotMatch(chipMeta(dated, { locale: GB, showEstimate: true }), /Estimated/);
+    const restricted = { ...shop, estimate: ESTIMATE, restricted: true };
+    assert.doesNotMatch(chipMeta(restricted, { locale: GB, showEstimate: true }), /Estimated/);
+    assert.doesNotMatch(describeParcel(restricted, { locale: GB }), /estimated/);
   });
 });
