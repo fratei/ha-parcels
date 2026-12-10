@@ -1228,6 +1228,51 @@ PROMOTION_TOPICS: tuple[str, ...] = (
     r"pakket(?:ten)? versturen",
 )
 
+# Reminders of a cart or a checkout left unfinished ("Complete your
+# purchase", "Ihr Warenkorb wartet auf Sie"). Only phrases: order
+# confirmations name the cart too ("récapitulatif de votre panier",
+# "Bestellbestätigung - Ihr Warenkorb"). A cart's own words aren't a status
+# ("wartet auf Sie"); see ``cart_reminder``.
+CART_REMINDER_TOPICS: dict[str, tuple[str, ...]] = {
+    "en": (
+        r"in your (?:shopping )?(?:cart|basket|bag)",
+        r"complete your (?:purchase|checkout|order)",
+        r"(?:your )?(?:shopping )?(?:cart|basket) is waiting",
+        r"left (?:something|items?|it) behind",
+    ),
+    "pt": (
+        r"no (?:seu |teu )?carrinho",
+        r"(?:seu |teu )?carrinho (?:esta )?a (?:sua |tua )?espera",
+        r"finaliz[ea] a (?:sua|tua) compra",
+        r"conclua a (?:sua|tua) compra",
+    ),
+    "es": (
+        r"en (?:tu|su|el) carrito",
+        r"(?:tu |su )?carrito te espera",
+        r"(?:completa|finaliza|termina) (?:tu|su) compra",
+    ),
+    "de": (
+        r"im warenkorb",
+        r"(?:ihr |dein )?warenkorb wartet(?: auf (?:sie|dich))?",
+        r"(?:einkauf|kauf|bestellung) abschliess\w*",
+    ),
+    "fr": (
+        r"dans (?:votre|ton) panier",
+        r"(?:votre |ton )?panier (?:vous|t') ?attend",
+        r"finalisez votre (?:achat|commande)",
+    ),
+    "it": (
+        r"nel (?:tuo |suo )?carrello",
+        r"(?:il tuo )?carrello ti aspetta",
+        r"completa il tuo (?:acquisto|ordine)",
+    ),
+    "nl": (
+        r"in (?:je|jouw|uw) winkelwagen",
+        r"(?:je |jouw )?winkelwagen wacht(?: op (?:je|jou|u))?",
+        r"rond je (?:aankoop|bestelling) af",
+    ),
+}
+
 # "Order #1001", "Pedido n.º 1001", "Bestellung Nr. 1001", "Commande : 123456"...
 _ORDER_NUMBER_RE = re.compile(
     r"(?<![a-z0-9])(?:order|pedido|encomenda|bestellung|auftrag|commande|ordine"
@@ -1369,6 +1414,7 @@ _BODY_LABEL_RE = _compile([_ORDER_LABELS, _ACCOUNT_TRACKING])
 _TOPIC_RE = _compile(
     [*FEEDBACK_TOPICS.values(), INVOICE_TOPICS, NOTICE_TOPICS, PROMOTION_TOPICS]
 )
+_CART_RE = _compile(CART_REMINDER_TOPICS.values())
 _FEEDBACK_RE = _compile(FEEDBACK_TOPICS.values())
 _SURVEY_ACTION_RE = _compile(SURVEY_ACTIONS.values())
 _SUBJECT_STATUS_RE = _compile(SUBJECT_STATUSES.values())
@@ -1461,14 +1507,37 @@ def _no_status(subject: str) -> bool:
     )
 
 
+def cart_reminder(subject: str) -> bool:
+    """Return True when a subject reminds of a cart or checkout left unfinished.
+
+    A phrase of ``CART_REMINDER_TOPICS`` ("Complete your purchase", "Ainda
+    tem artigos no carrinho", "Ihr Warenkorb wartet auf Sie"), with no
+    status in the rest of the subject: the cart's own words ("wartet auf
+    Sie") are none. A bare word for the cart isn't a reminder: order
+    confirmations name it too ("récapitulatif de votre panier").
+    """
+    text = _topic_text(subject)
+    if _CART_RE.search(text) is None:
+        return False
+    rest = _CART_RE.sub(" | ", text)
+    return (
+        _STRONG_RE.search(rest) is None
+        and _SUBJECT_STATUS_RE.search(rest) is None
+        and detect_kind(rest)[1] != "subject"
+    )
+
+
 def not_shipping_topic(subject: str) -> bool:
-    """Return True when a subject is about feedback, an invoice or a notice.
+    """Return True when a subject is about feedback, an invoice, a notice or a cart.
 
     Those subjects can name an order ("Fatura da encomenda #1912"); a
     status in the same subject ("foi entregue: avalie a entrega") wins,
-    and a product's name in quotes is no topic.
+    and a product's name in quotes is no topic. A cart or checkout left
+    unfinished is one too (``cart_reminder``).
     """
-    return _TOPIC_RE.search(_topic_text(subject)) is not None and _no_status(subject)
+    return (
+        _TOPIC_RE.search(_topic_text(subject)) is not None and _no_status(subject)
+    ) or cart_reminder(subject)
 
 
 def asks_feedback(subject: str) -> bool:
@@ -1624,6 +1693,8 @@ def is_candidate(
         in {organizational_domain(d) for d in trusted if d}
     ):
         return True
+    if cart_reminder(subject):
+        return False
     text = _prepare(subject, preview)
     if _STRONG_RE.search(text) or _ORDER_NUMBER_RE.search(text):
         return True

@@ -27,6 +27,7 @@ from ..base import Eta, MailMessage, ParsedShipment, ParseResult, SenderVerdict
 from ..codes import find_code, has_code_label, mask_codes
 from ..eta import find_collect_by, find_eta, parse_eta, parse_time_window
 from ..lang import (
+    DAY_AFTER_TOMORROW,
     DAY_BEFORE_YESTERDAY,
     DAY_BEFORE_YESTERDAY_BY_LANG,
     MONTHS,
@@ -57,27 +58,38 @@ from ..tracking import (
 from ._phrases import (
     ADDRESS_LABELS,
     ADVERB_ABBREVIATIONS_DOT,
+    ARRIVED_WORDS,
     AUX_CHECKED_KINDS,
     BEEN_PAIRS,
     COLLECT_IT,
     COLLECT_IT_IDIOMS,
     COLLECTED_PHRASES,
     COMPANY_INITIALS,
+    COMPARISON_ARTICLE_LEADS,
+    COMPARISON_ARTICLES,
+    COMPARISON_WORDS,
     CONDITIONAL_PHRASES,
     DEADLINE_WORDS,
     DEFINITE_ARTICLES,
+    DELIVERED_THERE_PHRASES,
     DELIVERY_AGENT_WORDS,
     ELIDED_ARTICLES,
     ETA_LABELS,
     EVENT_LABELS,
+    EXPECTED_PARTICIPLES,
     EXPECTED_WORDS,
+    FORECAST_WORDS,
+    FRENCH_ARRIVAL_WORDS,
+    FRENCH_ETRE_WORDS,
     FUTURE_WORDS,
     GAINSAYING_PHRASES,
     GUARDED_READY_PHRASES,
+    HANDOVER_COLLECT_PHRASES,
     HANDOVER_COUNTRY_TO_WORDS,
     HANDOVER_COUNTRY_WORDS,
     HANDOVER_DATIVE_WORDS,
     HANDOVER_FILLER_WORDS,
+    HANDOVER_NAMED_COUNTRIES,
     HANDOVER_PARTNER_WORDS,
     HANDOVER_PLACE_WORDS,
     HANDOVER_TO_WORDS,
@@ -106,6 +118,7 @@ from ._phrases import (
     OWNED_REWARD_WORDS,
     PARCEL_COUNTS,
     PARCEL_NOUNS,
+    PAST_TO_BE_WORDS,
     PAST_WORDS,
     PICKUP_CODE_LABELS,
     PICKUP_HINTS,
@@ -123,6 +136,8 @@ from ._phrases import (
     REWARD_OWNERS,
     REWARD_PAIRS,
     REWARD_WORDS,
+    ROLE_LABELS,
+    SALUTATION_NOUNS,
     SENDER_SIDE_WORDS,
     STATUS_LABELS,
     STATUS_LEAD_WORDS,
@@ -139,6 +154,8 @@ from ._phrases import (
     WAITS_WORDS,
     WEEKDAY_ABBREVIATIONS_DOT,
     WINDOW_LABELS,
+    WINDOW_NEXT_WORDS,
+    WINDOW_WORDS,
     YOU_CAN_COLLECT,
 )
 
@@ -285,15 +302,18 @@ _GERMAN_MONTH_AFTER_DOT_RE = re.compile(
 )
 _WORD_BEFORE_DOT_RE = re.compile(r"(?<![a-z0-9'])[a-z]{1,13}$")
 _GAP_AFTER_DOT_RE = re.compile(r"\.[^\S\n]*")
-# The rest of a date that a full stop inside it runs into: "02.12", "2/12",
-# "02-12", "2. Dez", "2 de dezembro", "1er décembre", a clock or a year.
-_DATE_AHEAD = (
+# A day: "02.12", "2/12", "02-12", "2. Dez", "2 de dezembro", "1er décembre".
+_DAY_DATE = (
     r"[0-9]{1,2}[./-][^\S\n]?[0-9]{1,2}(?![0-9])"
     r"|[0-9]{1,2}(?:\.|st|nd|rd|th|er|o|a)?[^\S\n]*(?:de[^\S\n]+)?(?:"
     + "|".join(sorted(MONTHS, key=len, reverse=True))
     + r")(?![a-z])"
-    r"|[0-9]{1,2}[:h][0-9]{2}(?![0-9])"
-    r"|(?:19|20)[0-9]{2}(?![0-9])"
+)
+_DAY_DATE_RE = re.compile(r"(?<![0-9])(?:" + _DAY_DATE + ")")
+# The rest of a date that a full stop inside it runs into: a day, a clock or
+# a year.
+_DATE_AHEAD = (
+    _DAY_DATE + r"|[0-9]{1,2}[:h][0-9]{2}(?![0-9])" r"|(?:19|20)[0-9]{2}(?![0-9])"
 )
 _DATE_AHEAD_RE = re.compile(_DATE_AHEAD)
 # After a day's full stop, the month too: "am 2. 12. zugestellt", but not an
@@ -802,25 +822,291 @@ def _wrapped_start(s: str, text: str, start: int) -> int:
     return start
 
 
-def _expected_delivery(s: str, text: str, match: _KindMatch, clause_start: int) -> bool:
+# A clock that dates a delivery: "today at 14:32", "um 14:32 Uhr", "à 14h32".
+_CLOCK_RE = re.compile(r"(?<![0-9])[0-9]{1,2}[:h][0-9]{2}(?![0-9])")
+_TOMORROW_WORDS = (*TOMORROW, *DAY_AFTER_TOMORROW)
+# "heute Morgen", "esta mañana": a morning, not tomorrow.
+_MORNING_LEADS: dict[str, frozenset[str]] = {
+    "morgen": frozenset({"heute", "gestern"}),
+    "manana": frozenset({"esta", "la", "una", "cada"}),
+}
+_PAST_DAYS = (*YESTERDAY, *DAY_BEFORE_YESTERDAY)
+_PAST_DAYS_NOT_FRENCH = tuple(word for word in _PAST_DAYS if word != "hier")
+# What parts a footer: "Shipped with Loja Exemplo · Delivered by DHL eCommerce".
+_FOOTER_SEPARATOR_RE = re.compile(r"[|\u00b7\u2022]")
+
+
+def _says_tomorrow(s: str, start: int, end: int) -> bool:
+    for found in phrase_regex(_TOMORROW_WORDS).finditer(s, start, end):
+        leads = _MORNING_LEADS.get(found.group(0))
+        before = _TOKEN_RE.findall(s, max(0, found.start() - 12), found.start())
+        if leads is None or not before or before[-1] not in leads:
+            return True
+    return False
+
+
+_NUMERIC_DAY_RE = re.compile(r"([0-9]{1,2})[./-][^\S\n]?([0-9]{1,2})(?![0-9])")
+_NAMED_DAY_RE = re.compile(
+    r"([0-9]{1,2})(?:\.|st|nd|rd|th|er|o|a)?[^\S\n]*(?:de[^\S\n]+)?("
+    + "|".join(sorted(MONTHS, key=len, reverse=True))
+    + r")(?![a-z])"
+)
+_WEEKDAY_NAMES = tuple(WEEKDAYS)
+# Portuguese ordinals that name a weekday only with "-feira": "na segunda
+# tentativa" is the second try.
+_ORDINAL_WEEKDAYS = frozenset({"segunda", "terca", "quarta", "quinta", "sexta"})
+# How far ahead a weekday after a delivery tells a day to come: "delivered
+# by our partner on Saturday" in Friday's e-mail.
+_WEEKDAY_AHEAD = 2
+_LATER = "later"
+_EARLIER = "earlier"
+
+
+def _date_of(found: re.Match[str], today: date) -> date | None:
+    """Return the day a date names, in the year nearest to ``today``."""
+    day = int(found.group(1))
+    month = int(found.group(2)) if found.group(2).isdigit() else MONTHS[found.group(2)]
+    candidates = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            candidates.append(date(year, month, day))
+        except ValueError:
+            continue
+    return min(candidates, key=lambda d: abs(d - today), default=None)
+
+
+def _day_named(s: str, start: int, end: int, today: date | None) -> str | None:
+    """Return whether ``s[start:end]`` names a day after the e-mail's, or not.
+
+    ``_LATER`` for tomorrow, a date after ``today`` (the e-mail's day) or a
+    weekday one or two days ahead; ``_EARLIER`` for today, or a date or a
+    weekday on or before it; None when it names no day. Without ``today``,
+    only the words for today and tomorrow count.
+    """
+    if _says_tomorrow(s, start, end):
+        return _LATER
+    named: str | None = None
+    if phrase_regex(TODAY).search(s, start, end):
+        named = _EARLIER
+    if today is None:
+        return named
+    for regex in (_NAMED_DAY_RE, _NUMERIC_DAY_RE):
+        for found in regex.finditer(s, start, end):
+            if found.start() > 0 and s[found.start() - 1].isdigit():
+                continue
+            day = _date_of(found, today)
+            if day is None:
+                continue
+            if day > today:
+                return _LATER
+            named = _EARLIER
+    for found in phrase_regex(_WEEKDAY_NAMES).finditer(s, start, end):
+        if found.group(0) in _ORDINAL_WEEKDAYS:
+            continue
+        ahead = (WEEKDAYS[found.group(0)] - today.weekday()) % 7
+        if 0 < ahead <= _WEEKDAY_AHEAD:
+            return _LATER
+        if ahead == 0:
+            named = _EARLIER
+    return named
+
+
+def _delivered_at(
+    s: str,
+    match: _KindMatch,
+    lead: int,
+    end: int,
+    lang: str | None,
+    today: date | None = None,
+) -> bool:
+    """Return True when the words after a delivery's participle date it.
+
+    A yesterday; or today, or a date on or before the e-mail's day, with at
+    most one clock that no window brings, and nothing to come: "delivered
+    by our partner today at 14:32", "Delivered by DPD: today at 14:32",
+    "zugestellt von DPD am 04.12. um 14:32 Uhr", "zugestellt von DPD am
+    04.12." in an e-mail of the 4th. A day counts only when no future or
+    tomorrow comes before the participle, from ``lead``. "Delivered by DPD
+    between 14:00 and 16:00", "delivered by our partner tomorrow at 10:00",
+    "zugestellt von DPD am 05.12." in an e-mail of the 4th and "expected
+    to arrive tomorrow, delivered by our partner at 10:00" are forecasts.
+    """
+    start = match.end
+    if _says_tomorrow(s, start, end):
+        return False
+    days = _PAST_DAYS if lang == "fr" else _PAST_DAYS_NOT_FRENCH
+    if phrase_regex(days).search(s, start, end):
+        return True
+    clocks = list(_CLOCK_RE.finditer(s, start, end))
+    if len(clocks) > 1:
+        return False
+    if clocks:
+        last = _TOKEN_RE.findall(s, start, clocks[0].start())[-3:]
+        if any(token in WINDOW_WORDS for token in last) or (
+            last and last[-1] in WINDOW_NEXT_WORDS
+        ):
+            return False
+    if today is None:
+        # Without the e-mail's day, a day needs its clock, as before.
+        if not clocks or (
+            phrase_regex(TODAY).search(s, start, end) is None
+            and _DAY_DATE_RE.search(s, start, end) is None
+        ):
+            return False
+    elif _day_named(s, start, end, today) != _EARLIER:
+        return False
+    return not _says_tomorrow(s, lead, match.start) and not any(
+        token in FUTURE_WORDS for token in _TOKEN_RE.findall(s, lead, match.start)
+    )
+
+
+def _past_expectation(before: list[str]) -> bool:
+    """Return True when the words before an expectation make it past.
+
+    "was expected on Monday", "was expected to arrive on Monday".
+    """
+    if before and before[-1] in PAST_TO_BE_WORDS:
+        return True
+    return (
+        len(before) >= 3
+        and before[-1] == "to"
+        and before[-2] in EXPECTED_WORDS
+        and before[-3] in PAST_TO_BE_WORDS
+    )
+
+
+def _compared(before: list[str]) -> bool:
+    """Return True when the words before an expectation compare with it.
+
+    "earlier than expected", "wie erwartet", "antes de lo previsto", "mais
+    cedo do que o previsto", "comme prévu": the delivery came.
+    """
+    if not before:
+        return False
+    if before[-1] in COMPARISON_WORDS:
+        return True
+    return (
+        len(before) >= 2
+        and before[-1] in COMPARISON_ARTICLES
+        and before[-2] in COMPARISON_ARTICLE_LEADS
+    )
+
+
+def _forecast_cue(tokens: list[str]) -> bool | None:
+    """Return whether the words before a delivery's agent forecast it.
+
+    The nearest cue decides: True for a future or an expectation ("It is
+    due to arrive in 4-5 business days, delivered by …", "Voraussichtliche
+    Zustellung: 4-5 Werktage, zugestellt durch …", "Deve chegar dentro de
+    4-5 dias úteis, entregue pelo …"), False for a past or an arrival ("was
+    expected on Monday and delivered by …", "arrived as expected, delivered
+    by …"), and None for neither.
+    """
+    first = max(0, len(tokens) - 12)
+    for index in range(len(tokens) - 1, first - 1, -1):
+        token, before = tokens[index], tokens[:index]
+        if token in ARRIVED_WORDS or (
+            token in FRENCH_ARRIVAL_WORDS and before and before[-1] in FRENCH_ETRE_WORDS
+        ):
+            return False
+        if token in FUTURE_WORDS:
+            return True
+        if token in EXPECTED_WORDS or token in FORECAST_WORDS:
+            if (
+                _past_expectation(before)
+                or (token in EXPECTED_PARTICIPLES and _compared(before))
+                # "Estimado cliente": a greeting.
+                or (index + 1 < len(tokens) and tokens[index + 1] in SALUTATION_NOUNS)
+            ):
+                continue
+            return True
+        if token in PAST_WORDS:
+            return False
+    return None
+
+
+def _role_footer(s: str, match: _KindMatch) -> bool:
+    """Return True for a delivery's agent named among a footer's roles.
+
+    "Shipped with Loja Exemplo · Delivered by DHL eCommerce" names who
+    delivers, not that it was delivered.
+    """
+    line_start = s.rfind("\n", 0, match.start) + 1
+    line_end = s.find("\n", match.end)
+    if line_end < 0:
+        line_end = len(s)
+    if _DATE_AHEAD_RE.search(s, line_start, line_end):
+        return False
+    parts = [line_start] + [
+        separator.end()
+        for separator in _FOOTER_SEPARATOR_RE.finditer(s, line_start, line_end)
+    ]
+    own = max(part for part in parts if part <= match.start)
+    if s[own : match.start].strip(" -*>"):
+        return False
+    roles = phrase_regex(ROLE_LABELS)
+    for part in parts:
+        if part == own:
+            continue
+        while part < line_end and s[part] == " ":
+            part += 1
+        if roles.match(s, part):
+            return True
+    return False
+
+
+def _expected_delivery(
+    s: str,
+    text: str,
+    match: _KindMatch,
+    clause_start: int,
+    clause_end: int,
+    lang: str | None = None,
+    today: date | None = None,
+) -> bool:
     """Return True for a delivery told as expected, with who will deliver it.
 
     A participle without an auxiliary, followed by its agent, is a future
     delivery after words that tell it's expected, even over wrapped lines:
     "It is expected to arrive\nin 4-5 business days\ndelivered by our
     local delivery partner", "Sie wird voraussichtlich\nin 4-5
-    Werktagen\nzugestellt von unserem lokalen Zustellpartner". "Your
-    parcel was delivered by our driver" was delivered.
+    Werktagen\nzugestellt von unserem lokalen Zustellpartner". So is one
+    labelled under a forecast ("Estimated delivery: 4-5 business
+    days\nDelivered by: our local delivery partner") or in a footer of
+    roles, and one whose agent comes with a day after ``today``, the
+    e-mail's, whatever comes before: "was expected on Monday and delivered
+    by our partner tomorrow at 14:32", "Delivered by DPD on 5 December" in
+    an e-mail of the 4th. "Your parcel was delivered by our driver" and
+    "was expected on Monday and delivered by our partner today at 14:32"
+    were delivered.
     """
     if not _DELIVERY_AGENT_RE.match(s, match.end):
         return False
-    start = _wrapped_start(s, text, clause_start)
-    for token in reversed(_tokens_before(s, start, match.start)[-12:]):
-        if token in FUTURE_WORDS or token in EXPECTED_WORDS:
-            return True
-        if token in PAST_WORDS:
-            return False
-    return False
+    if _day_named(s, match.end, clause_end, today) == _LATER:
+        return True
+    lead = _wrapped_start(s, text, clause_start)
+    if _delivered_at(s, match, lead, clause_end, lang, today):
+        return False
+    tokens = _tokens_before(s, lead, match.start)
+    cue = _forecast_cue(tokens)
+    if cue is not None:
+        return cue
+    if (
+        not tokens
+        and clause_start > 0
+        and not _DATE_AHEAD_RE.search(s, clause_start, clause_end)
+    ):
+        # A label: the clause above tells whether it's a forecast.
+        above = clause_start - 1
+        while above > 0 and (
+            s[above - 1].isspace() or _BOUNDARY_RE.match(s, above - 1)
+        ):
+            above -= 1
+        if above > 0:
+            above_start = _clause(s, text, above, above, lang)[0]
+            if _forecast_cue(_tokens_before(s, above_start, above)):
+                return True
+    return _role_footer(s, match)
 
 
 # How far a hand-over's partner or country may be from its participle, and
@@ -855,7 +1141,128 @@ def _handover_lead(words: list[str], leads: frozenset[str], *, dative: bool) -> 
     return False
 
 
-def _handed_over(s: str, match: _KindMatch, clause_start: int, clause_end: int) -> bool:
+_NAMED_COUNTRIES = frozenset(HANDOVER_NAMED_COUNTRIES)
+# A delivery verb, in any tense; "delivery" and "entrega" as nouns too.
+_DELIVERY_VERB_RE = re.compile(
+    r"(?<![a-z0-9])(?:deliver(?:s|ed)?|entreg\w*|zustell\w*|zugestellt|liefer\w*"
+    r"|ausgeliefert|livr\w*|consegn\w*|recapit\w*|bezorg\w*|lever\w*|aflever\w*"
+    r"|geleverd|afgeleverd)(?![a-z0-9])"
+)
+# A delivery to come in one word: "lo entregará", "la consegnerà", "vous le
+# livrera".
+_FUTURE_DELIVERY_RE = re.compile(
+    r"(?<![a-z0-9])(?:entregar(?:a|ao|an|ei|emos)|consegner(?:a|anno|emo|o)"
+    r"|livrer(?:a|ont|ons|ai|ez))(?![a-z0-9])"
+)
+# What a partner did next, after the hand-over: "…, que te lo entregó hoy",
+# "…, che te l'ha consegnata oggi", "… en vandaag om 14:32 aan je
+# overhandigd", "…, who delivered it to you today".
+_ONWARD_RE = re.compile(
+    r"(?<![a-z0-9'])(?:that|which|who|and|then|que|e|y|qui|et|puis|che|ed|der"
+    r"|die|das|und|dann|dat|en)(?![a-z0-9'])"
+)
+_ONWARD_REACH = 30
+_PAST_DELIVERY_RE = re.compile(
+    r"(?<![a-z0-9])(?:delivered|handed|entregou|entregue|entrego|entregaram"
+    r"|entregado|entregada|consegnat[aoie]|consegno|recapitat[aoie]|bezorgd"
+    r"|afgeleverd|overhandigd|geleverd|zugestellt|ubergeben|ausgeliefert"
+    r"|livre|livree|livres|livrees|remis|remise)(?![a-z0-9])"
+)
+
+
+def _next_sentence(
+    s: str, text: str, end: int, lang: str | None
+) -> tuple[int, int] | None:
+    """Return the bounds of the sentence after the one that ends at ``end``."""
+    pos = end
+    while pos < len(s) and (s[pos].isspace() or _BOUNDARY_RE.match(s, pos)):
+        pos += 1
+    if pos >= len(s) or pos - end > _WRAPPED_REACH:
+        return None
+    return _clause(s, text, pos, pos, lang)
+
+
+def _will_deliver(s: str, start: int, end: int) -> bool:
+    """Return True when ``s[start:end]`` tells a delivery still to come.
+
+    "Our local delivery partner CTT will deliver it within 2 days", "O
+    nosso parceiro vai entregá-la", "Nuestro socio lo entregará", "Unser
+    Partner wird sie zustellen".
+    """
+    if _FUTURE_DELIVERY_RE.search(s, start, end):
+        return True
+    return _DELIVERY_VERB_RE.search(s, start, end) is not None and any(
+        token in FUTURE_WORDS for token in _TOKEN_RE.findall(s, start, end)
+    )
+
+
+def _delivered_there(
+    s: str, start: int, end: int, text: str = "", lang: str | None = None
+) -> bool:
+    """Return True when ``s[start:end]``, after a delivery to a country, ends it.
+
+    "Delivered to Spain today at 14:32", "delivered to Portugal and signed
+    for by Alex": it reached the user there. "… today at 06:10 and will be
+    handed over to CTT", "…, where our partner delivers it" and "… today at
+    14:32. Our local delivery partner CTT will deliver it within 2 days" go
+    on. ``text`` is the unfolded text, to find the next sentence.
+    """
+    if any(token in FUTURE_WORDS for token in _TOKEN_RE.findall(s, start, end)):
+        return False
+    if phrase_regex(HANDOVER_PARTNER_WORDS).search(s, start, end):
+        return False
+    following = _next_sentence(s, text, end, lang) if text else None
+    if following is not None and _will_deliver(s, *following):
+        return False
+    if phrase_regex(DELIVERED_THERE_PHRASES).search(s, start, end):
+        return True
+    return (
+        phrase_regex(TODAY).search(s, start, end) is not None
+        and _CLOCK_RE.search(s, start, end) is not None
+    )
+
+
+def collected_from_partner(s: str, start: int, end: int) -> bool:
+    """Return True when ``s[start:end]``, after a hand-over, says the user collects it there.
+
+    "…, donde puedes recogerlo hasta el 10/12", "…, waar je het tot 10-12
+    kunt ophalen": the partner keeps it for the user.
+    """
+    return phrase_regex(HANDOVER_COLLECT_PHRASES).search(s, start, end) is not None
+
+
+def delivered_onward(s: str, start: int, end: int) -> bool:
+    """Return True when a partner's delivery to the user follows a hand-over.
+
+    ``s[start:end]`` follows the partner: "…, que te lo entregó hoy a las
+    14:32", "…, che te l'ha consegnata oggi alle 14:32", "… en vandaag om
+    14:32 aan je overhandigd". A delivery still to come ("…, que lo
+    entregará", "… e arriverà in 2 giorni") or without a day isn't one.
+    """
+    onward = _ONWARD_RE.search(s, start, min(end, start + _ONWARD_REACH))
+    if onward is None:
+        return False
+    rest = onward.end()
+    if any(token in FUTURE_WORDS for token in _TOKEN_RE.findall(s, rest, end)):
+        return False
+    if _FUTURE_DELIVERY_RE.search(s, rest, end) or not _PAST_DELIVERY_RE.search(
+        s, rest, end
+    ):
+        return False
+    return bool(
+        phrase_regex(TODAY).search(s, rest, end)
+        or phrase_regex(_PAST_DAYS_NOT_FRENCH).search(s, rest, end)
+    )
+
+
+def _handed_over(
+    s: str,
+    match: _KindMatch,
+    clause_start: int,
+    clause_end: int,
+    text: str = "",
+    lang: str | None = None,
+) -> bool:
     """Return True for a delivery to a partner or a country: a hand-over.
 
     "Delivered to our delivery partner in Portugal", "an unseren
@@ -863,7 +1270,9 @@ def _handed_over(s: str, match: _KindMatch, clause_start: int, clause_end: int) 
     zugestellt", "nach Portugal zugestellt" and "delivered to the
     destination country" tell the parcel went on to its last carrier.
     "Delivered by our partner", "von unserem Partner zugestellt", "in
-    Portugal zugestellt" and "delivered to our partner shop" don't.
+    Portugal zugestellt", "delivered to our partner shop", "delivered to
+    Spain today at 14:32" and "entregado a nuestro socio local, que te lo
+    entregó hoy" don't.
     """
     countries = phrase_regex(HANDOVER_COUNTRY_WORDS)
     targets = (
@@ -884,6 +1293,16 @@ def _handed_over(s: str, match: _KindMatch, clause_start: int, clause_end: int) 
                 and words[0] in leads
                 and all(word in HANDOVER_FILLER_WORDS for word in words[1:])
                 and (place is None or place.group(1) not in HANDOVER_PLACE_WORDS)
+                and not (
+                    target.group(0) in _NAMED_COUNTRIES
+                    and _delivered_there(
+                        s, match.end + target.end(), clause_end, text, lang
+                    )
+                )
+                and not (
+                    partner
+                    and delivered_onward(s, match.end + target.end(), clause_end)
+                )
             ):
                 return True
         # German puts the participle last: "an unseren Zustellpartner in
@@ -903,7 +1322,10 @@ def _handed_over(s: str, match: _KindMatch, clause_start: int, clause_end: int) 
                 continue
             head = _LAST_WORDS_RE.search(before, 0, target.start())
             lead = head.group(0).split() if head is not None else []
-            if _handover_lead(lead, leads, dative=partner):
+            if _handover_lead(lead, leads, dative=partner) and not (
+                target.group(0) in _NAMED_COUNTRIES
+                and _delivered_there(s, match.end, clause_end, text, lang)
+            ):
                 return True
     return False
 
@@ -916,6 +1338,7 @@ def _match_ok(
     lang: str | None = None,
     *,
     subject: bool = False,
+    today: date | None = None,
 ) -> bool:
     if any(a <= match.start and match.end <= b for a, b in exclusions):
         return False
@@ -950,7 +1373,7 @@ def _match_ok(
     ) or (
         match.kind is MailKind.DELIVERED
         and not match.collected
-        and _expected_delivery(s, text, match, clause_start)
+        and _expected_delivery(s, text, match, clause_start, clause_end, lang, today)
     ):
         return False
     return not (
@@ -968,6 +1391,7 @@ def _kind_matches(
     *,
     subject: bool = False,
     aside: list[_KindMatch] | None = None,
+    today: date | None = None,
 ) -> list[_KindMatch]:
     """Find the status phrases in folded text, minus hypothetical ones.
 
@@ -1021,12 +1445,26 @@ def _kind_matches(
             m
             for m in strays
             if not any(k.start < m.end and m.start < k.end for k in kept)
-            and _match_ok(s, text, m, exclusions.get(m.kind, []), lang, subject=subject)
+            and _match_ok(
+                s,
+                text,
+                m,
+                exclusions.get(m.kind, []),
+                lang,
+                subject=subject,
+                today=today,
+            )
         ]
     result: list[_KindMatch] = []
     for match in kept:
         if not _match_ok(
-            s, text, match, exclusions.get(match.kind, []), lang, subject=subject
+            s,
+            text,
+            match,
+            exclusions.get(match.kind, []),
+            lang,
+            subject=subject,
+            today=today,
         ):
             continue
         if match.decisive:
@@ -1056,10 +1494,26 @@ def _kind_matches(
         elif (
             match.kind is MailKind.DELIVERED
             and not match.collected
-            and _handed_over(s, match, clause_start, clause_end)
+            and _handed_over(s, match, clause_start, clause_end, text, lang)
         ):
-            # Delivered to a partner or a country: it goes on with them.
-            match = _KindMatch(MailKind.IN_TRANSIT, match.start, match.end)
+            if collected_from_partner(s, match.end, clause_end):
+                # Left with a partner the user collects it from: it waits there.
+                match = _KindMatch(
+                    MailKind.READY_FOR_PICKUP, match.start, match.end, left=True
+                )
+                if not _match_ok(
+                    s,
+                    text,
+                    match,
+                    exclusions.get(match.kind, []),
+                    lang,
+                    subject=subject,
+                    today=today,
+                ):
+                    continue
+            else:
+                # Delivered to a partner or a country: it goes on with them.
+                match = _KindMatch(MailKind.IN_TRANSIT, match.start, match.end)
         result.append(match)
     # A guarded wording next to a delivery is another parcel's, or an offer:
     # "Your package was delivered. Another one is still waiting for you".
@@ -1438,10 +1892,22 @@ def _decide_kind(
     carrier, to read its numbers.
     """
     subject_matches = _kind_matches(
-        doc.fsubject, doc.subject, spec, doc.language, subject=True
+        doc.fsubject,
+        doc.subject,
+        spec,
+        doc.language,
+        subject=True,
+        today=doc.sender_today,
     )
     aside: list[_KindMatch] = []
-    matches = _kind_matches(doc.folded, doc.text, spec, doc.language, aside=aside)
+    matches = _kind_matches(
+        doc.folded,
+        doc.text,
+        spec,
+        doc.language,
+        aside=aside,
+        today=doc.sender_today,
+    )
     progress = _progress_lines(doc, matches)
     body = [m for m in matches if doc.line_index(m.start) not in progress]
     steps = [*matches, *aside]
@@ -2515,7 +2981,14 @@ def _gainsaying_words(doc: _Doc) -> list[_KindMatch]:
     return [
         match
         for match in found
-        if _match_ok(s, doc.text, match, exclusions.get(match.kind, []), doc.language)
+        if _match_ok(
+            s,
+            doc.text,
+            match,
+            exclusions.get(match.kind, []),
+            doc.language,
+            today=doc.sender_today,
+        )
     ]
 
 
@@ -2886,7 +3359,12 @@ def _anchor_eta(doc: _Doc, matches: list[_KindMatch]) -> Eta | None:
         if eta is not None:
             return eta
     for match in _kind_matches(
-        doc.fsubject, doc.subject, CarrierSpec("", ()), doc.language, subject=True
+        doc.fsubject,
+        doc.subject,
+        CarrierSpec("", ()),
+        doc.language,
+        subject=True,
+        today=doc.sender_today,
     ):
         if match.kind in (MailKind.OUT_FOR_DELIVERY, MailKind.IN_TRANSIT):
             eta = parse_eta(doc.subject[match.start :], doc.date, doc.tz, doc.language)

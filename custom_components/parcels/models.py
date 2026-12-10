@@ -1611,13 +1611,28 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
 
     # A shipment's e-mails list what the package holds; an order's e-mails
     # list the order's items, which may come in several packages. What a parser
-    # or the user found replaces what the AI read.
-    listed = [o for o in origins if o.items and o.source is not Source.AI] or [
-        o for o in origins if o.items
-    ]
+    # or the user found replaces what the AI read. Among the AI's readings, a
+    # carrier's e-mail counts only when no other origin has items: the model
+    # takes its shipper's name for one ("Envios Exemplo").
+    with_items = [o for o in origins if o.items]
+    listed = (
+        [o for o in with_items if o.source is not Source.AI]
+        or [o for o in with_items if not is_carrier_mail(o)]
+        or with_items
+    )
     shipped = [o for o in listed if o.tracking_number or o.amazon_shipment_id]
     items = unique_items(item for o in shipped or listed for item in o.items)
-    order_numbers = unique_orders(order for o in origins for order in o.order_numbers)
+    tracking_keys = {
+        plain_number(value)
+        for value in (number, *(o.tracking_number for o in numbered))
+        if value
+    }
+    order_numbers = unique_orders(
+        order
+        for o in origins
+        for order in o.order_numbers
+        if plain_number(order) not in tracking_keys
+    )
     shipment_ids: set[str] = set()
     references: list[str] = []
     # A shop's shipment number that's the tracking number too shows once.

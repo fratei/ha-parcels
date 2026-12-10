@@ -1726,6 +1726,40 @@ def test_ai_filled_until_confirmed() -> None:
     assert not parcel.state.ai_filled
 
 
+def test_carrier_items_do_not_replace_shop_items() -> None:
+    """Items from a carrier's mail don't replace a shop's own items."""
+    parcel = _parcel(
+        origins=(
+            _origin(
+                "shop",
+                source=Source.AI,
+                label="shop.example",
+                merchant="Shop",
+                items=("PLA Matte Filament", "PLA Basic Filament"),
+            ),
+            _carrier(
+                "carrier",
+                source=Source.AI,
+                tracking_number="05212345678901",
+                items=("DHL eCommerce",),
+                time=at(hours=1),
+            ),
+        )
+    )
+    assert parcel.state.items == ("PLA Matte Filament", "PLA Basic Filament")
+
+
+def test_order_numbers_matching_tracking_numbers_are_dropped() -> None:
+    """An order number equal to the parcel's tracking number is hidden."""
+    parcel = _parcel(
+        origins=(
+            _origin("shop", order_numbers=("Order 1001", "05212345678901")),
+            _origin("ship", tracking_number="05212345678901", time=at(hours=1)),
+        )
+    )
+    assert parcel.state.order_numbers == ("Order 1001",)
+
+
 def test_provisional_until_tracked() -> None:
     """An order without a tracking number is provisional."""
     parcel = _parcel(

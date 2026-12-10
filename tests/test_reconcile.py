@@ -1751,6 +1751,173 @@ def test_repair_cleans_items_and_merges_orders() -> None:
     assert repair_store(data, _nov(22, 9)) == set()
 
 
+def _put(data: ParcelsData, contrib: Contribution) -> None:
+    """Apply an e-mail and reconcile, as the engine does after a mail check."""
+    when = contrib.origin.time
+    apply_contribution(data, contrib, when)
+    reconcile(data, when + timedelta(minutes=1))
+
+
+LOJA = "loja-exemplo.example"
+LOJA_NAME = "Loja Exemplo"
+LOJA_ORDER = "#7701"
+S10_1 = "RR123456785PT"
+S10_2 = "RR987654324PT"
+VELA_AZUL = "Vela Exemplo Azul"
+VELA_VERMELHA = "Vela Exemplo Vermelha"
+PERFUME = "Eau de Parfum Exemplo Rosa"
+
+
+def _loja(
+    origin_id: str, kind: MailKind, when: datetime, **kwargs: Any
+) -> Contribution:
+    """An e-mail of the shop about order #7701."""
+    kwargs.setdefault("label", LOJA)
+    return contribution(
+        origin_id,
+        kind=kind,
+        time=when,
+        merchant=LOJA_NAME,
+        orders=(LOJA_ORDER,),
+        **kwargs,
+    )
+
+
+def _ctt_contents(
+    origin_id: str, number: str, items: tuple[str, ...], when: datetime
+) -> Contribution:
+    """CTT's e-mail about a package of order #7701, listing what it holds."""
+    return contribution(
+        origin_id,
+        kind=MailKind.OUT_FOR_DELIVERY,
+        time=when,
+        label="ctt.pt",
+        carrier="ctt",
+        number=number,
+        merchant=LOJA_NAME,
+        orders=(LOJA_ORDER,),
+        items=items,
+    )
+
+
+def test_each_package_shows_what_its_carrier_lists() -> None:
+    """A package shows its carrier's contents, not the whole order's items.
+
+    The shop's order e-mail lists both items and has no tracking number;
+    CTT's e-mails list each package's. The shop's delivery naming the second
+    item then joins the second package.
+    """
+    data = ParcelsData()
+    _put(
+        data,
+        _loja(
+            "msg:o1#0", MailKind.ORDER, _nov(10, 8), items=(VELA_AZUL, VELA_VERMELHA)
+        ),
+    )
+    _put(data, _ctt_contents("msg:c1#0", S10_1, (VELA_AZUL,), _nov(10, 10)))
+    _put(data, _ctt_contents("msg:c2#0", S10_2, (VELA_VERMELHA,), _nov(10, 10, 5)))
+    assert _holder(data, "msg:c1#0").state.items == (VELA_AZUL,)
+    assert _holder(data, "msg:c2#0").state.items == (VELA_VERMELHA,)
+
+    _put(
+        data,
+        _loja(
+            "msg:d1#0",
+            MailKind.DELIVERED,
+            _nov(10, 13),
+            label="shop.app",
+            items=(VELA_VERMELHA,),
+        ),
+    )
+
+    assert _holder(data, "msg:d1#0") is _holder(data, "msg:c2#0")
+    assert _holder(data, "msg:c2#0").state.status is ParcelStatus.DELIVERED
+    assert _holder(data, "msg:c1#0").state.status is ParcelStatus.OUT_FOR_DELIVERY
+
+
+def test_carrier_contents_beat_items_the_ai_misread() -> None:
+    """A parser's reading of a carrier's contents beats the AI's order items.
+
+    Only the AI's reading of a carrier's own e-mail gives way to other items.
+    """
+    data = ParcelsData()
+    _put(
+        data,
+        _loja(
+            "msg:o1#0",
+            MailKind.ORDER,
+            _nov(10, 8),
+            source=Source.AI,
+            items=("Amostra Exemplo de verão", "Cartão Exemplo de oferta"),
+        ),
+    )
+    _put(data, _ctt_contents("msg:c1#0", S10_1, (PERFUME,), _nov(10, 10)))
+    assert _holder(data, "msg:c1#0").state.items == (PERFUME,)
+
+    _put(data, _loja("msg:d1#0", MailKind.DELIVERED, _nov(10, 13), items=(PERFUME,)))
+
+    parcel = _holder(data, "msg:d1#0")
+    assert parcel is _holder(data, "msg:c1#0")
+    assert parcel.state.status is ParcelStatus.DELIVERED
+
+
+@pytest.mark.parametrize(
+    ("number", "label", "carrier"),
+    [("12345678", "paack.co", "paack"), ("AB1234567", LOJA, "other")],
+    ids=["carrier_tracks_by_order", "own_courier"],
+)
+def test_order_number_that_is_the_tracking_number_still_joins(
+    number: str, label: str, carrier: str
+) -> None:
+    """A parcel whose only order number is its tracking number keeps that key.
+
+    The update's repairs leave it, so the shop's later delivery, which names
+    only the order, joins the package.
+    """
+    data = ParcelsData()
+    _put(
+        data,
+        contribution(
+            "msg:o1#0",
+            kind=MailKind.ORDER,
+            time=_nov(10, 8),
+            label=LOJA,
+            merchant=LOJA_NAME,
+            orders=(number,),
+        ),
+    )
+    _put(
+        data,
+        contribution(
+            "msg:c1#0",
+            kind=MailKind.IN_TRANSIT,
+            time=_nov(10, 10),
+            label=label,
+            carrier=carrier,
+            number=number,
+            merchant=LOJA_NAME,
+            orders=(number,),
+        ),
+    )
+
+    assert repair_store(data, _nov(10, 11), since=6) == set()
+    _put(
+        data,
+        contribution(
+            "msg:d1#0",
+            kind=MailKind.DELIVERED,
+            time=_nov(10, 15),
+            label=LOJA,
+            merchant=LOJA_NAME,
+            orders=(number,),
+        ),
+    )
+
+    parcel = _holder(data, "msg:d1#0")
+    assert parcel is _holder(data, "msg:c1#0")
+    assert parcel.state.status is ParcelStatus.DELIVERED
+
+
 @pytest.mark.parametrize("rival_eta", [_eta(7), _eta(11)], ids=["late", "early"])
 def test_delivery_another_order_could_be_is_suggested(rival_eta: Eta) -> None:
     """A delivery joins the order due that day only when no other order could be it.

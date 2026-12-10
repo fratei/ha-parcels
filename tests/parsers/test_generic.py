@@ -766,6 +766,80 @@ def test_delivered_to_a_handover_point(subject: str, kind: MailKind) -> None:
     assert detect_kind(subject) == (kind, "subject")
 
 
+@pytest.mark.parametrize(
+    ("subject", "kind"),
+    [
+        ("Votre colis a été livré à notre partenaire local", MailKind.IN_TRANSIT),
+        (
+            "Il tuo pacco è stato consegnato al nostro partner locale",
+            MailKind.IN_TRANSIT,
+        ),
+        ("Je pakket is bezorgd bij onze lokale partner", MailKind.IN_TRANSIT),
+        ("Votre colis a été livré à votre conjoint", MailKind.DELIVERED),
+        ("Il tuo pacco è stato consegnato al tuo partner", MailKind.DELIVERED),
+        ("Je pakket is bezorgd bij je partner", MailKind.DELIVERED),
+    ],
+)
+def test_local_partner_handover_is_not_spouse_delivery(
+    subject: str, kind: MailKind
+) -> None:
+    """Local delivery partners are handovers; spouse terms still mean delivered."""
+    assert detect_kind(subject) == (kind, "subject")
+
+
+_DEC_4 = datetime(2026, 12, 4, 15, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        pytest.param(
+            "La tua spedizione 123456789012 è stata consegnata al nostro partner"
+            " locale, che te l'ha consegnata oggi alle 14:32.",
+            MailKind.DELIVERED,
+            id="it_delivered_on",
+        ),
+        pytest.param(
+            "Je pakket 3SABCD1234567 is bezorgd bij onze lokale partner en vandaag"
+            " om 14:32 aan je overhandigd.",
+            MailKind.DELIVERED,
+            id="nl_delivered_on",
+        ),
+        pytest.param(
+            "La tua spedizione 123456789012 è stata consegnata al nostro partner"
+            " locale, che la consegnerà a te.",
+            MailKind.IN_TRANSIT,
+            id="it_to_come",
+        ),
+        pytest.param(
+            "Je pakket 3SABCD1234567 is bezorgd bij onze lokale partner, die het bij"
+            " je aflevert.",
+            MailKind.IN_TRANSIT,
+            id="nl_to_come",
+        ),
+        pytest.param(
+            "La tua spedizione 123456789012 è stata consegnata al nostro partner"
+            " Tabacchi Sole, dove puoi ritirarla fino al 10/12.",
+            MailKind.READY_FOR_PICKUP,
+            id="it_collect",
+        ),
+        pytest.param(
+            "Je pakket 3SABCD1234567 is bezorgd bij onze partner Tabak Zon, waar je"
+            " het tot 10-12 kunt ophalen.",
+            MailKind.READY_FOR_PICKUP,
+            id="nl_collect",
+        ),
+    ],
+)
+def test_after_a_hand_over_to_a_partner(
+    text: str, kind: MailKind, tz: ZoneInfo
+) -> None:
+    """What the partner did next decides: delivered today, to come or to collect."""
+    result = _parse(_message("Update", text, sent=_DEC_4), tz)
+    assert result is not None
+    assert result.kind is kind
+
+
 def test_detect_kind_from_body() -> None:
     """Without a kind in the subject, the start of the body is read."""
     assert detect_kind(

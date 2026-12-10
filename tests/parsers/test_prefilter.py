@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.parcels.parsers.base import MailMessage
 from custom_components.parcels.parsers.prefilter import (
+    CART_REMINDER_TOPICS,
     FEEDBACK_TOPICS,
     MARKETING_PHRASES,
     MESSAGE_TOPICS,
@@ -442,6 +443,53 @@ NOT_SHIPPING_SUBJECTS: dict[str, list[str]] = {
 def test_known_sender_subject_about_something_else(subject: str) -> None:
     """Feedback, invoices, notices and offers aren't shipping e-mails."""
     assert not known_sender_subject(subject)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Complete Your Purchase",
+        "You left items in your cart",
+        "Ainda tem artigos no carrinho",
+        "Finalize a sua compra",
+        "Completa tu compra",
+        "Productos en tu carrito",
+        "Ihr Warenkorb wartet auf Sie",
+        "Einkauf abschließen",
+        "Vous avez oublié quelque chose dans votre panier",
+        "Hai dimenticato qualcosa nel carrello",
+        "Je winkelwagen wacht op je",
+        "Rond je bestelling af",
+    ],
+)
+def test_cart_reminders_are_not_shipping(subject: str) -> None:
+    """Cart and checkout reminders are no shipping topic, from any sender."""
+    assert not_shipping_topic(subject)
+    assert not known_sender_subject(subject)
+    assert not is_candidate(UNKNOWN, subject)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Merci pour votre commande - récapitulatif de votre panier",
+        "Votre commande et votre panier",
+        "Votre panier : commande 12345 expédiée",
+        "Bestellbestätigung \u2013 Ihr Warenkorb",
+        "Ihre Bestellung: Ihr Warenkorb",
+        "Conferma d'ordine: il tuo carrello",
+        "Il tuo ordine dal carrello",
+        "Je bestelling is bevestigd \u2013 winkelwagen",
+        "Thank you for completing your purchase",
+        "Complete purchase protection: your order has shipped",
+        "Complete your order: it has shipped",
+    ],
+)
+def test_order_subjects_naming_the_cart_are_shipping(subject: str) -> None:
+    """A word for the cart alone, or a status, keeps an order's subject."""
+    assert not not_shipping_topic(subject)
+    assert known_sender_subject(subject)
+    assert is_candidate(UNKNOWN, subject)
 
 
 @pytest.mark.parametrize(
@@ -1069,6 +1117,7 @@ def test_keyword_tables_cover_all_languages() -> None:
         WEAK_KEYWORDS,
         MARKETING_PHRASES,
         FEEDBACK_TOPICS,
+        CART_REMINDER_TOPICS,
         MESSAGE_TOPICS,
         SURVEY_ACTIONS,
         SUBJECT_STATUSES,

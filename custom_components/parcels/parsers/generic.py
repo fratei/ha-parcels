@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from ..const import MailKind
 from .base import Eta, MailMessage, ParsedShipment, ParseResult, SenderVerdict
 from .carriers import brand_carriers
+from .carriers._common import collected_from_partner, delivered_onward
 from .codes import find_code, has_code_label, mask_codes
 from .eta import find_eta
 from .lang import detect_language, fold, fold_aligned
@@ -1215,6 +1216,25 @@ _HANDOVER_RES: tuple[tuple[MailKind, re.Pattern[str]], ...] = tuple(
     )
     for kind, targets in HANDOVER_TARGETS.items()
 )
+# "à notre partenaire local", "al nostro partner locale", "bij onze lokale
+# partner", "a nuestro socio": a local carrier takes the parcel on. "Your
+# partner" is the user's, and "ons partnerpunt" a pickup point.
+_PARTNER_PREPOSITIONS = "a|au|aux|al|alla|ao|aos|aan|bij|to|an"
+_PARTNER_ARTICLES = "the|a|o|os|el|los|le|les|la|il|i|de|het|den|dem|die"
+_PARTNER_OURS = (
+    "our|notre|nos|nostro|nostra|nostri|nosso|nossa|nossos|nuestro|nuestra"
+    "|nuestros|onze|ons|unseren|unserem|unsere"
+)
+_PARTNER_LOCALS = "local|locale|locales|locali|locais|lokale|lokalen"
+_PARTNER_WORDS = (
+    "partenaires?|partners?|partnern|parceir[oa]s?|socios?|colaborador(?:es)?"
+)
+_PARTNER_HANDOVER_RE = re.compile(
+    rf"\s+(?:{_PARTNER_PREPOSITIONS})\s+(?:(?:{_PARTNER_ARTICLES})\s+)?"
+    rf"(?:(?:(?:{_PARTNER_OURS})\s+(?:(?:{_PARTNER_LOCALS})\s+)?"
+    rf"|(?:{_PARTNER_LOCALS})\s+)(?:{_PARTNER_WORDS})"
+    rf"|(?:{_PARTNER_WORDS})\s+(?:{_PARTNER_LOCALS}))(?![a-z0-9\-])"
+)
 
 
 def _blank_links(text: str) -> str:
@@ -1244,11 +1264,25 @@ def _guarded(folded: str, start: int, conditional: frozenset[str]) -> bool:
 
 
 def _delivered_to(folded: str, end: int) -> MailKind | None:
-    """Return the real kind of "delivered to the carrier/pickup point/depot"."""
+    """Return the real kind of "delivered to the carrier/pickup point/depot".
+
+    A partner that then delivered it to the user today leaves it delivered:
+    "consegnata al nostro partner locale, che te l'ha consegnata oggi". One
+    the user collects it from has it ready for pickup: "bij onze partner
+    Tabak Zon, waar je het tot 10-12 kunt ophalen".
+    """
     tail = folded[end : end + 160]
     for kind, regex in _HANDOVER_RES:
         if regex.match(tail):
             return kind
+    if (partner := _PARTNER_HANDOVER_RE.match(tail)) is not None:
+        rest = end + partner.end()
+        stop = _sentences_end(folded, end, 1)
+        if delivered_onward(folded, rest, stop):
+            return None
+        if collected_from_partner(folded, rest, stop):
+            return MailKind.READY_FOR_PICKUP
+        return MailKind.IN_TRANSIT
     return None
 
 

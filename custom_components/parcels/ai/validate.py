@@ -149,6 +149,7 @@ NOTE_ITEM_RECOMMENDED = "item_recommended"
 NOTE_ITEM_FRAGMENT = "item_fragment"
 NOTE_ITEM_IS_NUMBER = "item_is_number"
 NOTE_ITEM_PLACEHOLDER = "item_placeholder"
+NOTE_ITEM_IS_CARRIER_LABEL = "item_is_carrier_label"
 NOTE_KIND_FROM_TEXT = "kind_from_text"
 NOTE_NOT_OUT_TODAY = "out_for_delivery_not_today"
 NOTE_ETA_DROPPED_FOR_KIND = "eta_dropped_for_kind"
@@ -955,19 +956,35 @@ class _Checker:
             return Validation(None, ("kind_invalid",))
         self.read_codes(kind)
         merchant = self.merchant()
-        items = self.items()
         pickup_point = self.pickup_point(kind)
         pickup_code = self.pickup_code()
         orders = self.orders()
         carrier = self.carrier()
         merchant = self.checked_merchant(merchant, carrier)
+        items = self.items_without_carrier_labels(
+            self.items(), merchant=merchant, carrier=carrier
+        )
         orders, moved = self.carrier_orders(orders, carrier)
         numbers, detected = self.tracking_numbers(carrier, orders, moved)
-        strong = {number for number, _ in numbers if is_strong_number(number)}
+        # The model's own tracking numbers: a value it also gave as an order
+        # is resolved by the e-mail's label (see ``exclusion``). One that only
+        # the detector found leaves the order alone.
+        listed = {
+            _compact(number).upper(): number
+            for number, _ in numbers
+            if number not in detected
+        }
         kept_orders = []
         for order in orders:
-            if _compact(order).upper() in strong:
-                self.error("order_is_tracking")
+            if (number := listed.get(_compact(order).upper())) is not None:
+                # The parcel's tracking number, not an order: a conflict only
+                # when the e-mail itself calls it the order number.
+                if _labelled(
+                    self.detector_text, _tracking_pattern(number), _ORDER_LABEL_RE
+                ):
+                    self.error("order_is_tracking")
+                else:
+                    self.note(NOTE_ORDER_MOVED_TO_TRACKING)
             elif self.code_only(order):
                 self.error("order_is_pickup_code")
             else:
@@ -996,7 +1013,7 @@ class _Checker:
         eta = self.checked_eta(kind)
         kind = self.out_today(kind, eta)
         if kind is MailKind.NOT_PARCEL:
-            if any(n not in detected or n in strong for n, _ in numbers):
+            if any(n not in detected or is_strong_number(n) for n, _ in numbers):
                 self.error("not_parcel_has_tracking")
             numbers = []
         elif detected:
@@ -1241,6 +1258,51 @@ class _Checker:
         kept = tuple(item for item in items if compact_code(item) not in compact)
         if len(kept) < len(items):
             self.notes.append(NOTE_ITEM_IS_NUMBER)
+        return kept
+
+    def items_without_carrier_labels(
+        self, items: tuple[str, ...], merchant: str | None, carrier: str | None
+    ) -> tuple[str, ...]:
+        """Drop the items of a carrier's e-mail that only name who sends it.
+
+        Models list the sender, the carrier or the shop that ships as an
+        item. An item goes when it's one of those names, or when the e-mail
+        writes it only as the parcel's shipper: before a word for the parcel
+        ("your Envios Exemplo package", "Ihre Envios Exemplo Sendung"), after
+        "from" or its translations ("encomenda de Envios Exemplo"), or after a
+        sender's label ("Absender: Envios Exemplo"). An item the e-mail doesn't
+        write is kept.
+        """
+        if not items:
+            return items
+        if not (
+            self.sender_hint
+            or self.name_carrier
+            or relays_carrier_mail(self.message.sender_domain or "")
+        ):
+            return items
+        labels: set[str] = set()
+        for value in (merchant, self.message.sender_name):
+            if value and (key := _alnum(value)):
+                labels.add(key)
+        domain = organizational_domain(self.message.sender_domain or "")
+        if domain and (key := _alnum(domain.partition(".")[0])):
+            labels.add(key)
+        for value in (carrier, self.sender_hint, self.name_carrier):
+            if not value:
+                continue
+            if (name := CARRIER_NAMES.get(value)) and (key := _alnum(name)):
+                labels.add(key)
+            if key := _alnum(value):
+                labels.add(key)
+        text = fold(f"{self.message.subject or ''}\n{self.message.text or ''}")
+        kept = tuple(
+            item
+            for item in items
+            if _alnum(item) not in labels and not _shipper_only(text, item)
+        )
+        if len(kept) < len(items):
+            self.notes.append(NOTE_ITEM_IS_CARRIER_LABEL)
         return kept
 
     def pickup_point(self, kind: MailKind) -> str | None:
@@ -1634,7 +1696,7 @@ class _Checker:
             if not valid:
                 self.error("tracking_invalid")
                 continue
-            reason = self.exclusion(number, orders_compact)
+            reason = self.exclusion(number, orders_compact, listed=True)
             if reason:
                 self.error(reason)
                 continue
@@ -1739,27 +1801,31 @@ class _Checker:
         }
         return close.pop() if len(close) == 1 else None
 
-    def exclusion(self, number: str, orders: set[str]) -> str | None:
+    def exclusion(
+        self, number: str, orders: set[str], *, listed: bool = False
+    ) -> str | None:
         """Return why a tracking number must not be used, or None.
 
         UPU S10, UPS and Amazon numbers identify themselves and are kept, as
         are Paack's order IDs (valid only as Paack's numbers), which its
         e-mails label as order numbers. Others are left out when the e-mail
-        writes them only as a delivery or pickup code, when they equal an
-        order number, or when the e-mail labels them as an order, phone or
-        tax number.
+        writes them only as a delivery or pickup code, or labels them as an
+        order, phone or tax number, and when they equal one of the model's
+        order numbers. With ``listed``, the model gave the number as a
+        tracking number too: then being one of its orders doesn't count, and
+        it's taken out of the orders instead (see ``run``).
         """
         if is_strong_number(number) or PAACK_ID_RE.fullmatch(number):
             return None
         if self.code_only(number):
             return "tracking_is_pickup_code"
-        if number in orders:
-            return "tracking_is_order"
         pattern = _tracking_pattern(number)
         if _labelled(self.detector_text, pattern, _ORDER_LABEL_RE):
             return "tracking_is_order"
         if _labelled(self.detector_text, pattern, _OTHER_NUMBER_LABEL_RE):
             return "tracking_is_other_number"
+        if number in orders and not listed:
+            return "tracking_is_order"
         return None
 
     def checked_eta(self, kind: MailKind) -> Eta | None:
@@ -1975,6 +2041,42 @@ def _compact(value: str) -> str:
 
 def _alnum(text: str) -> str:
     return re.sub(r"[^0-9a-z]", "", fold(text))
+
+
+# What names the shipper in a carrier's e-mail, in folded text: "from" and its
+# translations, or a sender's label, just before a name...
+_SHIPPER_BEFORE_RE = re.compile(
+    r"(?<![a-z0-9])(?:from|de|do|da|du|des|del|della|di|von|van"
+    r"|(?:sender|shipper|absender|versender|remetente|remitente|expediteur"
+    r"|mittente|afzender|verzender)\s*:)\s*$"
+)
+# ... or a word for the parcel just after it ("your Envios Exemplo package").
+_SHIPPER_AFTER_RE = re.compile(
+    r"\s*(?:package|parcel|shipment|encomenda|envio|sendung|paket|lieferung"
+    r"|paquete|colis|envoi|pacco|spedizione|pakket|zending)(?![a-z0-9])"
+)
+
+
+def _shipper_only(text: str, item: str) -> bool:
+    """Return True when a folded text writes an item, and only as the shipper."""
+    words = fold(item).split()
+    if not words:
+        return False
+    pattern = re.compile(
+        r"(?<![a-z0-9])"
+        + r"\s+".join(re.escape(word) for word in words)
+        + r"(?![a-z0-9])"
+    )
+    written = False
+    for match in pattern.finditer(text):
+        written = True
+        before = text[max(0, match.start() - LABEL_WINDOW_CHARS) : match.start()]
+        if not (
+            _SHIPPER_BEFORE_RE.search(before)
+            or _SHIPPER_AFTER_RE.match(text, match.end())
+        ):
+            return False
+    return written
 
 
 def _generic_place(text: str) -> bool:

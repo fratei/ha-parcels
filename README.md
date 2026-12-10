@@ -103,6 +103,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
   delivery goes where the rules above put it: **Needs review** may at once
   suggest it with that same package, as for any delivery whose items fit
   none of the order's packages.
+  A package shows the items its shipment's e-mails list, else its order's.
+  What a parser read comes before what the local AI read, and the AI's
+  reading of a carrier's own e-mail gives the items only when no other
+  e-mail has any: it may take the shipper's name for an item.
   Placeholders such as "item 1" aren't items. Nor, when Parcels compares
   items, is a title that two orders with nothing in common share, as a
   shop's "buy it again" suggestion read as an item, or an item bought
@@ -1079,8 +1083,10 @@ it went, help to improve, a survey or whether you'd recommend the sender,
 as in "Ajude-nos a melhorar", "Como classificaria …?", "We'd love to hear
 from you", "How did we do?" or "How likely are you to recommend us?", ends
 with a survey's question, as in "Tem um minuto?", or is about an invoice, a
-service notice such as opening hours, a fraud warning or new terms, or the
-sender's app or offers: such an e-mail isn't about a parcel, even when it
+service notice such as opening hours, a fraud warning or new terms, the
+sender's app or offers, or a cart or checkout you left unfinished, as in
+"Complete your purchase", "Ainda tem artigos no carrinho" or "Ihr Warenkorb
+wartet auf Sie": such an e-mail isn't about a parcel, even when it
 names an order, unless its subject also gives the parcel's status, as in
 "Foi entregue: avalie a entrega", "Entrega concluída: avalie a sua
 experiência", "Encomenda levantada", "Paket abgeholt" or "Your parcel is
@@ -1985,7 +1991,10 @@ refund e-mail that the answer says with confidence isn't about a parcel.
 The last day to collect, the next attempt and where a parcel was left are
 read from the e-mail's own wording, as for the parsers, never from the
 answer. Items that name no product, such as "Item 1" or "Unknown item", are
-dropped.
+dropped, and so are those of a carrier's e-mail that only name its sender,
+the carrier or the shipper, as "Envios Exemplo" in "your Envios Exemplo
+package". A number given both as a tracking number and as an order number
+is the tracking number, unless the e-mail calls it the order number.
 Paack's order IDs are kept as the e-mail writes them, and in Paack's own
 e-mails the part before `_`, given alone as the order number, becomes the
 shipment reference. [docs/ai-benchmark.md](docs/ai-benchmark.md) lists the
@@ -2465,6 +2474,45 @@ actions:
   **Mark delivered** in its details. Otherwise, as Parcels doesn't read the
   e-mails it read before again by itself, run `parcels.reprocess` with the
   parcel's `parcel_id`, as in the item above.
+
+  Before 0.1.33, Parcels also read these as a delivery: a delivery to come,
+  with who will make it, after "due to arrive", "Estimated delivery:",
+  "Voraussichtliche Zustellung", "kommt … an", "Previsão de entrega",
+  "Deve chegar", "Deverá chegar", "Chegará", "Se prevé", "Debería" or
+  "Llegará"; a "Delivered by DHL eCommerce" footer under news of a parcel
+  on its way; a hand-over in Spanish, French, Italian or Dutch, as in
+  "entregado a nuestro socio local", "livré à notre partenaire local",
+  "consegnata al nostro partner locale" or "bezorgd bij onze lokale
+  partner"; and a delivery by someone on a day after the e-mail's, as in
+  "Zugestellt durch DPD: 05.12.". A partner the parcel is left with for you
+  to collect, as in "entregado a nuestro socio Tabacos Sol, donde puedes
+  recogerlo hasta el 10/12", now has it ready for pickup.
+- **A delivery showed in transit or out for delivery.** In 0.1.31 and
+  0.1.32, Parcels read these deliveries as a hand-over or a delivery to
+  come: "was delivered to Spain today at 14:32", "… and signed for by
+  Alex", "… and left at your front door", "was expected on Monday and
+  delivered by our partner today at 14:32", "Expected: Monday 30 November ·
+  Delivered by DPD: today at 14:32", "Erwartet am 03.12., zugestellt von DPD
+  am 04.12." and "foi entregue ao nosso parceiro local, que a entregou hoje
+  às 14:32". Since 0.1.33 they're deliveries, unless the next sentence says
+  someone will still deliver it, as in "… today at 14:32. Our local
+  delivery partner CTT will deliver it within 2 days." For a parcel read
+  before the update, select **Mark delivered**, or run `parcels.reprocess`
+  with its `parcel_id`.
+- **A reminder of a cart showed as an order.** Before 0.1.33, a shop's
+  reminder of a cart or checkout you left unfinished, as in "Complete your
+  purchase", could be read as an order, by the local AI too. After the
+  update, Parcels doesn't read such reminders, in the seven languages it
+  reads. Remove one already added with **Remove from Parcels** in its
+  **E-mails**, or **Dismiss** it in **Needs review**.
+- **A parcel's items were the shipper's name, or its order numbers held its
+  tracking number.** Before 0.1.33, the local AI's reading of a carrier's
+  e-mail could replace the shop's items with the shipper's name, as
+  "Envios Exemplo" for DHL's "your Envios Exemplo package", and give the
+  tracking number as an order number too. After the update, the shop's
+  items show, and an order number that is the parcel's tracking number
+  isn't shown, though it still joins the order's e-mails. The local AI's
+  new readings leave out both.
 - **A Correos Express parcel showed twice.** Before 0.1.31, the 16-digit
   number in Correos Express's e-mails and the 23-digit one on its label,
   which 17TRACK or the Parcel app may follow, counted as two parcels, each

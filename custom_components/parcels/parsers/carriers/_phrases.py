@@ -1278,6 +1278,295 @@ EXPECTED_WORDS: Final[frozenset[str]] = frozenset(
         "verwacht",
     }
 )
+# More words that tell a delivery is only forecast, read like those:
+# "Voraussichtliche Zustellung: 4-5 Werktage, zugestellt durch …", "Deve
+# chegar dentro de 4-5 dias úteis, entregue pelo …", "Se prevé que llegue
+# …, entregado por …", "It is due to arrive in 4-5 business days,
+# delivered by …".
+FORECAST_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "arrive",
+        "arrives",
+        "arriving",
+        "voraussichtliche",
+        "voraussichtlichen",
+        "voraussichtlicher",
+        "voraussichtliches",
+        "voraussichtlichem",
+        "erwartete",
+        "erwarteten",
+        "kommt",
+        "ankommen",
+        "eintreffen",
+        "trifft",
+        "previsao",
+        "estimativa",
+        "estimada",
+        "estimado",
+        "deve",
+        "devem",
+        "devera",
+        "deverao",
+        "chegar",
+        "chegara",
+        "chegarao",
+        "chegue",
+        "cheguem",
+        "prevision",
+        "preve",
+        "deberia",
+        "deberian",
+        "debe",
+        "deben",
+        "llegar",
+        "llegara",
+        "llegaran",
+        "llegue",
+        "lleguen",
+        "estime",
+        "estimee",
+        "devrait",
+        "devraient",
+        "arriver",
+        "arrivera",
+        "arriveront",
+        "stimata",
+        "stimato",
+        "dovrebbe",
+        "dovrebbero",
+        "arrivare",
+        "arriveranno",
+        "verwachte",
+        "geschatte",
+        "komt",
+        "aankomen",
+    }
+)
+# Participles among those words that a comparison makes past: "earlier than
+# expected", "wie erwartet", "antes de lo previsto", "mais cedo do que o
+# previsto", "comme prévu".
+EXPECTED_PARTICIPLES: Final[frozenset[str]] = frozenset(
+    {
+        "expected",
+        "estimated",
+        "scheduled",
+        "erwartet",
+        "previsto",
+        "prevista",
+        "prevu",
+        "prevue",
+        "verwacht",
+        "estimada",
+        "estimado",
+        "stimata",
+        "stimato",
+        "estime",
+        "estimee",
+    }
+)
+COMPARISON_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "as",
+        "than",
+        "als",
+        "wie",
+        "como",
+        "comme",
+        "come",
+        "dan",
+        "zoals",
+        "que",
+        "del",
+        "conforme",
+        "quanto",
+    }
+)
+# "do que o previsto", "de lo previsto", "según lo previsto".
+COMPARISON_ARTICLES: Final[frozenset[str]] = frozenset(
+    {"o", "lo", "le", "il", "la", "el"}
+)
+COMPARISON_ARTICLE_LEADS: Final[frozenset[str]] = frozenset(
+    {"que", "de", "do", "di", "segun"}
+)
+# Salutations that open with a forecast word: "Estimado cliente".
+SALUTATION_NOUNS: Final[frozenset[str]] = frozenset(
+    {
+        "cliente",
+        "clientes",
+        "clienta",
+        "senor",
+        "senora",
+        "sr",
+        "sra",
+        "usuario",
+        "usuaria",
+        "comprador",
+        "compradora",
+        "amigo",
+        "amiga",
+    }
+)
+# Past forms of "to be" that make an expectation past: "was expected on
+# Monday and delivered by our partner today".
+PAST_TO_BE_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "was",
+        "were",
+        "wurde",
+        "wurden",
+        "war",
+        "waren",
+        "foi",
+        "foram",
+        "era",
+        "eram",
+        "estava",
+        "fue",
+        "fueron",
+        "eran",
+        "estaba",
+        "fut",
+        "etait",
+        "etaient",
+        "fu",
+        "erano",
+        "werd",
+    }
+)
+# A past arrival, before a delivery's agent: "arrived as expected, delivered
+# by our local delivery partner", "kam früher als erwartet an, zugestellt
+# von DPD".
+ARRIVED_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "arrived",
+        "kam",
+        "kamen",
+        "angekommen",
+        "eingetroffen",
+        "chegou",
+        "chegaram",
+        "chegado",
+        "llego",
+        "llegaron",
+        "llegado",
+        "aangekomen",
+        "gearriveerd",
+        "arrivato",
+        "arrivata",
+        "arrivati",
+        "arrivate",
+    }
+)
+# French says "est arrivé" for "has arrived".
+FRENCH_ARRIVAL_WORDS: Final[frozenset[str]] = frozenset(
+    {"arrive", "arrivee", "arrives", "arrivees"}
+)
+FRENCH_ETRE_WORDS: Final[frozenset[str]] = frozenset(
+    {"est", "sont", "etait", "etaient", "ete", "suis", "sommes", "etes"}
+)
+# Words before a clock that make it a window or a guess, not when a parcel
+# was delivered: "between 10:00 and 12:00", "ab 14:00 Uhr", "por volta das
+# 14:00", "jusqu'à 18h00". Those after them only right before it: "by 18:00".
+WINDOW_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "between",
+        "from",
+        "after",
+        "before",
+        "until",
+        "till",
+        "around",
+        "about",
+        "approximately",
+        "approx",
+        "zwischen",
+        "ab",
+        "nach",
+        "vor",
+        "bis",
+        "gegen",
+        "spatestens",
+        "entre",
+        "partir",
+        "desde",
+        "ate",
+        "antes",
+        "volta",
+        "hasta",
+        "hacia",
+        "jusqu",
+        "jusqu'a",
+        "jusqu'au",
+        "avant",
+        "vers",
+        "tra",
+        "fra",
+        "dalle",
+        "entro",
+        "prima",
+        "verso",
+        "circa",
+        "ca",
+        "tussen",
+        "vanaf",
+        "voor",
+        "tot",
+        "rond",
+        "omstreeks",
+        "uiterlijk",
+    }
+)
+WINDOW_NEXT_WORDS: Final[frozenset[str]] = frozenset({"by", "des", "na"})
+# Words that end a delivery to a country: it reached the user there.
+# "Delivered to Portugal and signed for by Alex today at 14:32".
+DELIVERED_THERE_PHRASES: Final[tuple[str, ...]] = (
+    "signed for",
+    "signed by",
+    "left at",
+    "left in",
+    "left on",
+    "left with",
+    "unterschrieben",
+    "abgelegt",
+    "assinado",
+    "assinada",
+    "firmado",
+    "firmada",
+    "signe",
+    "signee",
+    "firmato",
+    "firmata",
+    "getekend",
+)
+# What a footer's other parts open with: "Shipped with Loja Exemplo ·
+# Delivered by DHL eCommerce" names who delivers, not that it was.
+ROLE_LABELS: Final[tuple[str, ...]] = (
+    "shipped with",
+    "shipped by",
+    "sold by",
+    "fulfilled by",
+    "dispatched by",
+    "dispatched with",
+    "sent by",
+    "sent with",
+    "versandt mit",
+    "versandt von",
+    "versandt durch",
+    "verkauft von",
+    "enviado por",
+    "enviado com",
+    "enviado con",
+    "vendido por",
+    "expedie par",
+    "expedie avec",
+    "vendu par",
+    "spedito da",
+    "spedito con",
+    "venduto da",
+    "verzonden door",
+    "verzonden met",
+    "verkocht door",
+)
 # The words that bring a delivery's agent: "delivered by", "zugestellt von".
 DELIVERY_AGENT_WORDS: Final[frozenset[str]] = frozenset(
     {
@@ -1298,6 +1587,36 @@ DELIVERY_AGENT_WORDS: Final[frozenset[str]] = frozenset(
         "dagli",
         "door",
     }
+)
+# A partner the user collects the parcel from, after it was handed over:
+# "a nuestro socio Tabacos Sol, donde puedes recogerlo hasta el 10/12",
+# "al nostro partner Tabacchi Sole, dove puoi ritirarla", "bij onze partner
+# Tabak Zon, waar je het tot 10-12 kunt ophalen". It waits there.
+HANDOVER_COLLECT_PHRASES: Final[tuple[str, ...]] = (
+    "you can collect it",
+    "collect it by",
+    "collect it until",
+    "pick it up by",
+    "pick it up until",
+    "pode levanta*",
+    "podera levanta*",
+    "pode recolhe*",
+    "puedes recoger*",
+    "puede recoger*",
+    "podras recoger*",
+    "podra recoger*",
+    "abholen",
+    "abzuholen",
+    "pouvez le retirer",
+    "pourrez le retirer",
+    "pouvez la retirer",
+    "pourrez la retirer",
+    "puoi ritirar*",
+    "potrai ritirar*",
+    "puo ritirar*",
+    "kunt ophalen",
+    "kunt afhalen",
+    "kan ophalen",
 )
 # Who takes a parcel over for its last leg. A parcel "delivered to our
 # delivery partner" or "dem Zustellpartner zugestellt" was handed over, not
@@ -1321,10 +1640,14 @@ HANDOVER_PARTNER_WORDS: Final[tuple[str, ...]] = (
     "parceira",
     "partenaire",
     "partenaires",
+    "socio",
+    "socios",
+    "colaborador",
+    "colaboradores",
 )
 # Countries a parcel is "delivered to" on its way: "delivered to the
 # destination country", "nach Portugal zugestellt".
-HANDOVER_COUNTRY_WORDS: Final[tuple[str, ...]] = (
+HANDOVER_DESTINATION_WORDS: Final[tuple[str, ...]] = (
     "destination country",
     "country of destination",
     "zielland",
@@ -1333,7 +1656,10 @@ HANDOVER_COUNTRY_WORDS: Final[tuple[str, ...]] = (
     "pays de destination",
     "paese di destinazione",
     "land van bestemming",
+)
+HANDOVER_NAMED_COUNTRIES: Final[tuple[str, ...]] = (
     "portugal",
+    "portogallo",
     "spain",
     "espanha",
     "espana",
@@ -1361,6 +1687,10 @@ HANDOVER_COUNTRY_WORDS: Final[tuple[str, ...]] = (
     "nederland",
     "niederlande",
     "holanda",
+)
+HANDOVER_COUNTRY_WORDS: Final[tuple[str, ...]] = (
+    *HANDOVER_DESTINATION_WORDS,
+    *HANDOVER_NAMED_COUNTRIES,
 )
 # What brings the partner: "delivered to our partner", "an den Partner".
 HANDOVER_TO_WORDS: Final[frozenset[str]] = frozenset(

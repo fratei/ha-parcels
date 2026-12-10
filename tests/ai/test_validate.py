@@ -16,6 +16,7 @@ from custom_components.parcels.ai.validate import (
     NOTE_ETA_DROPPED_FOR_KIND,
     NOTE_ETA_FROM_TEXT,
     NOTE_ITEM_FRAGMENT,
+    NOTE_ITEM_IS_CARRIER_LABEL,
     NOTE_ITEM_IS_NUMBER,
     NOTE_ITEM_PLACEHOLDER,
     NOTE_ITEM_RECOMMENDED,
@@ -1054,14 +1055,135 @@ def test_order_label_in_text_excludes_number() -> None:
 
 
 def test_tracking_number_in_order_list() -> None:
-    """A self-identifying tracking number isn't an order number."""
+    """A self-identifying tracking number given as an order too is only tracking."""
     result = checked(
         answer(kind="shipped", tracking_numbers=[S10], order_numbers=[S10]),
         f"Objeto {S10} enviado.",
     )
-    assert "order_is_tracking" in result.notes
+    assert NOTE_ORDER_MOVED_TO_TRACKING in result.notes
+    assert "order_is_tracking" not in result.notes
     assert result.order_numbers == ()
     assert result.shipments[0].tracking_number == S10
+    assert result.confidence == CONFIDENCE_HIGH
+
+
+def test_tracking_number_also_given_as_order() -> None:
+    """A carrier's number the model also lists as an order stays the tracking number.
+
+    The e-mail doesn't call it an order, and it passes the carrier's format:
+    it leaves the orders, with a note.
+    """
+    result = checked(
+        answer(
+            kind="out_for_delivery",
+            merchant="SHEIN",
+            carrier="yunexpress",
+            tracking_numbers=["YT2640000012345678"],
+            order_numbers=["GSO9XK000417TR2", "YT2640000012345678"],
+        ),
+        "Olá Alex,\n\nA sua encomenda GSO9XK000417TR2 está a caminho e será"
+        " entregue hoje.\nTransportadora: YunExpress\nNúmero de seguimento:"
+        " YT2640000012345678\n",
+        sender="noreply@sheinnotice.com",
+        sender_name="SHEIN",
+    )
+    assert result.shipments[0].tracking_number == "YT2640000012345678"
+    assert result.order_numbers == ("GSO9XK000417TR2",)
+    assert NOTE_ORDER_MOVED_TO_TRACKING in result.notes
+    assert "tracking_is_order" not in result.notes
+    assert result.confidence == CONFIDENCE_HIGH
+
+
+def test_order_the_detector_also_finds_stays_an_order() -> None:
+    """An order number isn't dropped because the detector finds the same digits."""
+    result = checked(
+        answer(kind="shipped", order_numbers=[S10]),
+        f"Objeto {S10} enviado.",
+    )
+    assert result.order_numbers == (S10,)
+    assert result.shipments[0].tracking_number == S10
+    assert "order_is_tracking" not in result.notes
+
+
+def test_carrier_mail_drops_sender_and_merchant_items() -> None:
+    """A carrier's labels and the named shipper are never kept as items."""
+    result = checked(
+        answer(
+            kind="shipped",
+            tracking_numbers=[S10],
+            merchant="Envios Exemplo",
+            items=["Envios Exemplo", "DHL", "Filament PLA Matte"],
+        ),
+        f"Your shipment {S10} is on the way.",
+        sender="noreply@dhl.de",
+        sender_name="DHL",
+    )
+    assert NOTE_ITEM_IS_CARRIER_LABEL in result.notes
+    assert result.items == ("Filament PLA Matte",)
+
+
+@pytest.mark.parametrize(
+    ("subject", "text"),
+    [
+        (
+            "DHL-Notif. Entrega CO402173968DE",
+            "A sua encomenda de Envios Exemplo com o número CO402173968DE será"
+            " entregue amanhã pelo nosso parceiro local.",
+        ),
+        (
+            "Your Envios Exemplo shipment is on its way",
+            "Hello,\n\nyour Envios Exemplo package has been handed over to us.\n\n"
+            "View shipment status at DHL\nCO402173968DE",
+        ),
+        (
+            "DHL Paket CO402173968DE",
+            "Absender: Envios Exemplo\nSendungsnummer: CO402173968DE",
+        ),
+    ],
+    ids=["pt_from", "en_package", "de_sender_label"],
+)
+def test_carrier_mail_drops_the_shipper_named_as_an_item(
+    subject: str, text: str
+) -> None:
+    """An item a carrier's e-mail writes only as the shipper is dropped.
+
+    The model's shop is "Envios", so the name isn't an exact match; an item the
+    e-mail doesn't write stays.
+    """
+    result = checked(
+        answer(
+            kind="in_transit",
+            merchant="Envios",
+            carrier="dhl",
+            tracking_numbers=["CO402173968DE"],
+            items=["Envios Exemplo", "Filamento Exemplo 1 kg"],
+        ),
+        text,
+        subject=subject,
+        sender="noreply@dhl.com",
+        sender_name="DHL",
+    )
+    assert NOTE_ITEM_IS_CARRIER_LABEL in result.notes
+    assert result.items == ("Filamento Exemplo 1 kg",)
+
+
+def test_carrier_mail_keeps_the_contents_it_lists() -> None:
+    """An item a carrier's e-mail lists as the contents isn't the shipper."""
+    result = checked(
+        answer(
+            kind="in_transit",
+            carrier="dhl",
+            tracking_numbers=["CO402173968DE"],
+            items=["Lamp Exemplo"],
+        ),
+        "Your parcel CO402173968DE from Loja Exemplo is on its way.\n"
+        "Contents: Lamp Exemplo",
+        sender="noreply@dhl.com",
+        sender_name="DHL",
+        language="en",
+    )
+    assert NOTE_ITEM_IS_CARRIER_LABEL not in result.notes
+    assert result.items == ("Lamp Exemplo",)
 
 
 def test_order_numbers_are_checked() -> None:
