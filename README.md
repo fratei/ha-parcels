@@ -2646,6 +2646,15 @@ actions:
   Since 0.2.0, the parcel stays on its way, expected on the day the e-mail
   gives, if it gives one. For a parcel read before the update, run
   `parcels.reprocess` with its `parcel_id`.
+- **A parcel waiting at a post office showed as delivered.** Before 0.2.0,
+  "Your parcel … was delivered to the post office. You can collect it until
+  …", and the same at a parcel station, an "estação de correios" or a
+  "delegación", read as a delivery. Since 0.2.0, the parcel is ready for
+  pickup there when the same sentence or the next says you collect it or
+  gives a pickup PIN or code; "delivered to the post office" alone, or to
+  your office, a post office box or a mailroom, stays a delivery. For a
+  parcel read before the update, run `parcels.reprocess` with its
+  `parcel_id`.
 - **A reminder of a cart showed as an order.** Before 0.1.33, a shop's
   reminder of a cart or checkout you left unfinished, as in "Complete your
   purchase", could be read as an order, by the local AI too. After the

@@ -214,6 +214,23 @@ describe("the week card's line for parcels needing attention in a later week", (
     assert.equal(renderText(later(card)), "");
   });
 
+  test("moves focus to the first box needing attention in the week it opens", async () => {
+    const card = weekCard([...LATE, ...NEXT_WEEK], { filter: "attention" });
+    const focused: string[] = [];
+    const button = { focus: () => focused.push("chip-main") };
+    const chip = {
+      scrollIntoView: () => {},
+      querySelector: (selector: string) => (selector === "button.chip-main" ? button : null),
+    };
+    card.renderRoot = { querySelector: (selector: string) => (selector === ".chip.attention" ? chip : null) };
+    // Never connected, it never updates: what waits for its next render runs at once instead.
+    Object.defineProperty(card, "updateComplete", { value: Promise.resolve(true) });
+    (listener(later(card), STRINGS.attentionLaterLabel) as () => void)();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(card._weekOffset, 1);
+    assert.deepEqual(focused, ["chip-main"]);
+  });
+
   test("is left out under other filters, and when every one is in the week", () => {
     assert.equal(renderText(later(weekCard([...LATE, ...NEXT_WEEK]))), "");
     assert.equal(renderText(later(weekCard([...LATE, ...NEXT_WEEK], { filter: "active" }))), "");

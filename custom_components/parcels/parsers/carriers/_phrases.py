@@ -2082,6 +2082,28 @@ HANDOVER_COLLECT_PHRASES: Final[tuple[str, ...]] = (
     "kunt afhalen",
     "kan ophalen",
 )
+# Places a parcel is delivered to for the user to collect, when the same
+# sentence or the next says so or gives a pickup code: "delivered to the
+# post office. You can collect it until 12 December", "entregue na estação
+# de correios … Pode levantá-la até 12/12". Without that, a delivery there
+# stays one, and so does one to a post office box.
+COLLECT_FACILITY_WORDS: Final[tuple[str, ...]] = (
+    "post office",
+    "post offices",
+    "parcel station",
+    "parcel stations",
+    "estacao de correios",
+    "estacao dos correios",
+    "posto de correios",
+    "posto dos correios",
+    "delegacion",
+    "oficina de correos",
+    "postfiliale",
+    "postamt",
+    "bureau de poste",
+    "ufficio postale",
+    "postkantoor",
+)
 # Who takes a parcel over for its last leg. A parcel "delivered to our
 # delivery partner" or "dem Zustellpartner zugestellt" was handed over, not
 # delivered. No compounds such as "Partnerfiliale": they're pickup points.

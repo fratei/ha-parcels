@@ -61,6 +61,7 @@ from ._phrases import (
     ARRIVED_WORDS,
     AUX_CHECKED_KINDS,
     BEEN_PAIRS,
+    COLLECT_FACILITY_WORDS,
     COLLECT_IT,
     COLLECT_IT_IDIOMS,
     COLLECTED_PHRASES,
@@ -1586,6 +1587,59 @@ def _delivered_there(
     )
 
 
+# What says the user collects a parcel where it was left, or gives its
+# code: "You can collect it until 12 December", "Pode levantá-la até
+# 12/12", "Je kunt het tot 12-12 ophalen", "Your PIN is 4826". Not "sie
+# liegt" or "es wartet", which may be idioms ("Es liegt an Ihnen").
+_COLLECT_THERE = (
+    *HANDOVER_COLLECT_PHRASES,
+    *(phrase for phrase in COLLECT_IT if not phrase.endswith(("liegt", "wartet"))),
+    *PICKUP_CODE_LABELS,
+    "collect your",
+    "pick up your",
+    "can be collected",
+    "can be picked up",
+    "levantar",
+    "recoger",
+    "retirer",
+    "ritirare",
+    "ophalen",
+    "afhalen",
+)
+
+
+def _left_to_collect(
+    s: str,
+    text: str,
+    match: _KindMatch,
+    clause_start: int,
+    clause_end: int,
+    lang: str | None,
+) -> bool:
+    """Return True for a delivery to a post office or a parcel station to collect it from.
+
+    "Your parcel … was delivered to the post office. You can collect it
+    until …", "… delivered to the parcel station … Your PIN is …", "foi
+    entregue na estação de correios … Pode levantá-la até …": the same
+    sentence or the next says the user collects it there, or gives a
+    pickup code. "Delivered to the post office" alone, or to a post office
+    box, stays a delivery.
+    """
+    low = max(clause_start, match.start - 40)
+    high = min(clause_end, match.end + 60)
+    if not any(
+        (after := _TOKEN_RE.search(s, found.end())) is None
+        or after.group(0) not in ("box", "boxes")
+        for found in phrase_regex(COLLECT_FACILITY_WORDS).finditer(s, low, high)
+    ):
+        return False
+    collect = phrase_regex(_COLLECT_THERE)
+    if collect.search(s, clause_start, clause_end):
+        return True
+    following = _next_sentence(s, text, clause_end, lang)
+    return following is not None and collect.search(s, *following) is not None
+
+
 def collected_from_partner(s: str, start: int, end: int) -> bool:
     """Return True when ``s[start:end]``, after a hand-over, says the user collects it there.
 
@@ -1921,6 +1975,25 @@ def _kind_matches(
             )
             if not _match_ok(
                 s, text, match, exclusions.get(match.kind, []), lang, subject=subject
+            ):
+                continue
+        elif (
+            match.kind is MailKind.DELIVERED
+            and not match.collected
+            and _left_to_collect(s, text, match, clause_start, clause_end, lang)
+        ):
+            # Delivered to a post office the user collects it from: it waits there.
+            match = _KindMatch(
+                MailKind.READY_FOR_PICKUP, match.start, match.end, left=True
+            )
+            if not _match_ok(
+                s,
+                text,
+                match,
+                exclusions.get(match.kind, []),
+                lang,
+                subject=subject,
+                today=today,
             ):
                 continue
         elif (

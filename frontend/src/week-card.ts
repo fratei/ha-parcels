@@ -517,6 +517,11 @@ export class ParcelsWeekCard extends ParcelsChipCard {
   private _showAttention(): void {
     this.setFilter("attention");
     this._thisWeek();
+    this._focusAttention();
+  }
+
+  /** Once the week shows, focus moves to its first box that needs attention. */
+  private _focusAttention(): void {
     void this.updateComplete.then(() => {
       const chip = this.renderRoot.querySelector<HTMLElement>(".chip.attention");
       chip?.scrollIntoView?.({ block: "nearest" });
@@ -526,7 +531,9 @@ export class ParcelsWeekCard extends ParcelsChipCard {
 
   /**
    * Under Needs attention, "1 more in a later week", a link to the first such
-   * week: the count under the title counts every week.
+   * week, where focus moves to its first box that needs attention: the link
+   * may go with the week it leaves. The count under the title counts every
+   * week.
    */
   private _renderLater(snapshot: Snapshot, layout: WeekLayout): TemplateResult | typeof nothing {
     if (this._filter !== "attention") {
@@ -553,6 +560,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
 
   private _showWeek(offset: number): void {
     this._weekOffset = offset;
+    this._focusAttention();
   }
 
   /** Asks the page's review card to show Needs review; says so when the page has none. */

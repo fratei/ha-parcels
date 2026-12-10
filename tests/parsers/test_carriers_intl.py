@@ -1080,6 +1080,61 @@ def test_a_hand_overs_day_is_no_eta(line: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("line", "kind"),
+    [
+        (
+            "Your parcel {n} was delivered to the post office. You can collect it until"
+            " 12 December.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "Your parcel {n} was delivered to the parcel station in Lisbon. Your PIN is"
+            " 4826.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "A sua encomenda {n} foi entregue na estação de correios de Lisboa. Pode"
+            " levantá-la até 12/12.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "Tu envío {n} fue entregado en nuestra delegación de Lisboa. Puedes"
+            " recogerlo hasta el 12/12.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "Je pakket {n} is bezorgd bij het postkantoor. Je kunt het tot 12-12"
+            " ophalen.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        ("Your parcel {n} was delivered to the post office.", MailKind.DELIVERED),
+        (
+            "Your parcel {n} was delivered to your office. You can collect it from"
+            " reception.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "Your parcel {n} was delivered to your post office box. You can collect it"
+            " until 12 December.",
+            MailKind.DELIVERED,
+        ),
+        ("Your parcel {n} was delivered to your PO box.", MailKind.DELIVERED),
+        ("Your parcel {n} was delivered to the mailroom.", MailKind.DELIVERED),
+    ],
+)
+def test_a_post_office_to_collect_it_from(line: str, kind: MailKind) -> None:
+    """Delivered to a post office or a parcel station, it waits there for the user.
+
+    The same sentence or the next says so, or gives a pickup code; a
+    delivery to an office, a post office box or a mailroom stays one.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is kind
+
+
+@pytest.mark.parametrize(
     ("line", "kind", "expected"),
     [
         (
