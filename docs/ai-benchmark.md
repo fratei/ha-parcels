@@ -362,13 +362,13 @@ address, HTML or control character.
 | `tracking_numbers_too_many`, `order_numbers_too_many`, `items_too_many` | More than 20 tracking numbers, 10 order numbers or 10 items. The rest are dropped. |
 | `tracking_invalid` | A tracking number isn't text, isn't 4 to 40 letters and digits (spaces, dashes and dots aside), or fails its carrier's format or check digit. |
 | `tracking_not_in_email` | A tracking number isn't in the e-mail, nor a miscopy of exactly one number in it. |
-| `tracking_is_order` | The e-mail labels a tracking number as the order number. |
+| `tracking_is_order` | A tracking number is the order number: the e-mail labels it so, or the AI also gave it as an order number and its format doesn't name its carrier. |
 | `tracking_is_pickup_code` | The e-mail writes a tracking number only as a delivery or pickup code. |
 | `tracking_is_other_number` | The e-mail labels a tracking number as a phone, tax or bank number. |
 | `order_invalid` | An order number isn't text, has more than 60 characters, or doesn't have 3 to 40 letters and digits, at least one of them a digit. |
 | `order_not_in_email` | An order number isn't in the e-mail, nor a miscopy of exactly one number in it. |
 | `order_is_part` | An order number is only part of longer, hyphen- or slash-joined numbers, and not exactly one of them can be an order number. |
-| `order_is_tracking` | A tracking number whose format identifies it was also given as an order number, which the e-mail calls it. |
+| `order_is_tracking` | A tracking number whose format names its carrier was also given as an order number, which the e-mail calls it. |
 | `order_is_pickup_code` | The e-mail writes an order number only as a delivery or pickup code. |
 | `pickup_code_invalid` | The pickup code isn't text, has more than 20 characters, or isn't 3 or more letters and digits, spaces and hyphens aside. |
 | `pickup_code_not_in_email` | The pickup code isn't in the e-mail. |
@@ -413,7 +413,7 @@ the failed checks, as codes without values, each with its meaning:
 | `out_for_delivery_not_today` | Out for delivery, with a later delivery date and no such words in the e-mail, was read as in transit. |
 | `eta_dropped_for_kind` | A date was dropped, as no delivery is pending in e-mails of this kind. |
 | `eta_from_text` | The date by the e-mail's delivery words was used, as the answer gave another date or none. |
-| `order_moved_to_tracking` | An order number was the parcel's tracking number: in a carrier's e-mail, or given as both while the e-mail doesn't call it an order. |
+| `order_moved_to_tracking` | An order number was the parcel's tracking number: in a carrier's e-mail, or given as both, as a number whose format names its carrier, while the e-mail doesn't call it an order. |
 | `order_from_text` | An order number was taken as the e-mail writes it: the whole joined number, or a miscopy repaired. |
 | `tracking_from_text` | A miscopied tracking number was replaced by the e-mail's own. |
 | `merchant_is_carrier` | The shop given was this e-mail's carrier, so it was dropped. |

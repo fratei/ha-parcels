@@ -794,3 +794,137 @@ def test_hand_over_to_a_partner_to_collect_from_waits(line: str) -> None:
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.READY_FOR_PICKUP
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Ihre Sendung {n} wurde zugestellt von DPD heute um 11.05 Uhr.",
+        "Ihre Sendung {n} wurde zugestellt von DPD heute um 14.12 Uhr.",
+        "Zugestellt von DPD am 04.12. um 11.05 Uhr. Sendung {n}",
+        "Je pakket {n}\nBezorgd door DHL: vandaag om 11.05 uur",
+        "Your parcel {n} was delivered by our driver today at 11.05am.",
+        "Your parcel {n} was delivered to Portugal today at 11.05am.",
+        "A sua encomenda {n} foi entregue pelo estafeta na Rua Exemplo 12-1 hoje às"
+        " 14:32.",
+        "Ihre Sendung {n} wurde zugestellt von DPD am Morgen um 08:10 Uhr.",
+    ],
+)
+def test_a_clock_or_an_address_is_no_later_day(line: str) -> None:
+    """A clock written with a dot, a house number or "am Morgen" isn't a day to come.
+
+    Today's words beat any number: "heute um 11.05 Uhr" isn't 11 May.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} was delivered by our driver on Saturday, 28 November at"
+        " 11:20.",
+        "Ihre Sendung {n}\nZugestellt von DPD am Samstag, 28.11., um 11:20 Uhr.",
+        "A sua encomenda {n} foi entregue pelo estafeta no sábado, 28 de novembro,"
+        " às 11:20.",
+        "Your parcel {n} was delivered by our driver on Saturday.",
+        "Your parcel {n} was delivered by our partner on Sunday at 09:10.",
+    ],
+)
+def test_a_past_weekday_is_a_delivery(line: str) -> None:
+    """A date beats its weekday, and after "was" a weekday is the last one.
+
+    The e-mail is Friday 4 December's: Saturday and Sunday are last week's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your order has been dispatched. Delivered by DPD on Tuesday. Parcel {n}.",
+        "Your parcel {n} is on its way, delivered by our partner on Monday.",
+        "Ihre Sendung {n} ist unterwegs, zugestellt durch unseren Partner am Montag.",
+        "A sua encomenda {n} está a caminho, entregue pelo nosso parceiro na"
+        " segunda-feira.",
+        "Tu envío {n} está en camino, entregado por nuestro socio el lunes.",
+    ],
+)
+def test_a_weekday_after_a_bare_participle_is_to_come(line: str) -> None:
+    """ "Delivered by DPD on Tuesday", without "was", is a forecast."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} was delivered to Portugal today at 14:32. It is now on its"
+        " way to the local delivery depot.",
+        "Your parcel {n} was delivered to Portugal today at 14:32.\n\nWhat happens"
+        " next?\nOur partner CTT will deliver it within 2 days.",
+        "Your parcel {n} was delivered to Spain today at 14:32. Track it on Correos'"
+        " website with the same number.",
+        "Ihre Sendung {n} wurde heute im Zielland Portugal zugestellt. Sie wird in 2"
+        " Tagen bei Ihnen sein.",
+        "A sua encomenda {n} foi entregue em Portugal hoje às 14:32. A entrega final"
+        " é feita pelos CTT.",
+        "A sua encomenda {n} foi entregue em Portugal hoje às 14:32 e será entregue"
+        " pelos CTT em 2 dias.",
+        "Tu envío {n} ha sido entregado en Portugal hoy a las 14:32. La entrega final"
+        " la realiza nuestro socio local.",
+        "Votre colis {n} a été livré au Portugal aujourd'hui à 14h32. La livraison"
+        " finale est assurée par CTT.",
+    ],
+)
+def test_delivery_in_a_country_that_goes_on_is_no_delivery(line: str) -> None:
+    """The next sentences, past a heading, tell who still brings it."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} was delivered to Portugal today at 14:32 and signed for by"
+        " Alex. Your second parcel will be delivered by CTT tomorrow.",
+        "Your parcel {n} was delivered to Portugal today at 14:32. We will deliver"
+        " your next order with the same care.",
+    ],
+)
+def test_delivery_in_a_country_to_the_user_stays_delivered(line: str) -> None:
+    """Someone who signed for it, or another order to come, leaves the delivery."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} was delivered to the GLS depot in Lisbon today at 14:32.",
+        "Your parcel {n} was delivered to the DPD hub in Portugal today at 14:32.",
+        "Your parcel {n} was delivered to the sorting centre in Lisbon today at 14:32.",
+        "Ihre Sendung {n} wurde gestern an die Post in Portugal zugestellt.",
+        "A sua encomenda {n} foi entregue ao operador postal de destino hoje às 14:32.",
+        "Tu envío {n} ha sido entregado al operador local en Portugal hoy a las 14:32.",
+        "Votre colis {n} a été livré au transporteur local au Portugal aujourd'hui à"
+        " 14h32.",
+    ],
+)
+def test_hand_over_to_a_depot_or_a_local_carrier_is_no_delivery(line: str) -> None:
+    """A depot, a hub, the destination's post or a local carrier take it on."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED

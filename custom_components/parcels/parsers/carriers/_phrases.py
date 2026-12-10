@@ -1518,7 +1518,8 @@ WINDOW_WORDS: Final[frozenset[str]] = frozenset(
 )
 WINDOW_NEXT_WORDS: Final[frozenset[str]] = frozenset({"by", "des", "na"})
 # Words that end a delivery to a country: it reached the user there.
-# "Delivered to Portugal and signed for by Alex today at 14:32".
+# "Delivered to Portugal and signed for by Alex today at 14:32". They keep
+# it delivered whatever the next sentence says.
 DELIVERED_THERE_PHRASES: Final[tuple[str, ...]] = (
     "signed for",
     "signed by",
@@ -1526,17 +1527,199 @@ DELIVERED_THERE_PHRASES: Final[tuple[str, ...]] = (
     "left in",
     "left on",
     "left with",
+    "received by",
     "unterschrieben",
     "abgelegt",
+    "entgegengenommen",
     "assinado",
     "assinada",
+    "recebido por",
+    "recebida por",
     "firmado",
     "firmada",
+    "recibido por",
+    "recibida por",
     "signe",
     "signee",
+    "recu par",
+    "recue par",
     "firmato",
     "firmata",
+    "ricevuto da",
+    "ricevuta da",
     "getekend",
+    "ontvangen door",
+)
+# Where a delivery is a hand-over, as to a partner: a carrier's depot, hub or
+# sorting centre, the destination's post or a local carrier. "Delivered to
+# the GLS depot in Lisbon today at 14:32", "an die Post in Portugal
+# zugestellt", "entregue ao operador postal de destino".
+HANDOVER_FACILITY_WORDS: Final[tuple[str, ...]] = (
+    "depot",
+    "depots",
+    "hub",
+    "hubs",
+    "sorting centre",
+    "sorting center",
+    "sorting facility",
+    "distribution centre",
+    "distribution center",
+    "local carrier",
+    "local courier",
+    "post",
+    "verteilzentrum",
+    "paketzentrum",
+    "zustellbasis",
+    "operador postal",
+    "operador local",
+    "operadora local",
+    "centro de distribuicao",
+    "centro de distribucion",
+    "centro de clasificacion",
+    "transportista local",
+    "transporteur local",
+    "centre de tri",
+    "corriere locale",
+    "centro di smistamento",
+    "lokale vervoerder",
+    "sorteercentrum",
+)
+# Carriers' names, which may stand between "the" and a depot: "the GLS depot".
+HANDOVER_CARRIER_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "amazon",
+        "asendia",
+        "bpost",
+        "brt",
+        "chronopost",
+        "colissimo",
+        "correos",
+        "ctt",
+        "dhl",
+        "dpd",
+        "evri",
+        "express",
+        "expresso",
+        "fedex",
+        "gls",
+        "hermes",
+        "inpost",
+        "mrw",
+        "nacex",
+        "paack",
+        "postnl",
+        "sda",
+        "seur",
+        "tnt",
+        "ups",
+    }
+)
+# Places named with a facility's word that aren't one: "the post office".
+HANDOVER_FACILITY_PLACES: Final[frozenset[str]] = frozenset(
+    {"office", "offices", "box", "boxes"}
+)
+# What tells, in the sentences after a delivery to a country, that the parcel
+# goes on to the user: it's on its way, who makes the last delivery, or where
+# to follow it. "It is now on its way to the local delivery depot", "A
+# entrega final é feita pelos CTT", "La livraison finale est assurée par
+# CTT", "Sie wird in 2 Tagen bei Ihnen sein".
+ONWARD_PHRASES: Final[tuple[str, ...]] = (
+    "on its way",
+    "on the way",
+    "en route",
+    "in transit",
+    "final delivery",
+    "last mile",
+    "handled by",
+    "carried out by",
+    "be with you",
+    "unterwegs",
+    "auf dem weg",
+    "bei ihnen sein",
+    "zustellung an sie",
+    "erfolgt durch",
+    "a caminho",
+    "em transito",
+    "entrega final",
+    "e feita pelos",
+    "e feita pela",
+    "e feita por",
+    "fica a cargo",
+    "en camino",
+    "en transito",
+    "la realiza",
+    "lo realiza",
+    "en chemin",
+    "en transit",
+    "livraison finale",
+    "assuree par",
+    "pris en charge par",
+    "prise en charge par",
+    "in viaggio",
+    "in transito",
+    "consegna finale",
+    "affidata a",
+    "affidato a",
+    "onderweg",
+    "laatste bezorging",
+    "gebeurt door",
+    "verzorgd door",
+)
+# A sentence that tells where to follow the parcel next: "Track it on
+# Correos' website with the same number". It names a carrier, or a local one.
+TRACK_ELSEWHERE_PHRASES: Final[tuple[str, ...]] = (
+    "track it",
+    "track your parcel",
+    "track your shipment",
+    "track the parcel",
+    "track the shipment",
+    "follow it",
+    "acompanhe",
+    "siga a",
+    "siga o",
+    "sigue",
+    "siguelo",
+    "sigalo",
+    "verfolgen sie",
+    "suivez",
+    "segui",
+    "seguila",
+    "seguilo",
+    "volg",
+)
+# Another order, or a parcel counted after this one, in a sentence after a
+# delivery: "We will deliver your next order with the same care", "Your
+# second parcel will be delivered by CTT tomorrow" say nothing about this
+# one. Other parcels named with OTHER_PARCEL_WORDS are found too.
+OTHER_ORDER_PHRASES: Final[tuple[str, ...]] = (
+    "next order",
+    "other order",
+    "another order",
+    "second parcel",
+    "second package",
+    "second shipment",
+    "segunda encomenda",
+    "segundo pedido",
+    "siguiente pedido",
+    "segundo paquete",
+    "segundo envio",
+    "nachste bestellung",
+    "weitere bestellung",
+    "andere bestellung",
+    "zweite sendung",
+    "zweites paket",
+    "prochaine commande",
+    "autre commande",
+    "second colis",
+    "deuxieme colis",
+    "prossimo ordine",
+    "altro ordine",
+    "secondo pacco",
+    "seconda spedizione",
+    "volgende bestelling",
+    "andere bestelling",
+    "tweede pakket",
+    "tweede zending",
 )
 # What a footer's other parts open with: "Shipped with Loja Exemplo ·
 # Delivered by DHL eCommerce" names who delivers, not that it was.

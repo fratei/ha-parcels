@@ -1094,6 +1094,41 @@ def test_tracking_number_also_given_as_order() -> None:
     assert result.confidence == CONFIDENCE_HIGH
 
 
+@pytest.mark.parametrize(
+    ("number", "carrier", "text"),
+    [
+        ("123456789012", None, "A sua encomenda 123456789012 foi enviada."),
+        ("123456789012", None, "Your order 123456789012 has shipped."),
+        ("123456789012", None, "Your purchase 123456789012 has shipped."),
+        ("600512345670", "fedex", "Your purchase 600512345670 is on its way."),
+    ],
+    ids=["pt", "en-labelled", "en", "fedex"],
+)
+def test_order_number_also_given_as_tracking_stays_the_order(
+    number: str, carrier: str | None, text: str
+) -> None:
+    """A number whose format names no carrier, given as both, stays the order.
+
+    Shops' order numbers are often digits that pass some carrier's format: as
+    in 0.1.32, it's not the tracking number, so the order still joins the
+    shop's later e-mails.
+    """
+    result = checked(
+        answer(
+            kind="shipped",
+            carrier=carrier,
+            tracking_numbers=[number],
+            order_numbers=[number],
+        ),
+        text,
+    )
+    assert result.order_numbers == (number,)
+    assert result.shipments[0].tracking_number is None
+    assert "tracking_is_order" in result.notes
+    assert NOTE_ORDER_MOVED_TO_TRACKING not in result.notes
+    assert result.confidence == CONFIDENCE_LOW
+
+
 def test_order_the_detector_also_finds_stays_an_order() -> None:
     """An order number isn't dropped because the detector finds the same digits."""
     result = checked(

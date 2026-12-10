@@ -1994,7 +1994,9 @@ answer. Items that name no product, such as "Item 1" or "Unknown item", are
 dropped, and so are those of a carrier's e-mail that only name its sender,
 the carrier or the shipper, as "Envios Exemplo" in "your Envios Exemplo
 package". A number given both as a tracking number and as an order number
-is the tracking number, unless the e-mail calls it the order number.
+is the tracking number when its format names its carrier, as YunExpress's
+`YT…` numbers do, unless the e-mail calls it the order number. Otherwise,
+as a shop's order number of digits, it stays the order number.
 Paack's order IDs are kept as the e-mail writes them, and in Paack's own
 e-mails the part before `_`, given alone as the order number, becomes the
 shipment reference. [docs/ai-benchmark.md](docs/ai-benchmark.md) lists the
@@ -2483,10 +2485,18 @@ actions:
   on its way; a hand-over in Spanish, French, Italian or Dutch, as in
   "entregado a nuestro socio local", "livré à notre partenaire local",
   "consegnata al nostro partner locale" or "bezorgd bij onze lokale
-  partner"; and a delivery by someone on a day after the e-mail's, as in
-  "Zugestellt durch DPD: 05.12.". A partner the parcel is left with for you
-  to collect, as in "entregado a nuestro socio Tabacos Sol, donde puedes
-  recogerlo hasta el 10/12", now has it ready for pickup.
+  partner"; a hand-over to a depot, a hub, the destination's post or a
+  local carrier, as in "delivered to the GLS depot in Lisbon today at
+  14:32", "an die Post in Portugal zugestellt", "entregue ao operador
+  postal de destino" or "livré au transporteur local"; a delivery in a
+  country that someone still brings, as in "entregue em Portugal hoje às
+  14:32. A entrega final é feita pelos CTT"; and a delivery by someone on
+  a day after the e-mail's, as in "Zugestellt durch DPD: 05.12.", or, with
+  no "was" before it, on a weekday other than the e-mail's or the day
+  before, as in "Your order has been dispatched. Delivered by DPD on
+  Tuesday.". A partner the parcel is left with for you to collect, as in
+  "entregado a nuestro socio Tabacos Sol, donde puedes recogerlo hasta el
+  10/12", now has it ready for pickup.
 - **A delivery showed in transit or out for delivery.** In 0.1.31 and
   0.1.32, Parcels read these deliveries as a hand-over or a delivery to
   come: "was delivered to Spain today at 14:32", "… and signed for by
@@ -2494,11 +2504,13 @@ actions:
   delivered by our partner today at 14:32", "Expected: Monday 30 November ·
   Delivered by DPD: today at 14:32", "Erwartet am 03.12., zugestellt von DPD
   am 04.12." and "foi entregue ao nosso parceiro local, que a entregou hoje
-  às 14:32". Since 0.1.33 they're deliveries, unless the next sentence says
-  someone will still deliver it, as in "… today at 14:32. Our local
-  delivery partner CTT will deliver it within 2 days." For a parcel read
-  before the update, select **Mark delivered**, or run `parcels.reprocess`
-  with its `parcel_id`.
+  às 14:32". Since 0.1.33 they're deliveries, unless the next sentences
+  say it goes on, as in "… today at 14:32. Our local delivery partner CTT
+  will deliver it within 2 days.", "It is now on its way to the local
+  delivery depot." or "Track it on Correos' website". Someone who signed
+  for it, as in "… and signed for by Alex", keeps it delivered. For a
+  parcel read before the update, select **Mark delivered**, or run
+  `parcels.reprocess` with its `parcel_id`.
 - **A reminder of a cart showed as an order.** Before 0.1.33, a shop's
   reminder of a cart or checkout you left unfinished, as in "Complete your
   purchase", could be read as an order, by the local AI too. After the

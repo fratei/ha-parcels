@@ -112,6 +112,7 @@ from ..parsers.tracking import (
     detect_carrier,
     find_tracking_numbers,
     id_shaped,
+    is_s10,
     named_carriers,
     normalize_tracking_number,
     tracking_url,
@@ -966,13 +967,14 @@ class _Checker:
         )
         orders, moved = self.carrier_orders(orders, carrier)
         numbers, detected = self.tracking_numbers(carrier, orders, moved)
-        # The model's own tracking numbers: a value it also gave as an order
-        # is resolved by the e-mail's label (see ``exclusion``). One that only
-        # the detector found leaves the order alone.
+        # The model's own tracking numbers whose format names their carrier:
+        # a value it also gave as an order is resolved by the e-mail's label
+        # (see ``exclusion``). Other numbers, and those only the detector
+        # found, leave the order alone.
         listed = {
             _compact(number).upper(): number
             for number, _ in numbers
-            if number not in detected
+            if number not in detected and _names_its_carrier(number)
         }
         kept_orders = []
         for order in orders:
@@ -1812,8 +1814,10 @@ class _Checker:
         writes them only as a delivery or pickup code, or labels them as an
         order, phone or tax number, and when they equal one of the model's
         order numbers. With ``listed``, the model gave the number as a
-        tracking number too: then being one of its orders doesn't count, and
-        it's taken out of the orders instead (see ``run``).
+        tracking number too: then, when its format names its carrier, being
+        one of its orders doesn't count, and it's taken out of the orders
+        instead (see ``run``). A shop's plain order number, such as 12
+        digits, stays its order number.
         """
         if is_strong_number(number) or PAACK_ID_RE.fullmatch(number):
             return None
@@ -1824,7 +1828,7 @@ class _Checker:
             return "tracking_is_order"
         if _labelled(self.detector_text, pattern, _OTHER_NUMBER_LABEL_RE):
             return "tracking_is_other_number"
-        if number in orders and not listed:
+        if number in orders and not (listed and _names_its_carrier(number)):
             return "tracking_is_order"
         return None
 
@@ -2134,6 +2138,16 @@ def _number_carrier(number: str, carrier: str | None) -> tuple[bool, str | None]
     if carrier is None and validate_tracking_number(number):
         return True, None
     return False, None
+
+
+def _names_its_carrier(number: str) -> bool:
+    """Return True for a number whose format names its carrier.
+
+    UPU S10 and UPS 1Z numbers with their check digits, and the prefixed
+    formats ``detect_carrier`` knows, such as YunExpress's YT and Amazon
+    Logistics' TBA. A shop's plain order number, such as 12 digits, doesn't.
+    """
+    return is_s10(number) or detect_carrier(number) is not None
 
 
 def read_time_span(text: str) -> tuple[time | None, time | None] | None:

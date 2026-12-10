@@ -84,10 +84,13 @@ from ._phrases import (
     FUTURE_WORDS,
     GAINSAYING_PHRASES,
     GUARDED_READY_PHRASES,
+    HANDOVER_CARRIER_WORDS,
     HANDOVER_COLLECT_PHRASES,
     HANDOVER_COUNTRY_TO_WORDS,
     HANDOVER_COUNTRY_WORDS,
     HANDOVER_DATIVE_WORDS,
+    HANDOVER_FACILITY_PLACES,
+    HANDOVER_FACILITY_WORDS,
     HANDOVER_FILLER_WORDS,
     HANDOVER_NAMED_COUNTRIES,
     HANDOVER_PARTNER_WORDS,
@@ -109,9 +112,11 @@ from ._phrases import (
     NOTE_WORDS,
     NUMBER_GAP_WORDS,
     NUMBER_LABELS,
+    ONWARD_PHRASES,
     OPENING_HOURS_WORDS,
     OPTION_WORDS,
     ORDER_LABELS,
+    OTHER_ORDER_PHRASES,
     OTHER_PARCEL_AFTER,
     OTHER_PARCEL_PAIRS,
     OTHER_PARCEL_WORDS,
@@ -147,6 +152,7 @@ from ._phrases import (
     SURVEY_WORDS,
     THANKS_WORDS,
     TIME_LABELS,
+    TRACK_ELSEWHERE_PHRASES,
     TRACKING_VERBS,
     WAITED_WORDS,
     WAITING_LEAD_WORDS,
@@ -825,9 +831,10 @@ def _wrapped_start(s: str, text: str, start: int) -> int:
 # A clock that dates a delivery: "today at 14:32", "um 14:32 Uhr", "à 14h32".
 _CLOCK_RE = re.compile(r"(?<![0-9])[0-9]{1,2}[:h][0-9]{2}(?![0-9])")
 _TOMORROW_WORDS = (*TOMORROW, *DAY_AFTER_TOMORROW)
-# "heute Morgen", "esta mañana": a morning, not tomorrow.
+# "heute Morgen", "am Morgen", "deze morgen", "esta mañana": a morning, not
+# tomorrow.
 _MORNING_LEADS: dict[str, frozenset[str]] = {
-    "morgen": frozenset({"heute", "gestern"}),
+    "morgen": frozenset({"heute", "gestern", "am", "diesen", "jeden", "deze"}),
     "manana": frozenset({"esta", "la", "una", "cada"}),
 }
 _PAST_DAYS = (*YESTERDAY, *DAY_BEFORE_YESTERDAY)
@@ -855,11 +862,82 @@ _WEEKDAY_NAMES = tuple(WEEKDAYS)
 # Portuguese ordinals that name a weekday only with "-feira": "na segunda
 # tentativa" is the second try.
 _ORDINAL_WEEKDAYS = frozenset({"segunda", "terca", "quarta", "quinta", "sexta"})
-# How far ahead a weekday after a delivery tells a day to come: "delivered
-# by our partner on Saturday" in Friday's e-mail.
-_WEEKDAY_AHEAD = 2
 _LATER = "later"
 _EARLIER = "earlier"
+# A number written as a date that is a clock: after "at", "um", "om", "às",
+# "alle", "a las" or "ore", or before "Uhr", "uur", "h", "am" or "pm":
+# "heute um 11.05 Uhr", "today at 11.05am", "vandaag om 11.05 uur".
+_CLOCK_LEAD_RE = re.compile(
+    r"(?<![a-z0-9])(?:at|um|om|as|alle|las|ore|gegen|vers)[^\S\n]+\Z"
+)
+_CLOCK_TAIL_RE = re.compile(
+    r"[^\S\n]?(?:uhr|uur|h)(?![a-z])|(?:am|pm)(?![a-z])|[^\S\n](?:am|pm)(?![^\S\n]*[a-z])"
+)
+# Auxiliaries that make a participle a past one: "was delivered", "has been
+# delivered", "wurde zugestellt", "foi entregue", "fue entregado", "ha sido
+# entregado", "è stata consegnata", "a été livré", "werd bezorgd". German
+# and Dutch "ist" and "is" too: "ist zugestellt", "is bezorgd". Adverbs may
+# come in between: "was successfully delivered".
+_PAST_AUXILIARIES = frozenset(
+    {
+        "was",
+        "were",
+        "been",
+        "wurde",
+        "wurden",
+        "war",
+        "waren",
+        "worden",
+        "foi",
+        "foram",
+        "sido",
+        "fue",
+        "fueron",
+        "stata",
+        "stato",
+        "stati",
+        "state",
+        "ete",
+        "fut",
+        "werd",
+    }
+)
+_GERMANIC_PAST_AUXILIARIES = frozenset({"ist", "sind", "is", "zijn"})
+_AUXILIARY_ADVERBS = frozenset(
+    {
+        "successfully",
+        "already",
+        "just",
+        "erfolgreich",
+        "bereits",
+        "schon",
+        "ja",
+        "ya",
+        "deja",
+        "gia",
+        "al",
+    }
+)
+
+
+def _clock_number(s: str, found: re.Match[str]) -> bool:
+    """Return True when a number written as a date is a clock: "um 11.05 Uhr"."""
+    return bool(
+        _CLOCK_LEAD_RE.search(s, max(0, found.start() - 8), found.start())
+        or _CLOCK_TAIL_RE.match(s, found.end())
+    )
+
+
+def _after_past_auxiliary(tokens: list[str], lang: str | None) -> bool:
+    """Return True when the words before a participle make it a past one."""
+    for token in reversed(tokens[-3:]):
+        if token in _PAST_AUXILIARIES or (
+            lang in ("de", "nl") and token in _GERMANIC_PAST_AUXILIARIES
+        ):
+            return True
+        if token not in _AUXILIARY_ADVERBS:
+            return False
+    return False
 
 
 def _date_of(found: re.Match[str], today: date) -> date | None:
@@ -875,24 +953,35 @@ def _date_of(found: re.Match[str], today: date) -> date | None:
     return min(candidates, key=lambda d: abs(d - today), default=None)
 
 
-def _day_named(s: str, start: int, end: int, today: date | None) -> str | None:
+def _day_named(
+    s: str, start: int, end: int, today: date | None, *, past: bool = False
+) -> str | None:
     """Return whether ``s[start:end]`` names a day after the e-mail's, or not.
 
     ``_LATER`` for tomorrow, a date after ``today`` (the e-mail's day) or a
-    weekday one or two days ahead; ``_EARLIER`` for today, or a date or a
-    weekday on or before it; None when it names no day. Without ``today``,
-    only the words for today and tomorrow count.
+    weekday to come; ``_EARLIER`` for today or yesterday, whatever numbers
+    follow, a date on or before ``today``, or the weekday of today or
+    yesterday; None when it names no day. A clock written as a date isn't
+    one: "heute um 11.05 Uhr", "today at 11.05am". A date beats a weekday:
+    "on Saturday, 5 December". With ``past``, the participle has a past
+    auxiliary, and any weekday is the last one: "was delivered by our
+    driver on Saturday". Without ``today``, only the words for today,
+    yesterday and tomorrow count.
     """
     if _says_tomorrow(s, start, end):
         return _LATER
-    named: str | None = None
-    if phrase_regex(TODAY).search(s, start, end):
-        named = _EARLIER
+    if phrase_regex(TODAY).search(s, start, end) or phrase_regex(
+        _PAST_DAYS_NOT_FRENCH
+    ).search(s, start, end):
+        return _EARLIER
     if today is None:
-        return named
+        return None
+    named: str | None = None
     for regex in (_NAMED_DAY_RE, _NUMERIC_DAY_RE):
         for found in regex.finditer(s, start, end):
             if found.start() > 0 and s[found.start() - 1].isdigit():
+                continue
+            if regex is _NUMERIC_DAY_RE and _clock_number(s, found):
                 continue
             day = _date_of(found, today)
             if day is None:
@@ -900,15 +989,15 @@ def _day_named(s: str, start: int, end: int, today: date | None) -> str | None:
             if day > today:
                 return _LATER
             named = _EARLIER
+    if named is not None:
+        return named
     for found in phrase_regex(_WEEKDAY_NAMES).finditer(s, start, end):
         if found.group(0) in _ORDINAL_WEEKDAYS:
             continue
         ahead = (WEEKDAYS[found.group(0)] - today.weekday()) % 7
-        if 0 < ahead <= _WEEKDAY_AHEAD:
-            return _LATER
-        if ahead == 0:
-            named = _EARLIER
-    return named
+        # Today, yesterday, or after a past auxiliary the last one.
+        return _EARLIER if past or ahead in (0, 6) else _LATER
+    return None
 
 
 def _delivered_at(
@@ -918,6 +1007,8 @@ def _delivered_at(
     end: int,
     lang: str | None,
     today: date | None = None,
+    *,
+    past: bool = False,
 ) -> bool:
     """Return True when the words after a delivery's participle date it.
 
@@ -953,7 +1044,7 @@ def _delivered_at(
             and _DAY_DATE_RE.search(s, start, end) is None
         ):
             return False
-    elif _day_named(s, start, end, today) != _EARLIER:
+    elif _day_named(s, start, end, today, past=past) != _EARLIER:
         return False
     return not _says_tomorrow(s, lead, match.start) and not any(
         token in FUTURE_WORDS for token in _TOKEN_RE.findall(s, lead, match.start)
@@ -1082,12 +1173,14 @@ def _expected_delivery(
     """
     if not _DELIVERY_AGENT_RE.match(s, match.end):
         return False
-    if _day_named(s, match.end, clause_end, today) == _LATER:
-        return True
     lead = _wrapped_start(s, text, clause_start)
-    if _delivered_at(s, match, lead, clause_end, lang, today):
-        return False
     tokens = _tokens_before(s, lead, match.start)
+    # The phrase found may hold the auxiliary: "was delivered".
+    past = _after_past_auxiliary(_tokens_before(s, lead, match.end)[:-1], lang)
+    if _day_named(s, match.end, clause_end, today, past=past) == _LATER:
+        return True
+    if _delivered_at(s, match, lead, clause_end, lang, today, past=past):
+        return False
     cue = _forecast_cue(tokens)
     if cue is not None:
         return cue
@@ -1119,7 +1212,13 @@ _LAST_WORDS_RE = re.compile(r"[a-z' ]*\Z")
 _NEXT_WORD_RE = re.compile(r" *([a-z']+)")
 
 
-def _handover_lead(words: list[str], leads: frozenset[str], *, dative: bool) -> bool:
+def _handover_lead(
+    words: list[str],
+    leads: frozenset[str],
+    *,
+    dative: bool,
+    fillers: frozenset[str] = HANDOVER_FILLER_WORDS,
+) -> bool:
     """Return True when ``words`` end with a word in ``leads``, then fillers.
 
     With ``dative``, a dative word after an auxiliary leads too: "wurde dem
@@ -1136,7 +1235,7 @@ def _handover_lead(words: list[str], leads: frozenset[str], *, dative: bool) -> 
             and words[index - 1] in PAST_WORDS
         ):
             return True
-        if word not in HANDOVER_FILLER_WORDS:
+        if word not in fillers:
             return False
     return False
 
@@ -1196,29 +1295,106 @@ def _will_deliver(s: str, start: int, end: int) -> bool:
     )
 
 
+# How many sentences after a delivery to a country may tell it goes on, and
+# how many words a heading between them may have ("What happens next?").
+_FOLLOWING_SENTENCES = 2
+_HEADING_WORDS = 6
+
+
+def _heading(s: str, start: int, end: int) -> bool:
+    """Return True for a short line that ends in "?" or ":": a heading."""
+    line = s[start:end].rstrip()
+    asked = end < len(s) and s[end] == "?"
+    return (asked or line.endswith(":")) and len(line.split()) <= _HEADING_WORDS
+
+
+def _tracked_elsewhere(s: str, start: int, end: int) -> bool:
+    """Return True when ``s[start:end]`` sends the user to a carrier to follow it.
+
+    "Track it on Correos' website with the same number".
+    """
+    return phrase_regex(TRACK_ELSEWHERE_PHRASES).search(s, start, end) is not None and (
+        any(
+            token.strip("'") in HANDOVER_CARRIER_WORDS
+            for token in _TOKEN_RE.findall(s, start, end)
+        )
+        or phrase_regex(("local", "locale", "lokale", "post", "poste")).search(
+            s, start, end
+        )
+        is not None
+    )
+
+
+def _continues_after(s: str, text: str, end: int, lang: str | None) -> bool:
+    """Return True when the sentences after a delivery to a country tell it goes on.
+
+    The next two, past a heading: "Our local delivery partner CTT will
+    deliver it within 2 days", "What happens next?\nOur partner CTT will
+    deliver it…", "It is now on its way to the local delivery depot", "A
+    entrega final é feita pelos CTT", "Track it on Correos' website". One
+    about another order or parcel says nothing: "We will deliver your next
+    order with the same care".
+    """
+    position, read = end, 0
+    for _ in range(2 * _FOLLOWING_SENTENCES + 2):
+        if read >= _FOLLOWING_SENTENCES:
+            break
+        bounds = _next_sentence(s, text, position, lang)
+        if bounds is None:
+            break
+        start, stop = bounds
+        if stop <= position:
+            break
+        position = stop
+        if _heading(s, start, stop):
+            continue
+        read += 1
+        if _names_parcel(s, start, stop) is False or phrase_regex(
+            OTHER_ORDER_PHRASES
+        ).search(s, start, stop):
+            continue
+        if (
+            _will_deliver(s, start, stop)
+            or phrase_regex(ONWARD_PHRASES).search(s, start, stop)
+            or _tracked_elsewhere(s, start, stop)
+        ):
+            return True
+    return False
+
+
+def _has_clock(s: str, start: int, end: int) -> bool:
+    """Return True when ``s[start:end]`` holds a clock: "14:32", "um 11.05 Uhr"."""
+    if _CLOCK_RE.search(s, start, end):
+        return True
+    return any(
+        _clock_number(s, found)
+        for found in _NUMERIC_DAY_RE.finditer(s, start, end)
+        if not (found.start() > 0 and s[found.start() - 1].isdigit())
+    )
+
+
 def _delivered_there(
     s: str, start: int, end: int, text: str = "", lang: str | None = None
 ) -> bool:
     """Return True when ``s[start:end]``, after a delivery to a country, ends it.
 
     "Delivered to Spain today at 14:32", "delivered to Portugal and signed
-    for by Alex": it reached the user there. "… today at 06:10 and will be
-    handed over to CTT", "…, where our partner delivers it" and "… today at
-    14:32. Our local delivery partner CTT will deliver it within 2 days" go
-    on. ``text`` is the unfolded text, to find the next sentence.
+    for by Alex": it reached the user there, whatever the next sentence
+    says once someone signed for it or it was left somewhere. "… today at
+    06:10 and will be handed over to CTT", "…, where our partner delivers
+    it" and a next sentence that tells it goes on (see ``_continues_after``) don't.
+    ``text`` is the unfolded text, to find the next sentences.
     """
     if any(token in FUTURE_WORDS for token in _TOKEN_RE.findall(s, start, end)):
         return False
     if phrase_regex(HANDOVER_PARTNER_WORDS).search(s, start, end):
         return False
-    following = _next_sentence(s, text, end, lang) if text else None
-    if following is not None and _will_deliver(s, *following):
-        return False
     if phrase_regex(DELIVERED_THERE_PHRASES).search(s, start, end):
         return True
-    return (
-        phrase_regex(TODAY).search(s, start, end) is not None
-        and _CLOCK_RE.search(s, start, end) is not None
+    if text and _continues_after(s, text, end, lang):
+        return False
+    return phrase_regex(TODAY).search(s, start, end) is not None and _has_clock(
+        s, start, end
     )
 
 
@@ -1255,6 +1431,35 @@ def delivered_onward(s: str, start: int, end: int) -> bool:
     )
 
 
+# How a hand-over's target leads: a partner or a facility (a delivery from it
+# to the user ends it), a country the parcel went to, or one it was
+# delivered in (a hand-over only when someone still brings it).
+_PARTNER = "partner"
+_TO_COUNTRY = "to"
+_IN_COUNTRY = "in"
+# Where a delivery in a country leads: "entregue em Portugal", "im Zielland
+# Portugal zugestellt", "livré au Portugal".
+_HANDOVER_IN_WORDS = HANDOVER_WHERE_WORDS | {"au", "aux"}
+
+
+def _handed_on(s: str, start: int, end: int, text: str, lang: str | None) -> bool:
+    """Return True when, after a delivery in a country, someone still brings it.
+
+    The rest of the sentence, from ``start``, says so, or the next ones (see
+    ``_continues_after``): "foi entregue em Portugal hoje às 14:32 e será
+    entregue pelos CTT em 2 dias", "… im Zielland Portugal zugestellt. Sie
+    wird in 2 Tagen bei Ihnen sein". "In Portugal zugestellt" alone, or
+    signed for there, was delivered there.
+    """
+    if phrase_regex(DELIVERED_THERE_PHRASES).search(s, start, end):
+        return False
+    if _will_deliver(s, start, end) or phrase_regex(ONWARD_PHRASES).search(
+        s, start, end
+    ):
+        return True
+    return bool(text) and _continues_after(s, text, end, lang)
+
+
 def _handed_over(
     s: str,
     match: _KindMatch,
@@ -1263,25 +1468,66 @@ def _handed_over(
     text: str = "",
     lang: str | None = None,
 ) -> bool:
-    """Return True for a delivery to a partner or a country: a hand-over.
+    """Return True for a delivery to a partner, a facility or a country: a hand-over.
 
     "Delivered to our delivery partner in Portugal", "an unseren
     Zustellpartner in Portugal zugestellt", "dem Zustellpartner im Zielland
-    zugestellt", "nach Portugal zugestellt" and "delivered to the
-    destination country" tell the parcel went on to its last carrier.
-    "Delivered by our partner", "von unserem Partner zugestellt", "in
-    Portugal zugestellt", "delivered to our partner shop", "delivered to
-    Spain today at 14:32" and "entregado a nuestro socio local, que te lo
-    entregó hoy" don't.
+    zugestellt", "nach Portugal zugestellt", "delivered to the destination
+    country", "delivered to the GLS depot in Lisbon", "an die Post in
+    Portugal zugestellt" and "entregue ao operador postal de destino" tell
+    the parcel went on to its last carrier, and so does a delivery in a
+    country that someone still brings: "entregue em Portugal hoje às 14:32.
+    A entrega final é feita pelos CTT". "Delivered by our partner", "von
+    unserem Partner zugestellt", "in Portugal zugestellt", "delivered to our
+    partner shop", "delivered to the post office", "delivered to Spain
+    today at 14:32" and "entregado a nuestro socio local, que te lo entregó
+    hoy" don't.
     """
     countries = phrase_regex(HANDOVER_COUNTRY_WORDS)
     targets = (
-        (phrase_regex(HANDOVER_PARTNER_WORDS), HANDOVER_TO_WORDS, True),
-        (countries, HANDOVER_COUNTRY_TO_WORDS, False),
+        (
+            phrase_regex(HANDOVER_PARTNER_WORDS),
+            HANDOVER_TO_WORDS,
+            _PARTNER,
+            HANDOVER_FILLER_WORDS,
+            HANDOVER_PLACE_WORDS,
+        ),
+        (
+            phrase_regex(HANDOVER_FACILITY_WORDS),
+            HANDOVER_TO_WORDS,
+            _PARTNER,
+            HANDOVER_FILLER_WORDS | HANDOVER_CARRIER_WORDS,
+            HANDOVER_PLACE_WORDS | HANDOVER_FACILITY_PLACES,
+        ),
+        (
+            countries,
+            HANDOVER_COUNTRY_TO_WORDS,
+            _TO_COUNTRY,
+            HANDOVER_FILLER_WORDS,
+            HANDOVER_PLACE_WORDS,
+        ),
+        (
+            countries,
+            _HANDOVER_IN_WORDS,
+            _IN_COUNTRY,
+            HANDOVER_FILLER_WORDS,
+            HANDOVER_PLACE_WORDS,
+        ),
     )
+
+    def ended(how: str, found: str, rest: int, *, after: bool) -> bool:
+        """Return True when what follows the target makes it no hand-over."""
+        if how == _PARTNER:
+            return after and delivered_onward(s, rest, clause_end)
+        if how == _IN_COUNTRY:
+            return not _handed_on(s, rest, clause_end, text, lang)
+        return found in _NAMED_COUNTRIES and _delivered_there(
+            s, rest, clause_end, text, lang
+        )
+
     after = s[match.end : min(clause_end, match.end + _HANDOVER_REACH)]
     before = s[max(clause_start, match.start - _HANDOVER_REACH) : match.start]
-    for regex, leads, partner in targets:
+    for regex, leads, how, fillers, places in targets:
         target = regex.search(after)
         if target is not None:
             gap = after[: target.start()]
@@ -1291,17 +1537,10 @@ def _handed_over(
                 _GAP_RE.fullmatch(gap)
                 and 0 < len(words) <= _HANDOVER_WORDS
                 and words[0] in leads
-                and all(word in HANDOVER_FILLER_WORDS for word in words[1:])
-                and (place is None or place.group(1) not in HANDOVER_PLACE_WORDS)
-                and not (
-                    target.group(0) in _NAMED_COUNTRIES
-                    and _delivered_there(
-                        s, match.end + target.end(), clause_end, text, lang
-                    )
-                )
-                and not (
-                    partner
-                    and delivered_onward(s, match.end + target.end(), clause_end)
+                and all(word in fillers for word in words[1:])
+                and (place is None or place.group(1) not in places)
+                and not ended(
+                    how, target.group(0), match.end + target.end(), after=True
                 )
             ):
                 return True
@@ -1322,10 +1561,9 @@ def _handed_over(
                 continue
             head = _LAST_WORDS_RE.search(before, 0, target.start())
             lead = head.group(0).split() if head is not None else []
-            if _handover_lead(lead, leads, dative=partner) and not (
-                target.group(0) in _NAMED_COUNTRIES
-                and _delivered_there(s, match.end, clause_end, text, lang)
-            ):
+            if _handover_lead(
+                lead, leads, dative=how == _PARTNER, fillers=fillers
+            ) and not ended(how, target.group(0), match.end, after=False):
                 return True
     return False
 
