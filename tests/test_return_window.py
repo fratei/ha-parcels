@@ -92,8 +92,16 @@ def entered(parcel: Parcel, at: datetime) -> Parcel:
             ReturnWindow(date(2026, 11, 9), True, False, OCTOBER.date()),
         ),
         (
-            delivered("Amazon.es"),
+            delivered("Amazon.es", ordered=datetime(2026, 12, 1, 9, 0, tzinfo=UTC)),
             ReturnWindow(date(2027, 1, 31), True, False, DAY),
+        ),
+        (
+            delivered("Amazon.es"),
+            ReturnWindow(date(2027, 1, 9), True, False, DAY),
+        ),
+        (
+            delivered("Amazon", at=datetime(2026, 11, 4, 11, 0, tzinfo=UTC)),
+            ReturnWindow(date(2026, 12, 4), True, False, date(2026, 11, 4)),
         ),
         (
             delivered("Amazon.es", ordered=datetime(2026, 10, 31, 22, 0, tzinfo=UTC)),
@@ -128,10 +136,6 @@ def entered(parcel: Parcel, at: datetime) -> Parcel:
             ReturnWindow(date(2027, 3, 18), True, False, DAY),
         ),
         (
-            delivered("Amazon", at=datetime(2026, 12, 27, 11, 0, tzinfo=UTC)),
-            ReturnWindow(date(2027, 1, 31), True, False, date(2026, 12, 27)),
-        ),
-        (
             delivered("Leroy Merlin", ordered=datetime(2026, 6, 1, 9, 0, tzinfo=UTC)),
             ReturnWindow(date(2026, 12, 24), True, False, DAY),
         ),
@@ -159,13 +163,14 @@ def entered(parcel: Parcel, at: datetime) -> Parcel:
         "typical",
         "amazon",
         "amazon-christmas",
+        "amazon-christmas-needs-the-order",
+        "amazon-first-seen-in-november",
         "amazon-ordered-before-november",
         "amazon-christmas-delivered-late",
         "amazon-ordered-after-christmas",
         "leroy-merlin",
         "leroy-merlin-no-order",
         "leroy-merlin-entered-by-hand",
-        "amazon-christmas-shipped-before-26",
         "leroy-merlin-eu-minimum",
         "vinted",
         "vinted-go",
@@ -179,10 +184,12 @@ def entered(parcel: Parcel, at: datetime) -> Parcel:
 def test_return_window(parcel: Parcel, window: ReturnWindow | None) -> None:
     """The shop's e-mail decides; else a typical window for the shop.
 
-    Leroy Merlin's counts from the purchase, and Amazon's Christmas returns
-    run until 31 January for what was bought from 1 November to 25
-    December: the order's day, else the earliest e-mail's, not the user's
-    entries. None ends before the EU's 14 days from the delivery.
+    Leroy Merlin's counts from the purchase: the order's day, else the
+    earliest e-mail's, not the user's entries. Amazon's Christmas returns
+    run until 31 January for what was ordered from 1 November to 25
+    December, and only with the order's day: a parcel first seen on 2
+    November may have been bought before. None ends before the EU's 14 days
+    from the delivery.
     """
     assert return_window(parcel) == window
 

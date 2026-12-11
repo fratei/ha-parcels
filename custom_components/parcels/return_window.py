@@ -7,12 +7,13 @@ The last day to return a parcel counts from its delivery day:
   return it"), read by :mod:`.parsers.return_window`;
 - else a typical window for the shop, marked typical: 30 days at Amazon,
   14 days elsewhere, the EU's minimum for buying online. Leroy Merlin's
-  counts from the purchase: 100 days. Amazon's Christmas returns take what
-  was bought from 1 November to 25 December until 31 January, or its 30
-  days when they end later. The purchase is the order's day, else the day
-  of the parcel's earliest e-mail or tracker news, and no window ends
-  before the EU's 14 days from the delivery. The shop's own terms win; Parcels shows typical values, not
-  advice;
+  counts from the purchase: 100 days, from the order's day, else from the
+  day of the parcel's earliest e-mail or tracker news. Amazon's Christmas
+  returns take what was ordered from 1 November to 25 December until 31
+  January, or its 30 days when they end later; they need the order's day,
+  as a later day standing for it could bring an older purchase into them.
+  No window ends before the EU's 14 days from the delivery. The shop's
+  own terms win; Parcels shows typical values, not advice;
 - a Vinted purchase has no return window but a last day to report a
   problem with the item: 2 days after its delivery.
 
@@ -125,13 +126,16 @@ def return_window(parcel: Parcel) -> ReturnWindow | None:
 def _typical_last_day(parcel: Parcel, shop: str, delivered: date) -> date:
     """Return the last day of a shop's typical window for a delivered parcel."""
     last = delivered + timedelta(days=TYPICAL_DAYS_BY_SHOP.get(shop, TYPICAL_DAYS))
-    bought = _purchase_day(parcel, delivered)
     if (days := TYPICAL_DAYS_FROM_PURCHASE.get(shop)) is not None:
-        last = max(bought + timedelta(days=days), last)
-    elif shop in HOLIDAY_SHOPS and date(bought.year, *HOLIDAY_FIRST) <= bought <= date(
-        bought.year, *HOLIDAY_LAST
-    ):
-        last = max(date(bought.year + 1, *HOLIDAY_RETURN_BY), last)
+        last = max(_purchase_day(parcel, delivered) + timedelta(days=days), last)
+    elif shop in HOLIDAY_SHOPS and (ordered := ordered_at(parcel)) is not None:
+        bought = min(local_date(ordered), delivered)
+        if (
+            date(bought.year, *HOLIDAY_FIRST)
+            <= bought
+            <= date(bought.year, *HOLIDAY_LAST)
+        ):
+            last = max(date(bought.year + 1, *HOLIDAY_RETURN_BY), last)
     return last
 
 

@@ -1722,12 +1722,13 @@ has passed:
   delivery;
 - otherwise a typical window, which says "Typical for this shop; its own
   terms decide.": 14 days from the delivery, the EU's right to withdraw; 30
-  at Amazon; and 100 days from the purchase at Leroy Merlin. At Amazon, what
-  was bought from 1 November to 25 December can be returned until 31
-  January, or for 30 days after its delivery when that ends later. The
-  purchase is the order's day when Parcels saw the order, else the day of
-  the parcel's first e-mail or tracker news, and no window ends before 14
-  days from the delivery. Some items can't be returned;
+  at Amazon; and 100 days from the purchase at Leroy Merlin, which is the
+  order's day when Parcels saw the order, else the day of the parcel's first
+  e-mail or tracker news. At Amazon, what was ordered from 1 November to 25
+  December can be returned until 31 January, or for 30 days after its
+  delivery when that ends later; without the order's e-mail, Parcels can't
+  tell, and gives the 30 days. No window ends before 14 days from the
+  delivery. Some items can't be returned;
 - for Vinted, the 2 days after the delivery to report a problem with the
   item, as "Report a problem by Sat, 12 Dec 2026".
 
