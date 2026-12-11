@@ -460,6 +460,52 @@ async def test_update_return_reminder(
     assert parcel.state.merchant == "Fnac"
 
 
+async def test_get_deliveries(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    hass_admin_user: MockUser,
+    sam: User,
+) -> None:
+    """What arrives, as the caller may see it on the page: Sam's private
+    parcel is only counted, for Sam; automations see what administrators do.
+    """
+    shared = await add(hass, CTT_NUMBER, merchant="Worten")
+    secret = await add(hass, DHL_NUMBER, carrier="DHL", private=True, user=sam)
+    eta = {"eta_start": "2026-11-17", "window_start": "13:00", "window_end": "14:00"}
+    freezer.tick()
+    await call(hass, "update", {"parcel_id": shared, **eta})
+    freezer.tick()
+    await call(hass, "update", {"parcel_id": secret, **eta}, user=sam)
+
+    for user, private in ((sam, 1), (hass_admin_user, 0), (None, 0)):
+        result = await call(
+            hass, "get_deliveries", {"day": "today"}, user=user, response=True
+        )
+        assert result is not None
+        assert [
+            (item["name"], item["kind"], item["window_start"])
+            for item in result["parcels"]
+        ] == [("Worten", "expected", "13:00")]
+        assert result["private_parcels"] == private
+        assert "items" not in result["parcels"][0]
+        # Unlike the LLM tool's, the action's answer stays in Home Assistant.
+        assert result["parcels"][0]["tracking_number"]
+
+    result = await call(hass, "get_deliveries", {"day": "tomorrow"}, response=True)
+    assert result == {
+        "day": "tomorrow",
+        "date": "2026-11-18",
+        "today": "2026-11-17",
+        "parcels": [],
+        "private_parcels": 0,
+    }
+    result = await call(hass, "get_deliveries", user=sam, response=True)
+    assert result is not None
+    assert result["day"] == "upcoming"
+    assert [item["id"] for item in result["parcels"]] == [shared]
+
+
 async def test_update_eta(
     hass: HomeAssistant, engine: ParcelsEngine, freezer: FrozenDateTimeFactory
 ) -> None:

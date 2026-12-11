@@ -21,7 +21,7 @@ A heads-up the day before a delivery, muting per shop or carrier, and the return
 
 ## 0.3.0 – Today at a glance
 
-A compact Today / Next card, Assist's answer to what arrives today, and deliveries in the phone's calendar.
+A compact Today / Next card, Assist's answer to what arrives today, and deliveries in the phone's calendar. Shipped in [0.3.0](https://github.com/fratei/ha-parcels/releases/tag/v0.3.0):
 
 - [Compact Today / Next card](https://github.com/fratei/ha-parcels/issues/15) (S–M)
 - [Ask Assist what arrives today](https://github.com/fratei/ha-parcels/issues/13) (M)

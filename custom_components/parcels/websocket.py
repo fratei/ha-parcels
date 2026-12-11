@@ -16,10 +16,12 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 import probatio as p
 
 from .const import DOMAIN, SIGNAL_AI_UPDATED, SIGNAL_DATA_UPDATED
 from .engine import ParcelsEngine, get_engine, validation_error
+from .feed import create_feed, delete_feed, feed_json, feed_of
 from .services import SENDER_DOMAIN, TEXT, TEXT_LIST, check_return, clearable
 from .views import details, snapshot, viewer_for
 
@@ -112,6 +114,10 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_parcel_check_again,
         ws_mail_retry_failed,
         ws_mail_dismiss_failed,
+        ws_calendar_feed,
+        ws_calendar_feed_create,
+        ws_calendar_feed_reset,
+        ws_calendar_feed_delete,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -570,3 +576,65 @@ def ws_mail_dismiss_failed(
     """Leave the e-mails Parcels gave up on unread, and stop listing them."""
     dismissed = _engine(hass).dismiss_gave_up()
     connection.send_result(msg["id"], {"dismissed": dismissed})
+
+
+# -- The calendar feed: each user's own ----------------------------------------
+
+
+@websocket_api.websocket_command({p.Required("type"): f"{DOMAIN}/calendar_feed"})
+@_expected_errors
+@callback
+def ws_calendar_feed(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the user's calendar feed: its path and URL, or none."""
+    engine = _engine(hass)
+    feed = feed_of(engine.data, connection.user.id)
+    connection.send_result(msg["id"], feed_json(hass, feed))
+
+
+@websocket_api.websocket_command({p.Required("type"): f"{DOMAIN}/calendar_feed/create"})
+@_expected_errors
+@callback
+def ws_calendar_feed_create(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Make the user's calendar feed, unless they have one; return it."""
+    engine = _engine(hass)
+    feed = create_feed(engine.data, connection.user.id, dt_util.utcnow())
+    engine.async_schedule_save()
+    connection.send_result(msg["id"], feed_json(hass, feed))
+
+
+@websocket_api.websocket_command({p.Required("type"): f"{DOMAIN}/calendar_feed/reset"})
+@_expected_errors
+@callback
+def ws_calendar_feed_reset(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Give the user's calendar feed a new link; the old one stops working."""
+    engine = _engine(hass)
+    feed = create_feed(engine.data, connection.user.id, dt_util.utcnow(), renew=True)
+    engine.async_schedule_save()
+    connection.send_result(msg["id"], feed_json(hass, feed))
+
+
+@websocket_api.websocket_command({p.Required("type"): f"{DOMAIN}/calendar_feed/delete"})
+@_expected_errors
+@callback
+def ws_calendar_feed_delete(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Turn the user's calendar feed off: its link stops working."""
+    engine = _engine(hass)
+    if delete_feed(engine.data, connection.user.id):
+        engine.async_schedule_save()
+    connection.send_result(msg["id"], feed_json(hass, None))

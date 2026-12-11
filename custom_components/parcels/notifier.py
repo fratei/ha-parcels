@@ -2322,6 +2322,10 @@ class Notifier:
         """Return the dashboard path that opens a parcel's details."""
         return _detail_url(_Options.from_entry(self.entry).path, "parcel", parcel_id)
 
+    def return_url(self, return_id: str) -> str:
+        """Return the dashboard path that opens a customer return's details."""
+        return _detail_url(_Options.from_entry(self.entry).path, "return", return_id)
+
     def page_url(self) -> str:
         """Return the dashboard path of the Parcels page."""
         return _Options.from_entry(self.entry).path

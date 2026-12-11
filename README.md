@@ -20,6 +20,8 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - [Options](#options)
 - [The Parcels page](#the-parcels-page)
 - [Delivery day](#delivery-day)
+- [Assist](#assist)
+- [Calendar on your phone](#calendar-on-your-phone)
 - [Shipped without a tracking number](#shipped-without-a-tracking-number)
 - [17TRACK](#17track)
 - [Parcel app](#parcel-app)
@@ -511,7 +513,13 @@ api.parcel.app, which Parcels contacts itself with your API key.
   [Privacy and safety](#privacy-and-safety)).
 - **A Parcels page** with a Monday-to-Sunday calendar of your deliveries and
   return pickups, the parcels that don't have a date yet, and the e-mails
-  Parcels wasn't sure about.
+  Parcels wasn't sure about, and a small **Today** card for any dashboard.
+- **Assist** answers "What's arriving today?", "Any parcels tomorrow?" or
+  "Is my parcel out for delivery?" in the seven languages, with the parcels
+  the person asking may see (see [Assist](#assist)).
+- **Your phone's calendar**: a private link that Apple Calendar, Google
+  Calendar or Outlook subscribe to, for your deliveries next to your
+  appointments (see [Calendar on your phone](#calendar-on-your-phone)).
 - **On delivery day**, and on a return's pickup day: Live Activities on
   iPhones, a notification on iPads and Android phones, and a persistent
   notification in Home Assistant.
@@ -633,6 +641,20 @@ api.parcel.app, which Parcels contacts itself with your API key.
   - If you dismiss an activity just as a PIN update reaches it, the app may
     start it again with the PIN. Started through the relay, it then plays
     its start alert, and a paired Apple Watch shows the alert with the PIN.
+- **Assist** answers with the parcels the person asking may see, counts
+  private parcels without naming them, since others may hear the answer,
+  and never says item names, tracking numbers or PINs. A voice satellite
+  doesn't mention parcels private to someone. Its AI tool gives an AI agent,
+  which may run on a cloud service, what the lock screen shows: no tracking
+  numbers, and item names only with **Show item names on the lock screen
+  and in calendars**. See [Assist](#assist).
+- **Calendar links** work without signing in, as calendar apps can't sign
+  in: anyone with yours can read your deliveries, and Google, Outlook and
+  iCloud keep what they fetch. Each user has their own link, 43 random
+  characters (256 bits) long, and **New link** or **Stop sharing** ends it
+  at once. The calendar shows what the lock screen shows, never tracking
+  numbers or PINs, and someone else's private parcels aren't in it. See
+  [Calendar on your phone](#calendar-on-your-phone).
 - **17TRACK** gets tracking numbers only, under a generic name, never item
   names, shops or the numbers of private parcels.
 - **The Parcel app** is off until you enter an API key. Parcels then contacts
@@ -833,7 +855,7 @@ entry.
 | Start time | 08:00 | Live Activities for parcels expected today, and for the day's return pickups, start at this time. A return pickup set before it starts none if Parcels first sees it more than 15 minutes later (see [Return pickups](#return-pickups)). |
 | Cut-off time | 22:00 | Remaining Live Activities end at this time. 00:00 is midnight, at the end of the day. |
 | Combine Live Activities above | 3 | With more packages than this on one day, they share one Live Activity. Return pickups count; orders that ride along with a package don't. |
-| Show item names on the lock screen | off | When off, the lock screen shows shop, carrier, status and time window only (and the delivery PIN, if that option is on). |
+| Show item names on the lock screen and in calendars | off | When off, the lock screen and [calendar links](#calendar-on-your-phone) show shop, carrier, status and time window only (and the delivery PIN on the lock screen, if that option is on). Also gives item names to the `parcels.get_deliveries` action and to [Assist](#assist)'s AI tool; spoken answers never say them. |
 | Show delivery PINs on the lock screen | off | iPhones' Live Activities also show a parcel's PIN or pickup code while it's out for delivery or ready for pickup. Anyone who can see the iPhone can read it. See [Privacy and safety](#privacy-and-safety). |
 | Alerts for parcels that need attention | off | A phone notification when a parcel is late, has had no news for some working days, missed its delivery window or is delayed: once per change, between the start time and the cut-off, while phone notifications are on. Private parcels alert their owners only. See [Needs attention](#needs-attention). |
 | Heads-up the evening before | off | A phone notification the evening before a delivery: "Arriving tomorrow: Zalando 09:00–12:00 and Amazon (2) are expected tomorrow." See [Heads-up the evening before](#heads-up-the-evening-before). |
@@ -865,7 +887,7 @@ entry.
 
 ## The Parcels page
 
-Parcels comes with three cards. They load automatically; you don't need to
+Parcels comes with four cards. They load automatically; you don't need to
 add a resource.
 
 - **Parcels week** (`custom:parcels-week-card`): a Monday-to-Sunday calendar
@@ -968,8 +990,10 @@ add a resource.
   each group and among the groups. A delivery whose items aren't known
   says why, such as "Carrier e-mails don't list items", and which other
   orders it could also be, with their items, so you can rule them out. The
-  card also adds parcels by tracking number. Options: `title` (an empty
-  string hides it) and `show_archived` (default `true`).
+  card also adds parcels by tracking number, and its calendar button gives
+  you a private link for your phone's calendar (see
+  [Calendar on your phone](#calendar-on-your-phone)). Options: `title` (an
+  empty string hides it) and `show_archived` (default `true`).
 - **Parcels without a date** (`custom:parcels-list-card`): active parcels that
   don't have a delivery date yet, with an estimate when Parcels has one, as
   "Estimated Fri 11 Dec – Mon 14 Dec", and why one needs attention, as "No
@@ -1005,6 +1029,26 @@ add a resource.
   there's nothing to review until there's something to decide again.
   Dismissing a message on any card keeps keyboard focus in that card.
   Option: `title`.
+- **Parcels today** (`custom:parcels-today-card`): a small card for your
+  main dashboard or a wall tablet, with today's parcels and return pickups,
+  and the next delivery after today, as "Next Zalando · Tomorrow
+  09:00–12:00 +1 that day". A parcel is today's as
+  `sensor.parcels_arriving_today` counts it: on the last of the days it's
+  expected, or once it's out for delivery. Before that last day, it can be
+  the next delivery, as "Next IKEA · Mon 7 Dec – Fri 11 Dec". Late parcels, today's
+  deliveries, missed deliveries and problems, and parcels waiting for pickup
+  show too, as the week shows them today. Estimates never count. Select a
+  box or the next delivery for its details. The card hides while there's
+  nothing today and nothing next. Options: `title` (default "Today"; an
+  empty string hides it), `person` (only that person's parcels and those of
+  no one in particular, such as `person.alex`) and `hide_when_empty`
+  (default `true`; while you edit the dashboard it always shows, and says
+  when it hides).
+
+  ```yaml
+  type: custom:parcels-today-card
+  person: person.alex
+  ```
 
 A package that a shop shipped without a tracking number says **No tracking
 number from the shop** on its box, in the week or under **No date yet**, and
@@ -1750,6 +1794,101 @@ can see the parcel can turn it on, also with `parcels.update` and
 `sensor.parcels_return_deadline` gives the last day of the window that
 closes first, among delivered parcels that aren't private.
 
+## Assist
+
+Ask Assist, by voice or in the app, what arrives today or tomorrow, or
+what's out for delivery. Parcels understands these questions, and similar
+wordings, in Assist's language:
+
+| Language | Today | Tomorrow | Out for delivery |
+| --- | --- | --- | --- |
+| English | What's arriving today? | Any parcels tomorrow? | Is my parcel out for delivery? |
+| Portuguese | O que chega hoje? | Tenho encomendas para amanhã? | A minha encomenda está em distribuição? |
+| Spanish | ¿Qué llega hoy? | ¿Hay paquetes para mañana? | ¿Está mi paquete en reparto? |
+| German | Was kommt heute an? | Kommt morgen ein Paket? | Ist mein Paket in Zustellung? |
+| French | Qu'est-ce qui arrive aujourd'hui ? | Y a-t-il des colis demain ? | Mon colis est en cours de livraison ? |
+| Italian | Cosa arriva oggi? | Ci sono pacchi per domani? | Il mio pacco è in consegna? |
+| Dutch | Wat komt er vandaag binnen? | Komen er morgen pakketten? | Is mijn pakket in bezorging? |
+
+The answer names the shops, else the carriers, with their time windows, as
+"Out for delivery: Zalando (13:00 to 14:00). Also expected today: IKEA and 1
+private parcel. Waiting for pickup: CTT at Cacifo Saldanha." A parcel
+counts on a day as `sensor.parcels_arriving_today` counts it: on the last
+of the days it's expected, on its next attempt after a missed delivery, or
+today once it's out for delivery. Packages of one shipment count once, as
+"Amazon (2 packages)". Estimates never count, and neither does the day a
+shop handed a parcel to its carrier. Asked about today, Assist also says
+what was delivered today and what waits for pickup.
+
+Assist answers with the parcels the person asking may see on the Parcels
+page. Their own private parcels are counted, never named, since others may
+hear the answer, and other people's aren't mentioned. A voice satellite
+asks as no one in particular, so it doesn't mention parcels private to
+someone. Answers never say item names, tracking numbers or PINs. Parcels
+answers these questions before your conversation agent does, also when
+it's an AI.
+
+An AI conversation agent that may control Home Assistant (the Assist API)
+also gets the **Get parcel deliveries** tool, for other questions such as
+"When does my Zalando order arrive?". It answers for the person the agent
+talks to, as above, with each parcel's shop, carrier, status, expected day
+and time window, and item names only with **Show item names on the lock
+screen and in calendars**. It never gives tracking numbers, since the agent
+may run on a cloud service.
+
+For automations and scripts, the `parcels.get_deliveries` action returns
+the same, with tracking numbers: `day` is `today`, `tomorrow` or `upcoming`
+(every parcel still to come, the default). An automation runs as no one in
+particular: it gets parcels private to someone only when a person who may
+see them runs it.
+
+```yaml
+action: parcels.get_deliveries
+data:
+  day: tomorrow
+response_variable: deliveries
+```
+
+## Calendar on your phone
+
+Each Home Assistant user can have their deliveries in their phone's
+calendar, next to their appointments. On the Parcels page, select the
+calendar button at the top of the week, then **Make a link** and **Copy
+link**, and add it as a subscribed calendar:
+
+- iPhone and iPad: in **Settings**, **Apps > Calendar > Calendar Accounts >
+  Add Account > Other > Add Subscribed Calendar**, then paste the link. Mac:
+  in Calendar, **File > New Calendar Subscription**.
+- Google Calendar: on a computer, in Google Calendar, **Other calendars >
+  \+ > From URL**, then paste the link.
+- Outlook: **Add calendar > Subscribe from web**, then paste the link.
+
+The calendar has the events of `calendar.parcels` that you may see: each
+parcel on the days it's expected or was delivered, at its time window when
+it has one, and return pickups on their day. Each event keeps its parcel,
+so it moves when the day changes. The calendar asks apps to look for
+changes every hour, but each app decides how often it does: Google can take
+hours. Each event links to its parcel on the Parcels page.
+
+An event shows what the lock screen shows: the shop, carrier, status and
+time window, and the pickup point. Item names come only with **Show item
+names on the lock screen and in calendars**, and tracking numbers and PINs
+never. Your own private parcels show with their details; other people's
+aren't in your calendar.
+
+Anyone with the link can read your deliveries without signing in, as
+calendar apps can't sign in, so keep it to yourself. **New link** makes
+another and ends the old one at once, and **Stop sharing** ends it; then
+remove the calendar from your apps too. A link also stops working when its
+user is removed or deactivated in Home Assistant.
+
+The calendar app fetches the link from Home Assistant, so your phone must
+reach its address. The link uses Home Assistant's external URL when it has
+one (see **Settings > System > Network**), else its local one. Google,
+Outlook and iCloud calendars fetch it from their servers, so for them it
+must be reachable from the internet, for example through Home Assistant
+Cloud.
+
 ## Shipped without a tracking number
 
 Some shops e-mail that your order shipped, but show its tracking number only
@@ -2249,6 +2388,7 @@ downloaded or read, headers included, doesn't turn it on.
 | `parcels.undo_delivery` | Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. A parcel that only the mark was left of, after a re-read found that its e-mails weren't about a parcel, shows no owner or shop, and taking the mark back removes it. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. A delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back. |
 | `parcels.mark_return_picked_up` | Marks a return picked up now (see [Return pickups](#return-pickups)). Its `return_id` is in the return's details on the Parcels page. |
 | `parcels.undo_return_picked_up` | Takes back marking a return picked up. |
+| `parcels.get_deliveries` | Returns what arrives `today` or `tomorrow`, or every parcel still to come (`upcoming`, the default), as the caller may see them on the Parcels page: private parcels are only counted. See [Assist](#assist). |
 | `parcels.refresh` | Checks all mailboxes, and 17TRACK and the Parcel app when they're on, now. The Parcel app is read at most every 10 minutes. |
 | `parcels.reprocess` | Reads a parcel's or review item's e-mails again with the current parsers, optionally with the AI. The parcel stays the same one: its ID, privacy, merges and kept-apart parcels stay, and it isn't announced again. While a new reading waits under **Needs review** or for the AI, the parcel stays as it was; dismissing it there keeps the parcel. Administrators only. |
 | `parcels.trust_sender` | Trusts a sender's domain, so its e-mails are read as shipping e-mails. Give the domain, or the ID of an e-mail under review from a sender Parcels doesn't know. A sender that was ignored isn't any more, and its e-mails are read again as with `parcels.unignore_sender`. Administrators only. |
@@ -2376,6 +2516,18 @@ actions:
   undone.
 - **A refund isn't on the page.** That's by design: refund e-mails are
   ignored. The hub's diagnostics count them (`refunds_dropped`).
+- **Assist doesn't answer about parcels.** Parcels answers the questions in
+  [Assist](#assist), and similar wordings, in Assist's language; other
+  wordings go to your conversation agent. If Home Assistant's log says
+  "Assist sentences are unavailable in this Home Assistant", it changed how
+  integrations add sentences: the AI tool and `parcels.get_deliveries` still
+  work.
+- **The phone's calendar is empty or doesn't update.** Open the link in the
+  phone's browser, or for Google, Outlook and iCloud on mobile data: it
+  should download `parcels.ics`. When the address can't be reached, set
+  Home Assistant's external URL. "Not found" means the link was replaced or
+  stopped, or its user was removed or deactivated: make a new link and
+  subscribe again.
 - **After updating to 0.1.5**, Parcels checks once for returns that earlier
   versions missed, when its first mail check ends. It downloads again, at
   most 100 and newest first, the e-mails it filed as returned, then, from the

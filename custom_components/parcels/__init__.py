@@ -29,6 +29,7 @@ from homeassistant.helpers.dispatcher import (
 from homeassistant.helpers.typing import ConfigType
 
 from .alerts import AttentionAlerts
+from .assist import async_setup_sentences
 from .cards import async_register_frontend
 from .const import (
     CONF_ENTRY_TYPE,
@@ -40,6 +41,7 @@ from .const import (
 )
 from .coordinator import MailboxCoordinator
 from .engine import MailboxRuntime, ParcelsEngine, get_engine
+from .feed import CalendarFeedView
 from .mail.oauth import async_create_entry_client
 from .notices import ParcelNotices
 from .notifier import Notifier
@@ -74,9 +76,12 @@ _HUB_CHANGING = {
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the services, WebSocket commands and dashboard cards."""
+    """Register the services, WebSocket commands, the calendar feed and the
+    dashboard cards.
+    """
     async_setup_services(hass)
     async_setup_websocket(hass)
+    hass.http.register_view(CalendarFeedView())
     await async_register_frontend(hass)
     return True
 
@@ -150,6 +155,7 @@ async def _async_setup_hub(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await _async_stop_engine(engine)
         raise
     entry.async_on_unload(entry.add_update_listener(_async_hub_updated))
+    entry.async_on_unload(async_setup_sentences(hass))
     # Mailboxes that gave up waiting for the hub don't wait for their retry.
     for other in hass.config_entries.async_entries(DOMAIN):
         if _is_mailbox(other) and other.state is ConfigEntryState.SETUP_RETRY:

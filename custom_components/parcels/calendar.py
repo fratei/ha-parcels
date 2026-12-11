@@ -22,7 +22,7 @@ from .const import CARRIER_NAMES, ParcelStatus
 from .customer_returns import linked_parcels, order_index
 from .engine import ParcelsEngine
 from .entity import ParcelsEntity
-from .models import Parcel, PickupRule, ReturnEntry
+from .models import Parcel, PickupRule, ReturnEntry, shown_items
 
 PARALLEL_UPDATES = 0
 
@@ -48,22 +48,37 @@ async def async_setup_entry(
     async_add_entities([ParcelsCalendar(engine)])
 
 
-def parcel_event(parcel: Parcel, today: date) -> CalendarEvent | None:
-    """Return the calendar event of a parcel, or None when it has no days."""
+def parcel_event(
+    parcel: Parcel,
+    today: date,
+    *,
+    named: bool = False,
+    items: bool = False,
+    number: bool = True,
+) -> CalendarEvent | None:
+    """Return the calendar event of a parcel, or None when it has no days.
+
+    A private parcel is only "Private parcel", unless ``named``: for one of
+    those who may see it. Its items are listed only with ``items``, its
+    tracking number only with ``number``, and its PIN or pickup code never.
+    """
     place = summary.placement(parcel, today)
     if place is None:
         return None
     state = parcel.state
-    title = summary.parcel_title(parcel)
+    shown = not parcel.private or named
+    title = summary.parcel_name(parcel) if shown else summary.PRIVATE_TITLE
     if state.status is ParcelStatus.DELIVERED:
         title = f"{title} {DELIVERED_MARK}"
     lines = [summary.STATUS_LABELS[state.status]]
     location = None
-    if not parcel.private:
+    if shown:
         if carrier := summary.carrier_label(state):
             lines.append(f"Carrier: {carrier}")
-        if state.tracking_number:
+        if number and state.tracking_number:
             lines.append(f"Tracking number: {state.tracking_number}")
+        if items and (names := shown_items(parcel)):
+            lines.append(f"Items: {', '.join(names)}")
         location = state.pickup_point or None
     if bounds := summary.window_bounds(parcel, place):
         start, end = bounds
@@ -93,15 +108,16 @@ def _return_carrier(entry: ReturnEntry) -> str | None:
 
 
 def return_event(
-    entry: ReturnEntry, linked: Iterable[Parcel], today: date
+    entry: ReturnEntry, linked: Iterable[Parcel], today: date, *, named: bool = False
 ) -> CalendarEvent:
     """Return the all-day event of a customer return, on its pickup day.
 
     ``linked`` are the parcels of its orders: a private one makes the return
-    private too. It's marked done once its day is over, someone marked it
+    private too, only "Private return" unless ``named``, for one of those who
+    may see it. It's marked done once its day is over, someone marked it
     picked up or the shop has it.
     """
-    private = entry.private or any(parcel.private for parcel in linked)
+    private = not named and (entry.private or any(parcel.private for parcel in linked))
     pickup = entry.pickup
     carrier = _return_carrier(entry)
     if private:

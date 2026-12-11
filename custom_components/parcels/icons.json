@@ -94,6 +94,9 @@
     "refresh": {
       "service": "mdi:refresh"
     },
+    "get_deliveries": {
+      "service": "mdi:truck-fast-outline"
+    },
     "reprocess": {
       "service": "mdi:email-sync-outline"
     },

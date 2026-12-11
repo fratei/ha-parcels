@@ -501,3 +501,35 @@ describe("Add tracking number on a card", () => {
     }
   });
 });
+
+describe("the week card's calendar link", () => {
+  test("opens from the header, and focus comes back to its button", async () => {
+    const card = weekCard([]);
+    const html = renderText(card.render());
+    assert.match(
+      html,
+      /<button type="button" class="icon-btn" aria-label="Deliveries in your phone's calendar" title="Deliveries in your phone's calendar" aria-haspopup="dialog" data-calendar-feed> <ha-icon icon="mdi:calendar-export" aria-hidden="true"><\/ha-icon> <\/button>/,
+    );
+    assert.match(html, /<parcels-feed-dialog><\/parcels-feed-dialog>/);
+    let returnFocus: (() => void) | null = null;
+    card.renderRoot = {
+      querySelector: (selector: string) =>
+        selector === "parcels-feed-dialog"
+          ? {
+              open: async (back: () => void) => {
+                returnFocus = back;
+              },
+            }
+          : null,
+    };
+    const open = listener(card.render(), "data-calendar-feed");
+    assert.equal(typeof open, "function");
+    let focused = 0;
+    (open as (event: unknown) => void).call(card, {
+      currentTarget: { isConnected: true, focus: () => (focused += 1) },
+    });
+    assert.ok(returnFocus);
+    (returnFocus as () => void)();
+    assert.equal(focused, 1);
+  });
+});

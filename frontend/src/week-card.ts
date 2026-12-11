@@ -12,6 +12,8 @@ import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import "./add-dialog.ts";
 import type { ParcelsAddDialog } from "./add-dialog.ts";
+import "./feed-dialog.ts";
+import type { ParcelsFeedDialog } from "./feed-dialog.ts";
 import { attentionAfter, attentionCount } from "./attention.ts";
 import { ParcelsChipCard } from "./base-card.ts";
 import { renderChip, renderReturnChip } from "./chip.ts";
@@ -438,6 +440,17 @@ export class ParcelsWeekCard extends ParcelsChipCard {
                 aria-hidden="true"
               ></ha-icon>
             </button>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label=${STRINGS.calendarFeed}
+              title=${STRINGS.calendarFeed}
+              aria-haspopup="dialog"
+              data-calendar-feed
+              @click=${this._openFeed}
+            >
+              <ha-icon icon="mdi:calendar-export" aria-hidden="true"></ha-icon>
+            </button>
             <button type="button" class="btn" data-focus-fallback @click=${this._openAdd}>
               <ha-icon icon="mdi:plus" aria-hidden="true"></ha-icon>${STRINGS.addParcel}
             </button>
@@ -455,7 +468,11 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       <parcels-add-dialog
         .hass=${this.hass}
         @parcels-error=${this._onAddError}
-      ></parcels-add-dialog>`;
+      ></parcels-add-dialog>
+      <parcels-feed-dialog
+        .hass=${this.hass}
+        @parcels-error=${this._onAddError}
+      ></parcels-feed-dialog>`;
   }
 
   /**
@@ -760,6 +777,17 @@ export class ParcelsWeekCard extends ParcelsChipCard {
     });
   }
 
+  private _openFeed(event: MouseEvent): void {
+    const button = event.currentTarget as HTMLElement;
+    const dialog = this.renderRoot.querySelector<ParcelsFeedDialog>("parcels-feed-dialog");
+    void dialog?.open(() => {
+      if (button.isConnected) {
+        button.focus();
+      }
+    });
+  }
+
+  /** An add or a calendar link that failed after its dialog was closed. */
   private _onAddError(event: CustomEvent<string>): void {
     this.showActionError(event.detail);
   }

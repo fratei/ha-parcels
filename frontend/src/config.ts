@@ -21,6 +21,15 @@ export interface ReviewCardConfig {
   title: string | undefined;
 }
 
+export interface TodayCardConfig {
+  type: string;
+  title: string | undefined;
+  /** Only this person's parcels, and no one's in particular; null for everyone's. */
+  person: string | null;
+  /** The card hides while there's nothing today and nothing next. */
+  hide_when_empty: boolean;
+}
+
 type RawConfig = Record<string, unknown>;
 
 function asObject(config: unknown): RawConfig {
@@ -62,6 +71,21 @@ export function listCardConfig(config: unknown): ListCardConfig {
 export function reviewCardConfig(config: unknown): ReviewCardConfig {
   const raw = asObject(config);
   return { type: type(raw), title: title(raw) };
+}
+
+const PERSON = /^person\.[a-z0-9_]+$/;
+
+export function todayCardConfig(config: unknown): TodayCardConfig {
+  const raw = asObject(config);
+  const person = raw.person ?? null;
+  if (person !== null && (typeof person !== "string" || !PERSON.test(person))) {
+    throw new Error(STRINGS.configPerson);
+  }
+  const hideWhenEmpty = raw.hide_when_empty ?? true;
+  if (typeof hideWhenEmpty !== "boolean") {
+    throw new Error(STRINGS.configHideWhenEmpty);
+  }
+  return { type: type(raw), title: title(raw), person, hide_when_empty: hideWhenEmpty };
 }
 
 /** The title to show: the configured one, else the default; null for none. */

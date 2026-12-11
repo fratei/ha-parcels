@@ -110,10 +110,8 @@ def carrier_label(state: ParcelState) -> str | None:
     return _clean(state.carrier_name)
 
 
-def parcel_title(parcel: Parcel) -> str:
-    """Return the name of a parcel: never item names, nothing for private ones."""
-    if parcel.private:
-        return PRIVATE_TITLE
+def parcel_name(parcel: Parcel) -> str:
+    """Return the name of a parcel, private or not: never item names."""
     state = parcel.state
     return (
         _clean(state.merchant)
@@ -121,6 +119,13 @@ def parcel_title(parcel: Parcel) -> str:
         or _clean(state.tracking_number)
         or UNNAMED_TITLE
     )
+
+
+def parcel_title(parcel: Parcel) -> str:
+    """Return the name of a parcel: never item names, nothing for private ones."""
+    if parcel.private:
+        return PRIVATE_TITLE
+    return parcel_name(parcel)
 
 
 def parcel_attributes(parcel: Parcel) -> dict[str, Any]:

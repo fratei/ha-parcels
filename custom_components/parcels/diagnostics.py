@@ -22,6 +22,7 @@ from .const import (
     ENTRY_TYPE_MAILBOX,
 )
 from .engine import MailboxRuntime, ParcelsEngine
+from .feed import feed_count
 
 TO_REDACT = {
     "access_token",
@@ -71,6 +72,8 @@ async def async_get_config_entry_diagnostics(
         result["seventeentrack"] = tracker.diagnostics() if tracker else None
         sync = getattr(runtime, "parcelapp", None)
         result["parcelapp"] = sync.diagnostics() if sync else None
+        # How many users have a calendar feed; never their links.
+        result["calendar_feeds"] = feed_count(runtime.data) if runtime.started else None
     elif isinstance(runtime, MailboxRuntime):
         coordinator = runtime.coordinator
         result["mailbox"] = {

@@ -1,0 +1,323 @@
+"""What arrives when, for Assist, the LLM tool and the get_deliveries action.
+
+A parcel arrives on a day as the sensors count it: its expected day (the
+last of a range) is that day, its next attempt after a missed delivery is,
+or, today, it's out for delivery since today. Estimates (see
+:mod:`.estimates`) and the day a parcel was handed over to another carrier
+are no expected days, so they never count.
+
+Who asks decides what's told: the parcels they may see on the Parcels page
+(see :class:`.views.Viewer`). Private parcels are only counted, never named,
+since an answer may be spoken aloud. Item names come only with the hub
+option that also shows them on the lock screen (``CONF_ITEM_NAMES``); PINs
+and pickup codes never.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from typing import Any, Final
+
+from .attention import window_missed
+from .const import ACTIVE_STATUSES, TERMINAL_STATUSES, ParcelStatus
+from .models import (
+    Parcel,
+    ParcelState,
+    dt_to_str,
+    local_date,
+    shown_items,
+    time_to_str,
+)
+from .parsers.base import Eta
+from .summary import carrier_label, parcel_title
+from .views import Viewer, shipment_groups
+
+S = ParcelStatus
+
+DAY_TODAY: Final = "today"
+DAY_TOMORROW: Final = "tomorrow"
+DAY_UPCOMING: Final = "upcoming"
+# What the action and the LLM tool can ask for.
+DAYS: Final = (DAY_TODAY, DAY_TOMORROW, DAY_UPCOMING)
+# Assist only: what's out for delivery now.
+OUT_NOW: Final = "out_now"
+
+KIND_OUT: Final = "out_for_delivery"
+KIND_EXPECTED: Final = "expected"
+KIND_ATTEMPT: Final = "next_attempt"
+KIND_DELIVERED: Final = "delivered"
+KIND_PICKUP: Final = "ready_for_pickup"
+# On its way, without a day yet.
+KIND_WAY: Final = "on_its_way"
+# The order answers list kinds in.
+KIND_ORDER: Final = (
+    KIND_OUT,
+    KIND_EXPECTED,
+    KIND_ATTEMPT,
+    KIND_WAY,
+    KIND_DELIVERED,
+    KIND_PICKUP,
+)
+
+
+def _status_day(state: ParcelState) -> date | None:
+    return local_date(state.status_time) if state.status_time is not None else None
+
+
+def _clean(value: str | None) -> str | None:
+    text = " ".join((value or "").split())
+    return text or None
+
+
+def spoken_name(parcel: Parcel) -> str | None:
+    """Return what to call a parcel aloud: its shop, else its carrier.
+
+    None when neither is known: a tracking number isn't read out.
+    """
+    state = parcel.state
+    return _clean(state.merchant) or carrier_label(state)
+
+
+@dataclass(frozen=True, slots=True)
+class Arrival:
+    """Why a parcel arrives on a day: its kind, and its estimate that day."""
+
+    kind: str
+    eta: Eta | None = None
+
+
+def arrival(state: ParcelState, day: date, today: date) -> Arrival | None:
+    """Return why a parcel arrives on ``day``, from ``today`` on, or None.
+
+    Out for delivery since today, it arrives today. After a missed
+    delivery, on its next attempt, unless a source gave a later day since.
+    Else on the last day of its estimate.
+    """
+    if state.status in TERMINAL_STATUSES or state.status is S.READY_FOR_PICKUP:
+        return None
+    status_day = _status_day(state)
+    eta = state.eta
+    if state.status is S.OUT_FOR_DELIVERY and status_day == today:
+        if day != today:
+            return None
+        return Arrival(KIND_OUT, eta if eta is not None and eta.end == today else None)
+    attempt = state.next_attempt if state.status is S.ATTEMPTED else None
+    if attempt is not None and (
+        eta is None or status_day is None or eta.end <= status_day
+    ):
+        return Arrival(KIND_ATTEMPT) if attempt == day else None
+    if eta is not None and eta.end == day:
+        return Arrival(KIND_EXPECTED, eta)
+    return None
+
+
+def _window(
+    state: ParcelState, found: Arrival, day: date, today: date, now: datetime
+) -> tuple[time | None, time | None]:
+    """Return the time window of a one-day estimate, unless it was missed."""
+    eta = found.eta
+    if (
+        eta is None
+        or eta.start != eta.end
+        or (day == today and window_missed(state, now))
+    ):
+        return None, None
+    return eta.window_start, eta.window_end
+
+
+def _delivered_on(state: ParcelState, day: date) -> bool:
+    """Return True for a delivery reported, not inferred, on ``day``."""
+    if state.status is not S.DELIVERED or state.inferred:
+        return False
+    delivered = state.delivered_at or state.status_time
+    return delivered is not None and local_date(delivered) == day
+
+
+@dataclass(frozen=True, slots=True)
+class Line:
+    """A parcel named in an answer: why, and when."""
+
+    parcel: Parcel
+    kind: str
+    # The day it's expected, or its next attempt.
+    day: date | None = None
+    window_start: time | None = None
+    window_end: time | None = None
+    # Packages of one shipment are named once (see views.shipment_groups).
+    packages: int = 1
+
+
+@dataclass(slots=True)
+class Answer:
+    """The parcels an answer names, and the private ones it counts by kind."""
+
+    ask: str
+    today: date
+    lines: list[Line] = field(default_factory=list)
+    private: Counter[str] = field(default_factory=Counter)
+
+    def of(self, *kinds: str) -> list[Line]:
+        """Return the named parcels of some kinds, in order."""
+        return [line for line in self.lines if line.kind in kinds]
+
+    def private_of(self, *kinds: str) -> int:
+        """Return how many private parcels are of some kinds."""
+        return sum(self.private[kind] for kind in kinds)
+
+    @property
+    def private_count(self) -> int:
+        """Return how many private parcels are counted."""
+        return sum(self.private.values())
+
+
+def _line(parcel: Parcel, ask: str, today: date, now: datetime) -> Line | None:
+    """Return how a parcel answers a question, or None when it doesn't."""
+    state = parcel.state
+    if ask in (DAY_TODAY, DAY_TOMORROW):
+        day = today if ask == DAY_TODAY else today + timedelta(days=1)
+        if (found := arrival(state, day, today)) is not None:
+            start, end = _window(state, found, day, today, now)
+            return Line(parcel, found.kind, day, start, end)
+        if ask == DAY_TODAY and _delivered_on(state, today):
+            return Line(parcel, KIND_DELIVERED, today)
+        if ask == DAY_TODAY and state.status is S.READY_FOR_PICKUP:
+            return Line(parcel, KIND_PICKUP)
+        return None
+    if ask == OUT_NOW:
+        found = arrival(state, today, today)
+        if found is None or found.kind != KIND_OUT:
+            return None
+        start, end = _window(state, found, today, today, now)
+        return Line(parcel, KIND_OUT, today, start, end)
+    # Upcoming: every parcel still to come, or waiting for pickup.
+    if state.status not in ACTIVE_STATUSES:
+        return None
+    if state.status is S.READY_FOR_PICKUP:
+        return Line(parcel, KIND_PICKUP)
+    for day in (today, today + timedelta(days=1)):
+        if (found := arrival(state, day, today)) is not None:
+            start, end = _window(state, found, day, today, now)
+            return Line(parcel, found.kind, day, start, end)
+    attempt = state.next_attempt if state.status is S.ATTEMPTED else None
+    if attempt is not None and attempt > today:
+        return Line(parcel, KIND_ATTEMPT, attempt)
+    eta = state.eta
+    if eta is not None:
+        one_day = eta.start == eta.end
+        return Line(
+            parcel,
+            KIND_EXPECTED,
+            eta.end,
+            eta.window_start if one_day else None,
+            eta.window_end if one_day else None,
+        )
+    return Line(parcel, KIND_WAY)
+
+
+def _sort_key(line: Line) -> tuple[int, date, time, str, str]:
+    return (
+        KIND_ORDER.index(line.kind),
+        line.day or date.max,
+        line.window_start or line.window_end or time.max,
+        parcel_title(line.parcel).casefold(),
+        line.parcel.id,
+    )
+
+
+def answer(
+    parcels: Iterable[Parcel], viewer: Viewer, ask: str, now: datetime
+) -> Answer:
+    """Return the parcels that answer ``ask`` for a viewer, at ``now``.
+
+    Archived parcels and those the viewer may not see are left out; the
+    private ones the viewer may see are counted. Packages of one shipment
+    count once.
+    """
+    today = local_date(now)
+    result = Answer(ask, today)
+    visible = [
+        parcel
+        for parcel in parcels
+        if parcel.archived is None and viewer.can_see(parcel)
+    ]
+    groups = shipment_groups(visible)
+    named: dict[tuple[str, str], Line] = {}
+    for parcel in visible:
+        if (line := _line(parcel, ask, today, now)) is None:
+            continue
+        if parcel.private:
+            result.private[line.kind] += 1
+            continue
+        key = (groups.get(parcel.id, parcel.id), line.kind)
+        if (first := named.get(key)) is None:
+            named[key] = line
+            continue
+        earlier = min(first, line, key=_sort_key)
+        named[key] = Line(
+            earlier.parcel,
+            earlier.kind,
+            earlier.day,
+            earlier.window_start,
+            earlier.window_end,
+            first.packages + 1,
+        )
+    result.lines = sorted(named.values(), key=_sort_key)
+    return result
+
+
+def line_json(line: Line, *, items: bool, number: bool = True) -> dict[str, Any]:
+    """Return a named parcel as data: no PIN, items only with ``items`` and
+    the tracking number only with ``number``.
+    """
+    state = line.parcel.state
+    eta = state.eta
+    data: dict[str, Any] = {
+        "id": line.parcel.id,
+        "name": parcel_title(line.parcel),
+        "shop": _clean(state.merchant),
+        "carrier": carrier_label(state),
+    }
+    if number:
+        data["tracking_number"] = state.tracking_number
+    data |= {
+        "status": state.status.value,
+        "kind": line.kind,
+        "expected_day": line.day.isoformat() if line.day else None,
+        "expected_from": (
+            eta.start.isoformat()
+            if eta is not None and line.day == eta.end and eta.start < eta.end
+            else None
+        ),
+        "window_start": time_to_str(line.window_start),
+        "window_end": time_to_str(line.window_end),
+        "packages": line.packages,
+    }
+    if line.kind == KIND_PICKUP:
+        data["pickup_point"] = _clean(state.pickup_point)
+        data["collect_by"] = state.collect_by.isoformat() if state.collect_by else None
+    if line.kind == KIND_DELIVERED:
+        data["delivered_at"] = dt_to_str(state.delivered_at or state.status_time)
+    if items:
+        data["items"] = shown_items(line.parcel)
+    return data
+
+
+def answer_json(found: Answer, *, items: bool, numbers: bool = True) -> dict[str, Any]:
+    """Return an answer as data, for the action and the LLM tool."""
+    day: date | None = None
+    if found.ask == DAY_TODAY:
+        day = found.today
+    elif found.ask == DAY_TOMORROW:
+        day = found.today + timedelta(days=1)
+    return {
+        "day": found.ask,
+        "date": day.isoformat() if day else None,
+        "today": found.today.isoformat(),
+        "parcels": [
+            line_json(line, items=items, number=numbers) for line in found.lines
+        ],
+        "private_parcels": found.private_count,
+    }

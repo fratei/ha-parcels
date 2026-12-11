@@ -8,6 +8,9 @@ export const STRINGS = {
   weekCardDescription: "A Monday to Sunday calendar of your parcel deliveries.",
   listCardName: "Parcels without a date",
   listCardDescription: "Active parcels that don't have a delivery date yet.",
+  todayCardName: "Parcels today",
+  todayCardDescription:
+    "Today's deliveries and pickups, and the next delivery. Hides while there's nothing.",
   reviewCardName: "Parcels review",
   reviewCardDescription:
     "E-mails and possible duplicates that need a decision. Shown to administrators, " +
@@ -16,6 +19,12 @@ export const STRINGS = {
   defaultWeekTitle: "Parcels",
   defaultListTitle: "No date yet",
   defaultReviewTitle: "Parcels review",
+  defaultTodayTitle: "Today",
+  todayNothing: "Nothing today",
+  todayNext: "Next",
+  todayNextMore: "+{count} that day",
+  todayHiddenNote: "Hidden on the dashboard while there's nothing today and nothing next.",
+  tomorrow: "Tomorrow",
 
   loading: "Loading parcels…",
   loadError: "Couldn't load parcels: {message}",
@@ -29,6 +38,8 @@ export const STRINGS = {
   configInvalid: "Invalid configuration: expected a map of options.",
   configTitle: "Invalid configuration: \"title\" must be text.",
   configShowArchived: "Invalid configuration: \"show_archived\" must be true or false.",
+  configPerson: "Invalid configuration: \"person\" must be a person, such as person.alex.",
+  configHideWhenEmpty: "Invalid configuration: \"hide_when_empty\" must be true or false.",
 
   previousWeek: "Previous week",
   nextWeek: "Next week",
@@ -39,6 +50,51 @@ export const STRINGS = {
   refresh: "Check mailboxes now",
   refreshFailed: "Couldn't check the mailboxes: {message}",
   addParcel: "Add parcel",
+  calendarFeed: "Deliveries in your phone's calendar",
+  feedTitle: "Deliveries in your calendar",
+  feedIntro:
+    "Your phone's calendar can show the deliveries you see here: Apple Calendar, Google " +
+    "Calendar and Outlook subscribe to a private link, which Parcels keeps up to date.",
+  feedWhat:
+    "Each delivery shows its shop, carrier, status, time window and pickup point, never its " +
+    "tracking number or PIN. Item names show only with Parcels' option \"Show item names on " +
+    "the lock screen and in calendars\". Someone else's private parcels aren't in it.",
+  feedPrivacy:
+    "Anyone with the link can see these deliveries without signing in, so keep it to " +
+    "yourself. You can make a new link or stop sharing here at any time.",
+  feedLoading: "Loading your link…",
+  feedCreate: "Make a link",
+  feedLink: "Your calendar link",
+  feedCopy: "Copy link",
+  feedCopied: "Copied. Paste it in your calendar app.",
+  feedCopyFailed:
+    "Couldn't copy automatically. The link is selected, so you can copy it yourself.",
+  feedHowTitle: "Adding it to a calendar",
+  feedHowApple:
+    "iPhone and iPad: in Settings, Apps › Calendar › Calendar Accounts › Add Account › " +
+    "Other › Add Subscribed Calendar, then paste the link. Mac: in Calendar, File › New " +
+    "Calendar Subscription.",
+  feedHowGoogle:
+    "Google Calendar: on a computer, in Google Calendar, Other calendars › + › From URL, " +
+    "then paste the link. Google can take hours to show changes.",
+  feedHowOutlook: "Outlook: Add calendar › Subscribe from web, then paste the link.",
+  feedReach:
+    "Calendar apps fetch the link from Home Assistant, so your phone must reach this " +
+    "address. Google and Outlook fetch it from their servers, so for them it must be " +
+    "reachable from the internet.",
+  feedNoUrl:
+    "Home Assistant doesn't know its own address, so this is the one this browser uses. " +
+    "Set Home Assistant's URLs in Settings › System › Network.",
+  feedReset: "New link",
+  feedResetAsk:
+    "Make a new link? The current one stops working: calendars that use it stop updating " +
+    "until you give them the new one.",
+  feedResetDone: "New link made. The old one no longer works.",
+  feedDelete: "Stop sharing",
+  feedDeleteAsk:
+    "Stop sharing? The link stops working, and calendars that use it stop updating. " +
+    "Remove the calendar from them too.",
+  feedDeleteDone: "Sharing stopped. The link no longer works.",
   noDeliveriesThisWeek: "No deliveries this week",
   noDeliveriesThisDay: "No deliveries",
   filterLabel: "Show parcels",

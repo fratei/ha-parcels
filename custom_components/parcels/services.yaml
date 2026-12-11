@@ -170,6 +170,18 @@ split:
 
 refresh:
 
+get_deliveries:
+  fields:
+    day:
+      default: upcoming
+      selector:
+        select:
+          translation_key: delivery_day
+          options:
+            - today
+            - tomorrow
+            - upcoming
+
 reprocess:
   fields:
     parcel_id:

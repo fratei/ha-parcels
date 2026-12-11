@@ -14,17 +14,20 @@ from homeassistant.core import (
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.util import dt as dt_util
 import probatio as p
 
-from .const import CARRIER_NAMES, DOMAIN
+from .const import CARRIER_NAMES, CONF_ITEM_NAMES, DOMAIN
 from .customer_returns import linked_parcels, order_index
 from .dedup import JoinKey, join_keys
+from .deliveries import DAY_UPCOMING, DAYS, answer, answer_json
 from .engine import KeyCheck, ParcelsEngine, get_engine, validation_error
 from .models import Parcel
 from .return_window import RETURN_REMINDER
-from .views import Viewer, async_viewer
+from .views import SYSTEM_VIEWER, Viewer, async_viewer
 
 ATTR_CARRIER = "carrier"
+ATTR_DAY = "day"
 ATTR_DEVICE_ID = "device_id"
 ATTR_DOMAIN = "domain"
 ATTR_FILTERED_ID = "filtered_id"
@@ -40,6 +43,7 @@ ATTR_USE_AI = "use_ai"
 
 SERVICE_ADD = "add"
 SERVICE_ARCHIVE = "archive"
+SERVICE_GET_DELIVERIES = "get_deliveries"
 SERVICE_IGNORE_SENDER = "ignore_sender"
 SERVICE_MARK_DELIVERED = "mark_delivered"
 SERVICE_MARK_RETURN_PICKED_UP = "mark_return_picked_up"
@@ -136,6 +140,9 @@ SENDER_SCHEMA = p.Schema(
 )
 UNIGNORE_SCHEMA = p.Schema({p.Required(ATTR_DOMAIN): SENDER_DOMAIN})
 TEST_LIVE_ACTIVITY_SCHEMA = p.Schema({p.Optional(ATTR_DEVICE_ID): cv.string})
+GET_DELIVERIES_SCHEMA = p.Schema(
+    {p.Optional(ATTR_DAY, default=DAY_UPCOMING): p.In(list(DAYS))}
+)
 
 
 def _engine(hass: HomeAssistant) -> ParcelsEngine:
@@ -293,6 +300,22 @@ async def _async_unignore_sender(call: ServiceCall) -> ServiceResponse:
     return _engine(call.hass).unignore_domain(call.data[ATTR_DOMAIN])
 
 
+async def _async_get_deliveries(call: ServiceCall) -> ServiceResponse:
+    """Return what arrives today or tomorrow, or everything still to come.
+
+    As the caller may see it on the Parcels page. Automations and scripts
+    run by no one see what an administrator who owns no parcel does:
+    parcels private to someone are left out. Private parcels are only
+    counted.
+    """
+    engine = _engine(call.hass)
+    viewer = await _caller(call) or SYSTEM_VIEWER
+    found = answer(
+        engine.data.parcels.values(), viewer, call.data[ATTR_DAY], dt_util.now()
+    )
+    return answer_json(found, items=bool(engine.options.get(CONF_ITEM_NAMES)))
+
+
 async def _async_test_live_activity(call: ServiceCall) -> None:
     engine = _engine(call.hass)
     if engine.notifier is None:
@@ -343,6 +366,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
         DOMAIN, SERVICE_SPLIT, _async_split, SPLIT_SCHEMA, SupportsResponse.OPTIONAL
     )
     register(DOMAIN, SERVICE_REFRESH, _async_refresh, REFRESH_SCHEMA)
+    register(
+        DOMAIN,
+        SERVICE_GET_DELIVERIES,
+        _async_get_deliveries,
+        GET_DELIVERIES_SCHEMA,
+        SupportsResponse.ONLY,
+    )
     async_register_admin_service(
         hass, DOMAIN, SERVICE_REPROCESS, _async_reprocess, REPROCESS_SCHEMA
     )

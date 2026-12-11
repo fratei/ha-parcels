@@ -47,7 +47,7 @@
           "collapse_threshold": "Combine Live Activities above",
           "cutoff_time": "Cut-off time",
           "excluded_devices": "Excluded devices",
-          "item_names_on_lock_screen": "Show item names on the lock screen",
+          "item_names_on_lock_screen": "Show item names on the lock screen and in calendars",
           "notify_persons": "People to notify",
           "parcel_app_add": "Add new parcels to Parcel",
           "parcel_app_daily": "Parcels added per day",
@@ -75,7 +75,7 @@
           "collapse_threshold": "When more packages than this are expected on the same day, they share one Live Activity. Return pickups count; orders that one of the day's packages may hold don't.",
           "cutoff_time": "Remaining Live Activities end at this time; 00:00 is midnight, at the end of the day. Undelivered parcels stay in the persistent notification.",
           "excluded_devices": "Companion app devices that never get Live Activities, such as a shared tablet.",
-          "item_names_on_lock_screen": "Live Activities are visible on the lock screen. When off, they show merchant, carrier, status and time window only (and the delivery PIN, if that option is on).",
+          "item_names_on_lock_screen": "Live Activities are visible on the lock screen, and calendar links in your calendar apps. When off, they show merchant, carrier, status and time window only (and the delivery PIN in Live Activities, if that option is on). Also decides whether the get_deliveries action and Assist's AI tool get item names; spoken answers never say them.",
           "notify_persons": "The companion app devices of these people get Live Activities.",
           "parcel_app_add": "Sends the tracking number, the carrier, the shop's name and Home Assistant's language, never item names or e-mails. Private parcels are never sent.",
           "parcel_app_daily": "Parcel accepts at most 20 new deliveries a day, refused ones included.",
@@ -186,6 +186,13 @@
         "vinted_go": "Vinted Go",
         "yunexpress": "YunExpress",
         "other": "Other"
+      }
+    },
+    "delivery_day": {
+      "options": {
+        "today": "Today",
+        "tomorrow": "Tomorrow",
+        "upcoming": "Upcoming"
       }
     }
   },
@@ -564,6 +571,16 @@
     "refresh": {
       "name": "Refresh",
       "description": "Checks all mailboxes, and 17TRACK and the Parcel app when they're on, now. The Parcel app is read at most every 10 minutes."
+    },
+    "get_deliveries": {
+      "name": "Get deliveries",
+      "description": "Returns what arrives today or tomorrow, or every parcel still to come or waiting for pickup, as you may see them on the Parcels page. Run by an automation or a script, it leaves out parcels private to someone. Private parcels are only counted. Item names come only with the option \"Show item names on the lock screen and in calendars\"; PINs and pickup codes never.",
+      "fields": {
+        "day": {
+          "name": "Day",
+          "description": "Today: what arrives, was delivered or waits for pickup today. Tomorrow: what's expected tomorrow. Upcoming: every parcel still to come or waiting for pickup."
+        }
+      }
     },
     "reprocess": {
       "name": "Read e-mails again",
