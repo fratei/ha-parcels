@@ -523,6 +523,11 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - **On delivery day**, and on a return's pickup day: Live Activities on
   iPhones, a notification on iPads and Android phones, and a persistent
   notification in Home Assistant.
+- **At the door**, if you choose: a doorbell's ring, a mailbox sensor or a
+  camera's package detection near a delivery is noted on the parcel's
+  timeline, and for a parcel without carrier tracking the phones ask
+  whether it arrived. When a parcel is coming and nobody's home, the phones
+  say so (see [At the door](#at-the-door) and [Nobody home](#nobody-home)).
 - **Optional integrations**, all three off until you set them up:
   - [17TRACK](#17track), through Home Assistant's 17TRACK integration: the
     carrier's status between e-mails, such as in transit, out for delivery or
@@ -591,6 +596,15 @@ api.parcel.app, which Parcels contacts itself with your API key.
   it, through Apple's or Google's push service and the companion apps' push
   relay, like the rest of the notification. No button carries a delivery
   PIN or code. See [Buttons on notifications](#buttons-on-notifications).
+- **The door and who's home.** Of a ring, a sensor or a camera's package,
+  Parcels keeps only the time and the kind, with the parcels it may be:
+  no picture, no entity name, nothing about the device. It keeps no
+  location and never stores whether anyone is home: it reads the persons'
+  states when it needs them, and keeps the nobody-home alerts it sent in
+  memory only, each with a random tag, so that what their buttons keep
+  names neither the alert nor its reason. The diagnostics count the doors
+  and people chosen, never which. See [At the door](#at-the-door) and
+  [Nobody home](#nobody-home).
 - **Verified senders.** Parcels checks the `Authentication-Results` header
   that Microsoft or Google adds: an e-mail counts as coming from Amazon, a
   carrier or a shop only when DKIM or DMARC passes for that sender's domain.
@@ -874,6 +888,11 @@ entry.
 | Alerts for parcels that need attention | off | A phone notification when a parcel is late, has had no news for some working days, missed its delivery window or is delayed: once per change, outside quiet hours, while phone notifications are on. Private parcels alert their owners only. See [Needs attention](#needs-attention). |
 | Heads-up the evening before | off | A phone notification the evening before a delivery: "Arriving tomorrow: Zalando 09:00–12:00 and Amazon (2) are expected tomorrow." See [Heads-up the evening before](#heads-up-the-evening-before). |
 | Heads-up time | 19:00 | When the heads-up goes. Outside quiet hours; shown while the heads-up is on. |
+| Doorbells | none | Doorbell event entities. A ring near a parcel's delivery is noted on its timeline, and for a parcel without carrier tracking the phones ask whether it arrived. See [At the door](#at-the-door). |
+| Door sensors | none | Binary sensors, such as a mailbox sensor: turning on counts as a ring does. |
+| Package cameras | none | Camera event entities whose event types include `package`: only a package detection counts. |
+| Alert when nobody's home | off | A phone notification when a parcel is out for delivery, or its time window starts, while everyone who counts is away. See [Nobody home](#nobody-home). |
+| People who count for nobody home | everyone | Leave empty for everyone, children included. Shown while the alert is on. |
 | Muted shops | none | These shops' parcels start no Live Activity and send no phone notification, alert, heads-up or reminder to add a tracking number; their return pickups and return reminders still notify. Lists the shops of your parcels; you can type others. See [Muted shops and carriers](#muted-shops-and-carriers). |
 | Muted carriers | none | The same for the parcels of these carriers. |
 | Muted statuses | none | News of these statuses sends no notification to iPads, Android phones and iPhones without the parcel's Live Activity: out for delivery, ready for pickup, delivered, delivery attempted or a problem. Live Activities still show it, and alerts, the heads-up and reminders still go. See [Muted statuses](#muted-statuses). |
@@ -1852,7 +1871,8 @@ it was delivered, on iPhones too, as no Live Activity shows it. They release
 it once, as they end: last night's delivery e-mail read after that reaches
 no phone, and the Parcels page shows it. A correction that morning of a
 delivery they released reaches no phone when it moves the parcel to another
-day; one that brings it back to today replaces it quietly on iPads and
+day, or makes it a missed delivery without a new day; one that brings it
+back to today replaces it quietly on iPads and
 Android phones, and on an iPhone the parcel's Live Activity takes its
 place. Live Activities keep their own start and cut-off times, and the persistent notification in Home Assistant doesn't
 wait. The heads-up time must be outside quiet hours.
@@ -1890,6 +1910,9 @@ opens the Parcels page.
 | Delayed ([alert](#needs-attention)) | Manage delivery, else Open tracking · Open order · Not mine |
 | [Heads-up](#heads-up-the-evening-before) about one parcel | Manage delivery, else Open tracking · Open order · Mute this shop |
 | [Return reminder](#return-windows) | Open order |
+| [The doorbell's question](#at-the-door) | Delivered · Not yet |
+| [Nobody's home](#nobody-home) | Manage delivery, else Open order · Mute this shop |
+| [Doorbell rang. Nobody's home.](#nobody-home) | Manage delivery, else Track live, else Open tracking, else Open order |
 
 A button shows only when it has something to do: a page for the parcel (see
 [Links to the carrier and the shop](#links-to-the-carrier-and-the-shop)),
@@ -1922,15 +1945,113 @@ tracking number keep their own buttons.
   remove it there to unmute.
 - **Manage delivery**, **Track live**, **Open tracking** and **Open order**
   open the carrier's or the shop's page.
+- **Delivered**, on the doorbell's question, marks the parcel delivered at
+  the time of the ring, with **Undo** in its details; **Not yet** changes
+  nothing (see [At the door](#at-the-door)).
 
-Mark delivered, Not mine and Mute this shop need the phone unlocked, on
-Android from Android 12. A button works for a day, once, for its user, on
+Mark delivered, Delivered, Not mine and Mute this shop need the phone
+unlocked, on Android from Android 12; Not yet doesn't. A button works for a day, once, for its user, on
 any of their phones, while they may still see the parcel, as on the Parcels
 page; muting needs an administrator. A tap once the parcel's status
 changed, a second tap, or a tap once the button expired changes nothing and
 says so in the notification's place, quietly, as "Already delivered.
 Nothing changed."; the same tap within two minutes, as when a phone sends
 it twice, says nothing, nor does a tap during quiet hours.
+
+### At the door
+
+Choose **Doorbells**, **Door sensors** or **Package cameras** in the hub's
+options, and Parcels notes what they see near a delivery. With none chosen,
+nothing is watched.
+
+- **Doorbells** are event entities of the doorbell device class, such as
+  DoorBird's, UniFi Protect's or Reolink's: any of their events counts.
+- **Door sensors** are binary sensors, such as a mailbox sensor: turning on
+  counts, not coming back from unavailable.
+- **Package cameras** are event entities whose event types include
+  `package`: only a package detection counts. The options refuse a camera
+  without that event type. A camera that detects packages with a binary
+  sensor can be a door sensor.
+
+An event more than 2 minutes old when it shows, as one restored at a
+restart, doesn't count.
+
+**Which parcels.** A ring counts for each parcel still to come that day, as
+the sensors and Live Activities count them: on the last of its expected
+days, on the day of its next attempt, or out for delivery since that day.
+It counts within 30 minutes of the parcel's time window; while it's out for
+delivery, until the end of the day; and otherwise between the start time
+and the cut-off. Archived parcels don't count. The doorbell can't tell
+which parcel came, so each of them gets the note.
+
+**The note.** Each such parcel's timeline gets a note, "Doorbell rang",
+"Package seen" or "Sensor triggered", with its time, from Home Assistant.
+Rings within 10 minutes of a note of the same kind make no other. A note is
+never a status: it changes no expected day, alert, merge or Live Activity.
+A parcel keeps its newest 20 notes.
+
+**The question.** For a parcel without carrier tracking, which neither
+17TRACK, the Parcel app nor the carrier's own e-mails follow, as one that
+Amazon's own drivers or a shop's own transport bring, the phones that get
+its notifications ask:
+
+> **Doorbell rang at 14:46**
+> Did the Leroy Merlin parcel arrive?
+
+- **Delivered** marks it delivered at the time of the ring, as **Mark
+  delivered** does, with **Undo** in its details. It needs the phone
+  unlocked.
+- **Not yet** changes nothing.
+
+It asks once per parcel a day, one notification per parcel, grouped
+together; never for a muted shop's or carrier's parcel, nor while phone
+notifications are off. With **Show item names on the lock screen and in
+calendars** on, the items show on a second line. During quiet hours it
+waits for their end, and goes then while the parcel is still to come:
+"Doorbell rang yesterday at 23:30". Once the parcel is no longer to come, as
+when someone answered **Delivered**, the question leaves every phone, as it
+does two days after the ring.
+
+A ring, a sensor or a camera never marks a parcel delivered by itself.
+
+### Nobody home
+
+Turn on **Alert when nobody's home**, and when a parcel is coming while
+everyone who counts is away, the phones that get its notifications say so:
+
+> **Nobody's home**
+> Your Amazon parcel is out for delivery with CTT Expresso.
+
+with **Manage delivery**, else **Open order**, and **Mute this shop**.
+
+- **Who counts**: the people chosen in **People who count for nobody home**,
+  or everyone when none are, children included. A person is away only when
+  their state is known and isn't home: someone whose state is unknown or
+  unavailable may be home, so there's no alert. People removed since don't
+  count, and with no person in Home Assistant there's never an alert.
+- **When**: a parcel still to come today goes out for delivery while nobody's
+  home, or everyone leaves while it's out for delivery; or its time window
+  starts while nobody's home: "Your Amazon parcel is expected 14:00–16:00
+  with DPD." Leaving during a window alerts only once the parcel is out for
+  delivery.
+- **How often**: once per parcel a day, outside quiet hours; what they held
+  goes as they end, if it still holds. Never for a muted shop's or carrier's
+  parcel, nor while phone notifications are off. Out for delivery, it's
+  time-sensitive. The alert leaves the phones once the parcel is no longer
+  to come, and the next day.
+
+With doorbells, sensors or cameras chosen, a ring while nobody's home, with
+parcels of the day it counts for, says so once per ring instead of asking
+whether one arrived:
+
+> **Doorbell rang. Nobody's home.**
+> It may be your Amazon parcel, out for delivery with DPD (+1 more).
+
+with that parcel's link. During quiet hours it doesn't go.
+
+Parcels keeps no location and never stores whether anyone is home (see
+[Privacy and safety](#privacy-and-safety)). After a restart, a nobody-home
+alert already sent that day may come again.
 
 ## Needs attention
 
@@ -3685,6 +3806,15 @@ actions:
   delivered, Not mine and Mute this shop need the phone unlocked, and an
   Apple Watch shows the buttons with the Home Assistant Watch app (see
   [Buttons on notifications](#buttons-on-notifications)).
+- **The doorbell didn't ask whether a parcel arrived.** It asks only about
+  parcels without carrier tracking that the ring counts for (see
+  [At the door](#at-the-door)), once per parcel a day, and not while
+  nobody's home with the nobody-home alert on: then the ring alert goes
+  instead. During quiet hours the question waits for their end.
+- **No nobody-home alert.** Check the states of the people who count in
+  **Settings > People**: anyone unknown or unavailable may be home. The
+  alert comes as a parcel goes out for delivery or its time window starts,
+  not for a parcel only expected today, and once per parcel a day.
 - **A return pickup has no Live Activity.** One set for today before the
   start time starts only within 15 minutes of it, not after a restart or an
   update later that day, nor from an older e-mail read late (see

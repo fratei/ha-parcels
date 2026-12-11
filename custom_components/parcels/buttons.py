@@ -3,8 +3,9 @@
 Which notifications
     Ordinary ones: a parcel's news on iPads, Android phones and iPhones
     without its Live Activity (an Apple Watch shows the iPhone's, with the
-    Watch app), attention alerts, the heads-up about a single parcel, and
-    return reminders. Live Activities can't have buttons, so tapping one
+    Watch app), attention alerts, the heads-up about a single parcel,
+    return reminders, and the doorbell's question and the nobody-home
+    alerts (see :mod:`.doorstep`). Live Activities can't have buttons, so tapping one
     still opens the Parcels page; number reminders keep their own. Android
     shows three buttons at most, so each notification has three at most,
     in the same order on iPhones (see ``BUTTON_SETS``).
@@ -17,7 +18,10 @@ The buttons
     private parcel; it's unmuted in the options. These three need the phone
     unlocked. Manage delivery, Track live, Open tracking and Open order open
     the carrier's or the shop's page (see :mod:`.links`); Open order goes to
-    the parcel's owners only, or to administrators when it has none.
+    the parcel's owners only, or to administrators when it has none. The
+    doorbell's question has Delivered, which marks the parcel delivered at
+    the time of the ring and needs the phone unlocked, and Not yet, which
+    changes nothing.
 Taps
     mobile_app fires ``mobile_app_notification_action`` as the user the
     companion app signed in as; the iOS app also fires an older event, which
@@ -87,6 +91,8 @@ class Button(StrEnum):
     MARK_DELIVERED = "mark_delivered"
     NOT_MINE = "not_mine"
     MUTE_SHOP = "mute_shop"
+    ARRIVED = "arrived"
+    NOT_YET = "not_yet"
     MANAGE = "manage"
     TRACK_LIVE = "track_live"
     TRACKING = "tracking"
@@ -94,7 +100,17 @@ class Button(StrEnum):
 
 
 # Buttons that change something, through a token; the others open a page.
-ACTIONS: Final = frozenset({Button.MARK_DELIVERED, Button.NOT_MINE, Button.MUTE_SHOP})
+ACTIONS: Final = frozenset(
+    {
+        Button.MARK_DELIVERED,
+        Button.NOT_MINE,
+        Button.MUTE_SHOP,
+        Button.ARRIVED,
+        Button.NOT_YET,
+    }
+)
+# Buttons that change nothing need no unlocked phone.
+NO_UNLOCK: Final = frozenset({Button.NOT_YET})
 TITLES: Final[dict[Button, str]] = {
     Button.MARK_DELIVERED: "Mark delivered",
     Button.NOT_MINE: "Not mine",
@@ -103,13 +119,16 @@ TITLES: Final[dict[Button, str]] = {
     Button.TRACK_LIVE: "Track live",
     Button.TRACKING: "Open tracking",
     Button.ORDER: "Open order",
+    Button.ARRIVED: "Delivered",
+    Button.NOT_YET: "Not yet",
 }
 PICKED_UP_TITLE: Final = "Picked up"
 
 _LATE = ((Button.MARK_DELIVERED,), (Button.MANAGE, Button.TRACKING), (Button.ORDER,))
 # What each notification offers, in order: each place takes the first of its
-# buttons the parcel has. By a status's news, an alert's reason, "heads_up"
-# and "return".
+# buttons the parcel has. By a status's news, an alert's reason, "heads_up",
+# "return", and the doorstep's "doorbell" question and "nobody_home" and
+# "doorbell_away" alerts.
 BUTTON_SETS: Final[dict[str, tuple[tuple[Button, ...], ...]]] = {
     S.OUT_FOR_DELIVERY: (
         (Button.MARK_DELIVERED,),
@@ -146,6 +165,11 @@ BUTTON_SETS: Final[dict[str, tuple[tuple[Button, ...], ...]]] = {
         (Button.MUTE_SHOP,),
     ),
     "return": ((Button.ORDER,),),
+    "doorbell": ((Button.ARRIVED,), (Button.NOT_YET,)),
+    "nobody_home": ((Button.MANAGE, Button.ORDER), (Button.MUTE_SHOP,)),
+    "doorbell_away": (
+        (Button.MANAGE, Button.TRACK_LIVE, Button.TRACKING, Button.ORDER),
+    ),
 }
 
 # What a tap that changes nothing says.
@@ -176,6 +200,8 @@ class Offer:
     tag: str
     links: ParcelLinks
     muting: Muting
+    # When the doorbell rang: Delivered marks the parcel delivered then.
+    at: datetime | None = None
 
 
 def shop_to_mute(parcel: Parcel) -> str | None:
@@ -222,6 +248,8 @@ def _sanitize(raw: Any) -> dict[str, dict[str, Any]]:
             clean["used_at"] = used_at
         if isinstance(shop := record.get("shop"), str):
             clean["shop"] = shop
+        if (at := dt_from_str(record.get("at"))) is not None:
+            clean["at"] = dt_to_str(at)
         buttons[token] = clean
     return buttons
 
@@ -329,11 +357,13 @@ class NotificationButtons:
                 }
                 if button is Button.MUTE_SHOP:
                     record["shop"] = shop_to_mute(offer.parcel) or ""
+                if button is Button.ARRIVED and offer.at is not None:
+                    record["at"] = dt_to_str(offer.at)
                 self._data[token] = record
                 action: dict[str, Any] = {
                     "action": f"{ACTION_PREFIX}{token}",
                     "title": title,
-                    "authenticationRequired": True,
+                    "authenticationRequired": button not in NO_UNLOCK,
                 }
                 if button is Button.NOT_MINE and not android:
                     action["destructive"] = True
@@ -375,8 +405,10 @@ class NotificationButtons:
         """Return True when a parcel has a button for a viewer."""
         parcel = offer.parcel
         state = parcel.state
-        if button is Button.MARK_DELIVERED:
+        if button in (Button.MARK_DELIVERED, Button.ARRIVED):
             return not state.terminal and parcel.archived is None
+        if button is Button.NOT_YET:
+            return True
         if button is Button.NOT_MINE:
             return parcel.archived is None
         if button is Button.MUTE_SHOP:
@@ -463,6 +495,10 @@ class NotificationButtons:
         if button is Button.MUTE_SHOP:
             # A private parcel's shop is its owners' business.
             return CHANGED if parcel.private else await self._async_mute(record)
+        if button is Button.NOT_YET:
+            # Nothing changes; the doorbell asks once per parcel a day.
+            record["used"] = True
+            return None
         if parcel.archived is not None:
             return ALREADY_ARCHIVED
         if state.status.value != record["status"]:
@@ -470,13 +506,19 @@ class NotificationButtons:
         try:
             if button is Button.MARK_DELIVERED:
                 engine.mark_delivered(parcel.id)
+            elif button is Button.ARRIVED:
+                # Delivered when the doorbell rang, as the user said.
+                engine.mark_delivered(parcel.id, dt_from_str(record.get("at")))
             else:
                 engine.not_mine(parcel.id)
         except HomeAssistantError as err:
             _LOGGER.debug("A button's tap changed nothing: %s", err)
             return CHANGED
         record["used"] = True
-        if button is Button.MARK_DELIVERED and engine.notifier is not None:
+        if (
+            button in (Button.MARK_DELIVERED, Button.ARRIVED)
+            and engine.notifier is not None
+        ):
             # The phone that tapped hears of the delivery quietly.
             engine.notifier.note_tapped(record["device"], parcel)
         return None
@@ -538,12 +580,24 @@ def _is_button(event_data: Mapping[str, Any]) -> bool:
 
 
 def offers(
-    key: str, parcels: Sequence[Parcel], tag: str, muting: Muting
+    key: str,
+    parcels: Sequence[Parcel],
+    tag: str,
+    muting: Muting,
+    at: datetime | None = None,
 ) -> Offer | None:
-    """Return the offer of a notification about ``parcels``: one parcel only."""
+    """Return the offer of a notification about ``parcels``: one parcel only.
+
+    ``at`` is when the doorbell rang, for the doorbell's question.
+    """
     if len(parcels) != 1 or key not in BUTTON_SETS:
         return None
     parcel = parcels[0]
     return Offer(
-        key=key, parcel=parcel, tag=tag, links=parcel_links(parcel), muting=muting
+        key=key,
+        parcel=parcel,
+        tag=tag,
+        links=parcel_links(parcel),
+        muting=muting,
+        at=at,
     )

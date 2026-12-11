@@ -24,9 +24,21 @@ export type ParcelSource = "parser" | "ai" | "manual" | "seventeentrack" | "parc
  * A timeline entry's source. Inferred deliveries: "inferred" when worked out
  * from another parcel's, "inferred_return" from a return of its order,
  * "inferred_shipment" from another package of its shipment, "quiet" after
- * three weeks without news.
+ * three weeks without news. "home": a note of what Home Assistant saw at the
+ * door (see `HomeKind`).
  */
-export type TimelineSource = ParcelSource | "inferred" | "inferred_return" | "inferred_shipment" | "quiet";
+export type TimelineSource =
+  | ParcelSource
+  | "inferred"
+  | "inferred_return"
+  | "inferred_shipment"
+  | "quiet"
+  | "home";
+
+/** What Home Assistant saw at the door near a delivery: a doorbell, a camera's package, a sensor. */
+export const HOME_KINDS = ["doorbell", "camera", "sensor"] as const;
+
+export type HomeKind = (typeof HOME_KINDS)[number];
 
 /** Why a delivery was inferred; see `TimelineSource`. */
 export type InferredReason = "shop" | "return" | "shipment" | "quiet";
@@ -247,6 +259,8 @@ export interface Parcel {
   return_window: ReturnWindow | null;
   /** The phones are reminded before the return window closes; false when restricted. */
   return_reminder: boolean;
+  /** When Home Assistant last noted something at the door for it; null without notes or when restricted. */
+  home_event_at: string | null;
 }
 
 /** What the parser or the AI read from an e-mail; also the shape of accept overrides. */
@@ -460,6 +474,8 @@ export interface TimelineEntry {
   undated: boolean;
   /** Of an undated entry, the source gave the day but not the time: `time` is on that day. */
   timeless: boolean;
+  /** A note of what Home Assistant saw at the door, never a status: its status is "home". */
+  home?: HomeKind;
 }
 
 export interface OrderInfo {

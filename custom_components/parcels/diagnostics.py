@@ -10,11 +10,15 @@ from homeassistant.core import HomeAssistant
 
 from .const import (
     CONF_ADDRESS,
+    CONF_DOOR_SENSORS,
+    CONF_DOORBELLS,
     CONF_ENTRY_TYPE,
     CONF_EXCLUDED_DEVICES,
     CONF_MUTED_SHOPS,
+    CONF_NOBODY_HOME_PERSONS,
     CONF_NOTIFY_PERSONS,
     CONF_OWNER,
+    CONF_PACKAGE_CAMERAS,
     CONF_PARCEL_APP_KEY,
     CONF_PARCEL_APP_OWNER,
     CONF_PARCEL_APP_POSTCODE,
@@ -38,6 +42,10 @@ TO_REDACT = {
     CONF_PARCEL_APP_KEY,
     CONF_PARCEL_APP_OWNER,
     CONF_PARCEL_APP_POSTCODE,
+    CONF_DOORBELLS,
+    CONF_DOOR_SENSORS,
+    CONF_PACKAGE_CAMERAS,
+    CONF_NOBODY_HOME_PERSONS,
 }
 
 
@@ -68,6 +76,8 @@ async def async_get_config_entry_diagnostics(
         result["notices"] = notices.diagnostics() if notices else None
         buttons = getattr(runtime, "buttons", None)
         result["notification_buttons"] = buttons.diagnostics() if buttons else None
+        doorstep = getattr(runtime, "doorstep", None)
+        result["doorstep"] = doorstep.diagnostics() if doorstep else None
         widgets = getattr(runtime, "widgets", None)
         result["widget_reloads"] = widgets.diagnostics() if widgets else None
         tracker = getattr(runtime, "tracker", None)

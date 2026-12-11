@@ -25,10 +25,14 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.parcels.config_flow import HUB_DEFAULTS, mailbox_defaults
 from custom_components.parcels.const import (
+    CONF_DOOR_SENSORS,
+    CONF_DOORBELLS,
     CONF_EXCLUDED_DEVICES,
     CONF_MUTED_SHOPS,
+    CONF_NOBODY_HOME_PERSONS,
     CONF_NOTIFY_PERSONS,
     CONF_OWNER,
+    CONF_PACKAGE_CAMERAS,
     CONF_TEST_DEVICE,
     DEFAULT_INTERVAL_MINUTES,
 )
@@ -150,6 +154,10 @@ async def test_hub(
             CONF_EXCLUDED_DEVICES: REDACTED,
             CONF_MUTED_SHOPS: REDACTED,
             CONF_TEST_DEVICE: REDACTED,
+            CONF_DOORBELLS: REDACTED,
+            CONF_DOOR_SENSORS: REDACTED,
+            CONF_PACKAGE_CAMERAS: REDACTED,
+            CONF_NOBODY_HOME_PERSONS: REDACTED,
         },
         "state": "loaded",
     }
@@ -169,6 +177,16 @@ async def test_hub(
     assert notifications["excluded_devices"] == 1
     assert notifications["test_device_set"] is True
     assert diagnostics["seventeentrack"]["tracked"] == 0
+    assert diagnostics["doorstep"] == {
+        "doorbells": 0,
+        "sensors": 0,
+        "cameras": 0,
+        "nobody_home": False,
+        "people_chosen": 0,
+        "notes": 0,
+        "questions_today": 0,
+        "questions_waiting": 0,
+    }
 
 
 async def test_parcel_app_options_redacted(hass: HomeAssistant) -> None:

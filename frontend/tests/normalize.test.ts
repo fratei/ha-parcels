@@ -453,6 +453,14 @@ describe("normalizeParcel", () => {
     assert.equal(normalizeParcel([]), null);
     assert.equal(normalizeParcel("p1"), null);
   });
+
+  test("reads when Home Assistant last noted something at the door", () => {
+    const at = "2026-07-14T13:46:00+00:00";
+    assert.equal(normalizeParcel({ id: "p1", home_event_at: at })?.home_event_at, at);
+    for (const bad of ["", 7, null, undefined]) {
+      assert.equal(normalizeParcel({ id: "p1", home_event_at: bad })?.home_event_at, null);
+    }
+  });
 });
 
 describe("normalizeMergeSuggestion", () => {
@@ -667,6 +675,27 @@ describe("normalizeDetails", () => {
       { id: "o1", merchant: null, number: "ORDER-1", placed_at: null, parcel_ids: ["p1"] },
     ]);
     assert.deepEqual(details.origins, [makeOrigin({ id: "m1", label: "E-mail from Example Shop", time: null })]);
+  });
+
+  test("reads the notes of the door, never as a status", () => {
+    const details = normalizeDetails({
+      parcel: { id: "p1", status: "out_for_delivery" },
+      timeline: [
+        { time: "2026-07-14T13:46:00Z", status: "home", home: "doorbell", source: "home", label: "" },
+        { time: "2026-07-14T13:47:00Z", status: "home", home: "camera", source: "parser", label: "x", undated: true },
+        { time: "2026-07-14T13:48:00Z", status: "home", home: "sensor", source: "home", label: "" },
+        { time: "2026-07-14T13:49:00Z", status: "home", home: "drone", source: "home", label: "" },
+        { time: "2026-07-14T13:50:00Z", status: "home", source: "home", label: "" },
+        { time: "2026-07-14T13:51:00Z", status: "delivered", home: "doorbell", source: "home", label: "" },
+      ],
+    });
+    assert.deepEqual(details?.timeline, [
+      { time: "2026-07-14T13:46:00Z", status: "home", source: "home", label: "", undated: false, timeless: false, home: "doorbell" },
+      { time: "2026-07-14T13:47:00Z", status: "home", source: "home", label: "", undated: false, timeless: false, home: "camera" },
+      { time: "2026-07-14T13:48:00Z", status: "home", source: "home", label: "", undated: false, timeless: false, home: "sensor" },
+      // Only a note says "home": a status keeps its own row, without a kind.
+      { time: "2026-07-14T13:51:00Z", status: "delivered", source: "home", label: "", undated: false, timeless: false },
+    ]);
   });
 
   test("keeps what each e-mail said and added", () => {

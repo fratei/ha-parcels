@@ -23,7 +23,7 @@ from functools import lru_cache
 import logging
 import re
 import secrets
-from typing import Any, Literal
+from typing import Any, Final, Literal
 import unicodedata
 
 from homeassistant.util import dt as dt_util
@@ -859,6 +859,47 @@ class ParcelEvent:
         )
 
 
+# What Home Assistant saw at the door (see :mod:`.doorstep`).
+HOME_DOORBELL: Final = "doorbell"
+HOME_SENSOR: Final = "sensor"
+HOME_CAMERA: Final = "camera"
+HOME_KINDS: Final = (HOME_DOORBELL, HOME_SENSOR, HOME_CAMERA)
+# The most notes a parcel keeps: the newest.
+MAX_HOME_EVENTS: Final = 20
+
+
+@dataclass(frozen=True, slots=True)
+class HomeEvent:
+    """A doorbell's ring, a sensor or a camera's package near a parcel's delivery.
+
+    A note on the parcel's timeline with its time and kind only: never a
+    status, and nothing else about the door, the device or who was home.
+    """
+
+    at: datetime
+    kind: str
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialise the note."""
+        return {"at": dt_to_str(self.at), "kind": self.kind}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> HomeEvent | None:
+        """Parse a serialised note; None for a damaged one."""
+        if not isinstance(data, Mapping) or data.get("kind") not in HOME_KINDS:
+            return None
+        at = dt_from_str(data.get("at"))
+        return cls(at=at, kind=str(data["kind"])) if at is not None else None
+
+
+def home_events(*lists: Iterable[HomeEvent]) -> list[HomeEvent]:
+    """Return notes together, each once, oldest first: the newest MAX_HOME_EVENTS."""
+    unique = {(event.at, event.kind): event for notes in lists for event in notes}
+    return sorted(unique.values(), key=lambda event: (event.at, event.kind))[
+        -MAX_HOME_EVENTS:
+    ]
+
+
 @dataclass(slots=True)
 class AutoMerge:
     """A heuristic merge that the user should check, with the origins to undo.
@@ -1041,6 +1082,8 @@ class Parcel:
     # A user said the parcel isn't for the home: it stays archived, whatever
     # news comes, until someone brings it back.
     not_mine: bool = False
+    # What Home Assistant saw at the door near its delivery: notes only.
+    home_events: list[HomeEvent] = field(default_factory=list)
     _state: ParcelState | None = field(default=None, repr=False, compare=False)
     _state_day: date | None = field(default=None, repr=False, compare=False)
 
@@ -1094,6 +1137,7 @@ class Parcel:
                 "auto_merged": self.auto_merged.as_dict() if self.auto_merged else None,
                 "delivery_rejected": self.delivery_rejected,
                 "not_mine": self.not_mine,
+                "home_events": [event.as_dict() for event in self.home_events],
             }
         )
 
@@ -1113,7 +1157,17 @@ class Parcel:
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
             not_mine=data.get("not_mine") is True,
+            home_events=_home_events(data.get("home_events")),
         )
+
+
+def _home_events(value: Any) -> list[HomeEvent]:
+    """Read a parcel's stored notes, without damaged ones."""
+    if not isinstance(value, list):
+        return []
+    return home_events(
+        event for item in value if (event := HomeEvent.from_dict(item)) is not None
+    )
 
 
 def is_carrier_mail(origin: Origin) -> bool:
@@ -2328,6 +2382,7 @@ class ParcelShell:
     kept_origins: tuple[Origin, ...] = ()
     kept_events: tuple[ParcelEvent, ...] = ()
     numbers: tuple[tuple[str, str], ...] = ()
+    home_events: tuple[HomeEvent, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """Serialise the shell."""
@@ -2346,6 +2401,7 @@ class ParcelShell:
                 "lost": self.lost,
                 "kept_origins": [origin.as_dict() for origin in self.kept_origins],
                 "kept_events": [event.as_dict() for event in self.kept_events],
+                "home_events": [event.as_dict() for event in self.home_events],
             }
         )
 
@@ -2373,6 +2429,7 @@ class ParcelShell:
                 ParcelEvent.from_dict(item) for item in data.get("kept_events", ())
             ),
             numbers=_shell_numbers(data.get("numbers")),
+            home_events=tuple(_home_events(data.get("home_events"))),
         )
 
 

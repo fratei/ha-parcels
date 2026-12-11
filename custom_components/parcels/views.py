@@ -55,6 +55,7 @@ from .links import carrier_links, parcel_links
 from .models import (
     FILL_ORIGIN_SUFFIX,
     FilteredItem,
+    HomeEvent,
     InferredReason,
     Origin,
     Parcel,
@@ -63,6 +64,7 @@ from .models import (
     ReviewItem,
     Source,
     TimelineEntry,
+    dt_from_str,
     dt_to_str,
     inference_reason,
     is_carrier_mail,
@@ -419,6 +421,13 @@ def parcel_json(
             else None
         ),
         "return_reminder": return_reminder and not restricted,
+        # When Home Assistant last noted something at the door for it (see
+        # doorstep.py): its timeline has the notes.
+        "home_event_at": (
+            dt_to_str(parcel.home_events[-1].at)
+            if parcel.home_events and not restricted
+            else None
+        ),
         "restricted": restricted,
     }
     if restricted:
@@ -849,6 +858,38 @@ def _timeline_rows(entries: Iterable[TimelineEntry]) -> list[dict[str, Any]]:
     return rows
 
 
+def _home_row(event: HomeEvent) -> dict[str, Any]:
+    """Return a note of what Home Assistant saw at the door, as a timeline row."""
+    return {
+        "time": dt_to_str(event.at),
+        "status": "home",
+        "home": event.kind,
+        "source": "home",
+        "label": "",
+        "undated": False,
+        "timeless": False,
+    }
+
+
+def _with_home_rows(
+    rows: list[dict[str, Any]], notes: Iterable[HomeEvent]
+) -> list[dict[str, Any]]:
+    """Return the timeline rows with the parcel's notes among them, by time.
+
+    A note comes before the news of its own time, as a ring before the
+    delivery it was.
+    """
+    pending = sorted(notes, key=lambda note: note.at)
+    merged: list[dict[str, Any]] = []
+    for row in rows:
+        moment = dt_from_str(row["time"])
+        while pending and moment is not None and pending[0].at <= moment:
+            merged.append(_home_row(pending.pop(0)))
+        merged.append(row)
+    merged.extend(_home_row(note) for note in pending)
+    return merged
+
+
 def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, Any]:
     """Return a parcel with its timeline, orders and origins.
 
@@ -862,7 +903,9 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
     some other package repeats. Callers check ``viewer.can_see`` first.
     """
     data = engine.data
-    timeline = _timeline_rows(parcel.state.timeline)
+    timeline = _with_home_rows(
+        _timeline_rows(parcel.state.timeline), parcel.home_events
+    )
     orders = []
     for key in sorted(parcel_order_keys(parcel)):
         if (order := data.orders.get(key)) is None:

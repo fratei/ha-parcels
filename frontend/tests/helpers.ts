@@ -61,6 +61,7 @@ export function makeParcel(overrides: Partial<Parcel> = {}): Parcel {
     estimate: null,
     return_window: null,
     return_reminder: false,
+    home_event_at: null,
     ...overrides,
   };
 }

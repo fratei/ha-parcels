@@ -47,6 +47,7 @@ import { shipmentPackages } from "./groups.ts";
 import {
   carrierLabel,
   etaSourceLabel,
+  homeLabel,
   inferredNotice,
   mergeReasonLabel,
   parcelAppName,
@@ -1481,7 +1482,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const locale = this.locale;
     return html`<ol class="timeline">
       ${newestFirst(timeline).map((entry) => {
-        const status = statusLabel(entry.status);
+        // A note of the door is never a status: it says what was seen, with a grey dot.
+        const status = entry.home ? homeLabel(entry.home) : statusLabel(entry.status);
         const label = entry.label.trim();
         const time = entry.undated
           ? (entry.timeless && formatDayWithoutTime(entry.time, locale, MEDIUM_DATE)) || STRINGS.dateNotKnown

@@ -3,7 +3,7 @@
  * missing or malformed field can never break rendering.
  */
 import { isYmd, localDateOf } from "./dates.ts";
-import { ATTENTION_REASONS, LEFT_AT } from "./types.ts";
+import { ATTENTION_REASONS, HOME_KINDS, LEFT_AT } from "./types.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type {
   AiMode,
@@ -266,6 +266,7 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     estimate: estimate(raw.estimate),
     return_window: returnWindow(raw.return_window),
     return_reminder: raw.return_reminder === true,
+    home_event_at: id(raw.home_event_at),
   };
 }
 
@@ -510,7 +511,11 @@ export function normalizeReturn(raw: unknown): CustomerReturn | null {
 }
 
 function timelineSource(value: unknown): TimelineSource {
-  return value === "inferred" || value === "inferred_return" || value === "inferred_shipment" || value === "quiet"
+  return value === "inferred" ||
+    value === "inferred_return" ||
+    value === "inferred_shipment" ||
+    value === "quiet" ||
+    value === "home"
     ? value
     : source(value);
 }
@@ -519,7 +524,7 @@ function timelineEntry(raw: unknown): TimelineEntry | null {
   if (!isObj(raw)) {
     return null;
   }
-  return {
+  const entry: TimelineEntry = {
     time: text(raw.time),
     status: text(raw.status) as ParcelStatus,
     source: timelineSource(raw.source),
@@ -527,6 +532,12 @@ function timelineEntry(raw: unknown): TimelineEntry | null {
     undated: raw.undated === true,
     timeless: raw.timeless === true,
   };
+  if (raw.status !== "home") {
+    return entry;
+  }
+  // A note of what Home Assistant saw at the door: one of an unknown kind is left out.
+  const home = HOME_KINDS.find((kind) => kind === raw.home);
+  return home ? { ...entry, source: "home", label: "", undated: false, timeless: false, home } : null;
 }
 
 function orderInfo(raw: unknown): OrderInfo | null {

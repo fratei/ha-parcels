@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.4.0"
+VERSION: Final = "0.4.1"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1
@@ -74,6 +74,14 @@ CONF_QUIET_START: Final = "quiet_start"
 CONF_QUIET_END: Final = "quiet_end"
 # Statuses whose news doesn't notify (see muting.py).
 CONF_MUTED_STATUSES: Final = "muted_statuses"
+# What Home Assistant sees at the door, and the nobody-home alert (see
+# doorstep.py): doorbell and camera event entities, binary sensors, and the
+# people who count, everyone when none are chosen.
+CONF_DOORBELLS: Final = "doorbells"
+CONF_DOOR_SENSORS: Final = "door_sensors"
+CONF_PACKAGE_CAMERAS: Final = "package_cameras"
+CONF_NOBODY_HOME: Final = "nobody_home"
+CONF_NOBODY_HOME_PERSONS: Final = "nobody_home_persons"
 
 DEFAULT_START_TIME: Final = "08:00:00"
 DEFAULT_CUTOFF_TIME: Final = "22:00:00"
@@ -87,6 +95,7 @@ DEFAULT_PIN_ON_LOCK_SCREEN: Final = False
 DEFAULT_ATTENTION_ALERTS: Final = False
 DEFAULT_HEADS_UP: Final = False
 DEFAULT_HEADS_UP_TIME: Final = "19:00:00"
+DEFAULT_NOBODY_HOME: Final = False
 DEFAULT_PARCEL_APP_ADD: Final = True
 DEFAULT_PARCEL_APP_EVERYONE: Final = False
 DEFAULT_PARCEL_APP_IMPORT: Final = True

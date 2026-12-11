@@ -2372,6 +2372,14 @@ class Notifier:
         """Return when a day's notifications may go, outside quiet hours, as UTC."""
         return _Options.from_entry(self.entry).quiet.window(day)
 
+    def activity_window(self, day: date) -> tuple[datetime, datetime]:
+        """Return a day's start time and cut-off of Live Activities, as UTC."""
+        return _window(day, _Options.from_entry(self.entry))
+
+    def item_names(self) -> bool:
+        """Return True when notifications may name a parcel's items."""
+        return _Options.from_entry(self.entry).item_names
+
     def quiet_now(self) -> bool:
         """Return True during quiet hours."""
         return _Options.from_entry(self.entry).quiet.quiet(dt_util.utcnow())

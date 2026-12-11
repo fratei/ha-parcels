@@ -17,7 +17,11 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import UnitOfTime
 from homeassistant.core import callback
-from homeassistant.helpers import config_entry_oauth2_flow, config_validation as cv
+from homeassistant.helpers import (
+    config_entry_oauth2_flow,
+    config_validation as cv,
+    entity_registry as er,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -51,6 +55,8 @@ from .const import (
     CONF_ATTENTION_ALERTS,
     CONF_COLLAPSE_THRESHOLD,
     CONF_CUTOFF_TIME,
+    CONF_DOOR_SENSORS,
+    CONF_DOORBELLS,
     CONF_ENTRY_TYPE,
     CONF_EXCLUDED_DEVICES,
     CONF_FOLDERS,
@@ -62,8 +68,11 @@ from .const import (
     CONF_MUTED_CARRIERS,
     CONF_MUTED_SHOPS,
     CONF_MUTED_STATUSES,
+    CONF_NOBODY_HOME,
+    CONF_NOBODY_HOME_PERSONS,
     CONF_NOTIFY_PERSONS,
     CONF_OWNER,
+    CONF_PACKAGE_CAMERAS,
     CONF_PARCEL_APP_ADD,
     CONF_PARCEL_APP_DAILY,
     CONF_PARCEL_APP_EVERYONE,
@@ -91,6 +100,7 @@ from .const import (
     DEFAULT_ITEM_NAMES,
     DEFAULT_LOOKBACK_DAYS,
     DEFAULT_MICROSOFT_FOLDERS,
+    DEFAULT_NOBODY_HOME,
     DEFAULT_PARCEL_APP_ADD,
     DEFAULT_PARCEL_APP_DAILY,
     DEFAULT_PARCEL_APP_EVERYONE,
@@ -151,6 +161,11 @@ HUB_DEFAULTS: dict[str, Any] = {
     CONF_ATTENTION_ALERTS: DEFAULT_ATTENTION_ALERTS,
     CONF_HEADS_UP: DEFAULT_HEADS_UP,
     CONF_HEADS_UP_TIME: DEFAULT_HEADS_UP_TIME,
+    CONF_DOORBELLS: [],
+    CONF_DOOR_SENSORS: [],
+    CONF_PACKAGE_CAMERAS: [],
+    CONF_NOBODY_HOME: DEFAULT_NOBODY_HOME,
+    CONF_NOBODY_HOME_PERSONS: [],
     CONF_MUTED_SHOPS: [],
     CONF_MUTED_CARRIERS: [],
     CONF_MUTED_STATUSES: [],
@@ -194,6 +209,14 @@ def _mobile_app_devices(*, multiple: bool) -> DeviceSelector:
             multiple=multiple,
         )
     )
+
+
+def _entities(domain: str, device_class: str | None = None) -> EntitySelector:
+    """Return a selector of entities of a domain, and of a device class."""
+    found = EntityFilterSelectorConfig(domain=domain)
+    if device_class is not None:
+        found["device_class"] = device_class
+    return EntitySelector(EntitySelectorConfig(filter=found, multiple=True))
 
 
 def _persons(*, multiple: bool) -> EntitySelector:
@@ -254,6 +277,16 @@ def _hub_fields(shops: list[str]) -> dict[Any, Any]:
             default=DEFAULT_HEADS_UP_TIME,
             visible={"field": CONF_HEADS_UP, "value": True},
         ): TimeSelector(),
+        # What Home Assistant sees at the door, and who's home (doorstep.py).
+        probatio.Optional(CONF_DOORBELLS): _entities("event", "doorbell"),
+        probatio.Optional(CONF_DOOR_SENSORS): _entities("binary_sensor"),
+        probatio.Optional(CONF_PACKAGE_CAMERAS): _entities("event"),
+        probatio.Required(
+            CONF_NOBODY_HOME, default=DEFAULT_NOBODY_HOME
+        ): BooleanSelector(),
+        data_entry_flow.Optional(
+            CONF_NOBODY_HOME_PERSONS, visible={"field": CONF_NOBODY_HOME, "value": True}
+        ): _persons(multiple=True),
         probatio.Optional(CONF_MUTED_SHOPS): SelectSelector(
             SelectSelectorConfig(
                 options=shops,
@@ -588,6 +621,7 @@ class HubOptionsFlow(OptionsFlow):
         test_device = user_input.get(CONF_TEST_DEVICE) or None
         if not test_mode and test_device is None:
             test_device = self.config_entry.options.get(CONF_TEST_DEVICE)
+        nobody_home = bool(user_input.get(CONF_NOBODY_HOME, DEFAULT_NOBODY_HOME))
         options: dict[str, Any] = {
             CONF_NOTIFY_PERSONS: list(user_input.get(CONF_NOTIFY_PERSONS) or []),
             CONF_EXCLUDED_DEVICES: list(user_input.get(CONF_EXCLUDED_DEVICES) or []),
@@ -610,6 +644,16 @@ class HubOptionsFlow(OptionsFlow):
                 or self.config_entry.options.get(CONF_HEADS_UP_TIME)
                 or DEFAULT_HEADS_UP_TIME
             ).strftime("%H:%M:%S"),
+            CONF_DOORBELLS: _names(user_input.get(CONF_DOORBELLS)),
+            CONF_DOOR_SENSORS: _names(user_input.get(CONF_DOOR_SENSORS)),
+            CONF_PACKAGE_CAMERAS: _names(user_input.get(CONF_PACKAGE_CAMERAS)),
+            CONF_NOBODY_HOME: nobody_home,
+            # Hidden while the alert is off: the people chosen before stay.
+            CONF_NOBODY_HOME_PERSONS: _names(
+                user_input.get(CONF_NOBODY_HOME_PERSONS)
+                if nobody_home
+                else self.config_entry.options.get(CONF_NOBODY_HOME_PERSONS)
+            ),
             CONF_MUTED_SHOPS: _names(user_input.get(CONF_MUTED_SHOPS)),
             CONF_MUTED_CARRIERS: [
                 code
@@ -713,6 +757,8 @@ class HubOptionsFlow(OptionsFlow):
             errors[CONF_HEADS_UP_TIME] = "heads_up_in_quiet_hours"
         if options[CONF_PURGE_DAYS] <= options[CONF_ARCHIVE_DAYS]:
             errors[CONF_PURGE_DAYS] = "purge_before_archive"
+        if not all(map(self._detects_packages, options[CONF_PACKAGE_CAMERAS])):
+            errors[CONF_PACKAGE_CAMERAS] = "camera_no_package"
         if ai_task := options.get(CONF_AI_TASK):
             check = await safety.async_check_ai_task(self.hass, ai_task)
             if not check.ok:
@@ -720,6 +766,20 @@ class HubOptionsFlow(OptionsFlow):
         if CONF_PARCEL_APP_KEY in options:
             await self._async_validate_parcel_app(options, errors)
         return errors
+
+    def _detects_packages(self, entity_id: str) -> bool:
+        """Return False for an event entity whose event types lack "package".
+
+        Its types come from the entity registry, else from its state; one whose
+        types aren't known yet passes.
+        """
+        types: Any = None
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is not None and entry.capabilities:
+            types = entry.capabilities.get("event_types")
+        if types is None and (state := self.hass.states.get(entity_id)) is not None:
+            types = state.attributes.get("event_types")
+        return types is None or (isinstance(types, list) and "package" in types)
 
     async def _async_validate_parcel_app(
         self, options: dict[str, Any], errors: dict[str, str]

@@ -18,7 +18,7 @@ from homeassistant.components.application_credentials import (
 from homeassistant.config_entries import SOURCE_USER, ConfigFlowResult
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers import config_entry_oauth2_flow, entity_registry as er
 from homeassistant.helpers.config_entry_oauth2_flow import (
     LocalOAuth2ImplementationWithPkce,
 )
@@ -80,6 +80,11 @@ HUB_INPUT: dict[str, Any] = {
     "attention_alerts": True,
     "heads_up": True,
     "heads_up_time": "19:30:00",
+    "doorbells": ["event.front_door_doorbell"],
+    "door_sensors": ["binary_sensor.mailbox_flap"],
+    "package_cameras": [],
+    "nobody_home": True,
+    "nobody_home_persons": ["person.alex"],
     "muted_shops": ["Example Shop"],
     "muted_carriers": ["dpd"],
     "muted_statuses": ["delivered"],
@@ -526,6 +531,48 @@ async def test_hub_options(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert hub_entry.options == HUB_INPUT | {"test_device": "phone-device-id"}
     assert checked == ["ai_task.local_ollama"]
+
+
+async def test_hub_options_doorstep(
+    hass: HomeAssistant, hub_entry: MockConfigEntry
+) -> None:
+    """Cameras must detect packages; the people chosen stay while the alert is off."""
+    hass.states.async_set(
+        "event.porch_camera", "unknown", {"event_types": ["motion", "package"]}
+    )
+    hass.states.async_set("event.drive_camera", "unknown", {"event_types": ["motion"]})
+    er.async_get(hass).async_get_or_create(
+        "event",
+        "example",
+        "gate-camera",
+        suggested_object_id="gate_camera",
+        capabilities={"event_types": ["person"]},
+    )
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    for cameras in (
+        ["event.porch_camera", "event.drive_camera"],
+        ["event.gate_camera"],
+    ):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], HUB_INPUT | {"package_cameras": cameras}
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {"package_cameras": "camera_no_package"}
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], HUB_INPUT | {"package_cameras": ["event.porch_camera"]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert hub_entry.options["package_cameras"] == ["event.porch_camera"]
+
+    hidden = {k: v for k, v in HUB_INPUT.items() if k != "nobody_home_persons"}
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], hidden | {"nobody_home": False}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert hub_entry.options["nobody_home"] is False
+    assert hub_entry.options["nobody_home_persons"] == ["person.alex"]
 
 
 @pytest.mark.parametrize(

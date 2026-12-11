@@ -138,6 +138,7 @@ from .models import (
     day_known,
     derive_state,
     dt_from_str,
+    home_events,
     is_carrier_mail,
     is_carrier_name,
     known_merchant_name,
@@ -2742,6 +2743,7 @@ def merge_parcels(
         )
         target.private = target.private or other.private
         target.delivery_rejected = target.delivery_rejected or other.delivery_rejected
+        target.home_events = home_events(target.home_events, other.home_events)
         target.created = min(target.created, other.created)
         if target.auto_merged is None:
             target.auto_merged = other.auto_merged
@@ -2975,6 +2977,7 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
                 )
                 if lost
                 else (),
+                home_events=tuple(parcel.home_events) if lost else (),
             )
         )
     return tuple(shells)
@@ -3039,6 +3042,7 @@ def revive_shell(
         archived=shell.archived,
         delivery_rejected=shell.delivery_rejected,
         not_mine=shell.not_mine,
+        home_events=list(shell.home_events),
     )
     data.parcels[parcel.id] = parcel
     return parcel.id, True
@@ -3379,13 +3383,18 @@ def _eta_event(
     )
 
 
-def mark_delivered(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel:
-    """Mark a parcel delivered now, whatever its status."""
+def mark_delivered(
+    data: ParcelsData, parcel_id: str, now: datetime, at: datetime | None = None
+) -> Parcel:
+    """Mark a parcel delivered, whatever its status: now, or ``at`` before it.
+
+    As a doorbell's ring that the user said was the delivery.
+    """
     parcel = data.parcels[parcel_id]
     origin = _edit_origin(parcel, now)
     parcel.events.append(
         ParcelEvent(
-            time=now,
+            time=min(at, now) if at is not None else now,
             source=Source.MANUAL,
             origin=origin.id,
             status=ParcelStatus.DELIVERED,

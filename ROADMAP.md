@@ -38,14 +38,14 @@ Links to manage a delivery and open its order, buttons on notifications, quiet h
 
 ## 0.4.1 – Doorbell and nobody home
 
-A delivery seen by the doorbell or a camera, and an alert when a parcel comes with nobody home. Planned next:
+A delivery seen by the doorbell or a camera, and an alert when a parcel comes with nobody home. Shipped in [0.4.1](https://github.com/fratei/ha-parcels/releases/tag/v0.4.1):
 
 - [Doorbell and camera delivery evidence](https://github.com/fratei/ha-parcels/issues/19) (M)
 - [Nobody-home alert](https://github.com/fratei/ha-parcels/issues/7) (S–M)
 
 ## 0.5.0 – Pickups and deadlines
 
-Pickup reminders, customs fees, help when a parcel didn't arrive, the original e-mail and sharing a parcel. Planned after 0.4.1:
+Pickup reminders, customs fees, help when a parcel didn't arrive, the original e-mail and sharing a parcel. Planned next:
 
 - [Pickup reminders and a counter view](https://github.com/fratei/ha-parcels/issues/1) (S–M)
 - [Customs and import fees](https://github.com/fratei/ha-parcels/issues/3) (M)

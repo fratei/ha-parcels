@@ -285,7 +285,7 @@ class NextDelivery:
     text: str
 
 
-def _expected(state: ParcelState, today: date) -> tuple[date, Eta | None] | None:
+def expected_day(state: ParcelState, today: date) -> tuple[date, Eta | None] | None:
     """Return the day a parcel still to come is expected, and its estimate.
 
     As for "Arriving today", the last day of its estimate; out for delivery
@@ -326,7 +326,7 @@ def next_delivery(
             or (now is not None and window_missed(parcel.state, now))
         ):
             continue
-        expected = _expected(parcel.state, today)
+        expected = expected_day(parcel.state, today)
         if expected is None:
             continue
         day, eta = expected

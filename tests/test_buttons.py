@@ -291,6 +291,24 @@ def test_a_tap_time_from_the_future_is_dropped() -> None:
     assert "used_at" not in _sanitize({token: record | {"used_at": later}})[token]
 
 
+def test_the_doorbells_ring_time_is_kept() -> None:
+    """Delivered marks the parcel delivered when the doorbell rang, after a restart."""
+    token = "0123456789abcdef0123"
+    record = {
+        "button": Button.ARRIVED.value,
+        "parcel": "p_1",
+        "status": "in_transit",
+        "device": "device-1",
+        "user": "user-1",
+        "tag": "parcels-doorbell-1",
+        "until": dt_to_str(dt_util.utcnow() + timedelta(hours=1)),
+        "used": False,
+    }
+    ring = dt_to_str(dt_util.utcnow() - timedelta(minutes=5))
+    assert _sanitize({token: record | {"at": ring}})[token]["at"] == ring
+    assert "at" not in _sanitize({token: record | {"at": "not a time"}})[token]
+
+
 async def test_a_tap_once_the_status_changed_changes_nothing(env: Env) -> None:
     """It says so in the notification's place."""
     ipad = env.phone("Alex iPad", ALEX, "ipad")

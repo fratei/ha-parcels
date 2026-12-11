@@ -1,6 +1,7 @@
 import { CARRIER_NAMES, carrierName } from "./carriers.ts";
 import {
   CHECK_MEANINGS,
+  HOME_LABELS,
   KIND_LABELS,
   LEFT_AT_LABELS,
   MERGE_REASON_LABELS,
@@ -101,6 +102,11 @@ export function kindLabel(kind: unknown): string {
 
 export function sourceLabel(source: unknown): string {
   return lookup(SOURCE_LABELS, source);
+}
+
+/** What a timeline note of the door says: "Doorbell rang", "Package seen" or "Sensor triggered". */
+export function homeLabel(kind: unknown): string {
+  return lookup(HOME_LABELS, kind);
 }
 
 /** The notice on a parcel whose delivery is only inferred, saying why. */

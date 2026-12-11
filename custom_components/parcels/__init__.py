@@ -41,6 +41,7 @@ from .const import (
     SIGNAL_DATA_UPDATED,
 )
 from .coordinator import MailboxCoordinator
+from .doorstep import Doorstep
 from .engine import MailboxRuntime, ParcelsEngine, get_engine
 from .feed import CalendarFeedView
 from .mail.oauth import async_create_entry_client
@@ -135,6 +136,7 @@ async def _async_setup_hub(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         alerts = engine.alerts = AttentionAlerts(hass, entry, engine)
         notices = engine.notices = ParcelNotices(hass, entry, engine)
         buttons = engine.buttons = NotificationButtons(hass, entry, engine)
+        doorstep = engine.doorstep = Doorstep(hass, entry, engine)
         tracker = engine.tracker = SeventeenTrackSync(engine)
         parcelapp = engine.parcelapp = ParcelAppSync(engine)
         widgets = engine.widgets = WidgetRefresh(hass, engine)
@@ -146,6 +148,7 @@ async def _async_setup_hub(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await reminders.async_start()
         await alerts.async_start()
         await notices.async_start()
+        await doorstep.async_start()
         await widgets.async_start()
         tracker.async_start()
         parcelapp.async_start()
@@ -182,6 +185,8 @@ async def _async_hub_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
         engine.alerts.async_parcels_changed()
     if engine.notices is not None:
         engine.notices.async_parcels_changed()
+    if engine.doorstep is not None:
+        engine.doorstep.async_parcels_changed()
     async_dispatcher_send(hass, SIGNAL_DATA_UPDATED)
 
 
@@ -205,6 +210,8 @@ async def _async_stop_engine(engine: ParcelsEngine) -> None:
         await engine.parcelapp.async_stop()
     if engine.widgets is not None:
         await engine.widgets.async_stop()
+    if engine.doorstep is not None:
+        await engine.doorstep.async_stop()
     if engine.notices is not None:
         await engine.notices.async_stop()
     if engine.alerts is not None:

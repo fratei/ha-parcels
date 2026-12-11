@@ -7,7 +7,7 @@ import type { TemplateResult } from "lit";
 
 import { ParcelsDetailsDialog, type DetailsOpenOptions } from "../src/details-dialog.ts";
 import { normalizeDetails, normalizeSnapshot } from "../src/normalize.ts";
-import type { Concern, Estimate, Parcel, ParcelDetails, Snapshot } from "../src/types.ts";
+import type { Concern, Estimate, Parcel, ParcelDetails, Snapshot, TimelineEntry } from "../src/types.ts";
 import { flush, makeParcel } from "./helpers.ts";
 import { listener, renderText } from "./render.ts";
 
@@ -28,6 +28,7 @@ interface DetailsHost {
   _renderView(parcel: Parcel): TemplateResult;
   _renderActions(parcel: Parcel): TemplateResult;
   _renderStatus(): TemplateResult;
+  _renderTimeline(timeline: readonly TimelineEntry[]): TemplateResult;
   _undoDelivery(): void;
   _unarchive(): void;
   _undoMerge(): void;
@@ -659,6 +660,30 @@ describe("a return window", () => {
       return_window: { last_day: "2030-03-18", typical: true, report: false },
     });
     assert.doesNotMatch(renderText(dialog(hidden)._renderView(hidden)), /Return by|Remind everyone/);
+  });
+});
+
+describe("what Home Assistant saw at the door", () => {
+  test("is a grey note of the timeline, under the delivery of its time", () => {
+    const details = normalizeDetails({
+      parcel: { id: "p1", status: "delivered" },
+      timeline: [
+        { time: "2030-03-04T09:05:00+00:00", status: "out_for_delivery", source: "parser", label: "" },
+        { time: "2030-03-04T10:42:00+00:00", status: "home", home: "doorbell", source: "home", label: "" },
+        { time: "2030-03-04T10:42:00+00:00", status: "delivered", source: "manual", label: "" },
+        { time: "2030-03-04T11:15:00+00:00", status: "home", home: "camera", source: "home", label: "" },
+        { time: "2030-03-04T11:20:00+00:00", status: "home", home: "sensor", source: "home", label: "" },
+      ],
+    });
+    assert.ok(details);
+    const html = renderText(dialog()._renderTimeline(details.timeline));
+    const titles = [...html.matchAll(/<div class="entry-title">([^<]*)<\/div>/g)].map((found) => found[1]);
+    assert.deepEqual(titles, ["Sensor triggered", "Package seen", "Delivered", "Doorbell rang", "Out for delivery"]);
+    const note = html.slice(html.indexOf("Doorbell rang"));
+    assert.match(note, /^Doorbell rang<\/div>\s*<div class="entry-meta">[^<]* · Home Assistant<\/div>/);
+    const items = html.split("<li ").slice(1);
+    assert.match(items[3] ?? "", /--dot-color: var\(--secondary-text-color, #727272\)/);
+    assert.doesNotMatch(items[2] ?? "", /--dot-color: var\(--secondary-text-color/);
   });
 });
 

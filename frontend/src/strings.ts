@@ -641,6 +641,14 @@ export const SOURCE_LABELS: Readonly<Record<string, string>> = {
   inferred_return: "Inferred from a return",
   inferred_shipment: "Inferred from another package",
   quiet: "No news for three weeks",
+  home: "Home Assistant",
+};
+
+/** What Home Assistant saw at the door, as a parcel's timeline says it (the integration's home kinds). */
+export const HOME_LABELS: Readonly<Record<string, string>> = {
+  doorbell: "Doorbell rang",
+  camera: "Package seen",
+  sensor: "Sensor triggered",
 };
 
 /** Known review reasons; anything else is shown as sent by the integration. */

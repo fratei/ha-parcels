@@ -227,6 +227,7 @@ if TYPE_CHECKING:
     from .alerts import AttentionAlerts
     from .buttons import NotificationButtons
     from .coordinator import MailboxCoordinator
+    from .doorstep import Doorstep
     from .mail import MailClient, MessageMeta
     from .notices import ParcelNotices
     from .notifier import Notifier
@@ -624,6 +625,7 @@ class ParcelsEngine:
         self.alerts: AttentionAlerts | None = None
         self.notices: ParcelNotices | None = None
         self.buttons: NotificationButtons | None = None
+        self.doorstep: Doorstep | None = None
         self.ai = AIWorker(self)
         self.workdays = WorkingDays(hass)
         self.mailboxes: dict[str, MailboxRuntime] = {}
@@ -1288,6 +1290,8 @@ class ParcelsEngine:
                 self.alerts.async_parcels_changed()
             if self.notices is not None:
                 self.notices.async_parcels_changed()
+            if self.doorstep is not None:
+                self.doorstep.async_parcels_changed()
 
     def _events_due(self) -> bool:
         """Return whether events wait for mailboxes no longer being read."""
@@ -4771,10 +4775,10 @@ class ParcelsEngine:
         restored = self._run(undo_auto_merge, parcel_id, dt_util.utcnow())
         return restored.id if restored is not None else None
 
-    def mark_delivered(self, parcel_id: str) -> None:
-        """Mark a parcel delivered now."""
+    def mark_delivered(self, parcel_id: str, at: datetime | None = None) -> None:
+        """Mark a parcel delivered: now, or ``at``, as a doorbell's ring."""
         self.parcel(parcel_id)
-        self._run(mark_delivered, parcel_id, dt_util.utcnow())
+        self._run(mark_delivered, parcel_id, dt_util.utcnow(), at)
 
     def undo_delivery(self, parcel_id: str) -> None:
         """Take back a delivery marked by hand, kept, or inferred.
