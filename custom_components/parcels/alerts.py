@@ -10,20 +10,24 @@ When
     are on; a concern found outside them waits for the next start time, as
     long as it's still fresh. A missed delivery or a problem that the phones
     were told of isn't alerted again as late, nor a window that had already
-    ended when the news giving it came.
+    ended when the news giving it came, or when Parcels first saw it, as an
+    e-mail read once Home Assistant was back: the Live Activity it starts
+    tells it.
 Who
     The devices that get the notifier's phone notifications (the hub's
     notify persons; in test mode, the test device). A private parcel's
-    alerts go to its owners' devices only, and to nobody when it has none.
+    alerts go to its owners' devices only, and to nobody when it has none;
+    a muted shop's or carrier's go to nobody (see :mod:`.muting`).
 What
     A title and a short text, as "Parcel late" and "Zalando was expected
     yesterday and hasn't arrived.", opening the parcel's details. A
     parcel's newer alert takes the place of its earlier one, and once the
     parcel needs nothing, its alert is taken off the devices.
 
-The alerts sent are kept with the engine data, by parcel. Whether alerts
-are on or not, the page and the sensors are told when a delivery window is
-missed (``SIGNAL_DATA_UPDATED``): nothing else reports that moment.
+The alerts sent are kept with the engine data, by parcel, and so is when
+each of today's delivery windows was first seen. Whether alerts are on or
+not, the page and the sensors are told when a delivery window is missed
+(``SIGNAL_DATA_UPDATED``): nothing else reports that moment.
 """
 
 from __future__ import annotations
@@ -54,9 +58,11 @@ from .attention import (
     Concern,
     concerns,
     next_change,
+    todays_window,
 )
 from .const import CONF_ATTENTION_ALERTS, DEFAULT_ATTENTION_ALERTS, SIGNAL_DATA_UPDATED
 from .models import Parcel, dt_from_str, dt_to_str, local_date, one_day
+from .muting import Muting
 from .notifier import CLEAR_NOTIFICATION, ORANGE, DeviceKind, describe_error
 from .summary import day_text
 
@@ -67,6 +73,8 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 STATE_KEY: Final = "attention_alerts"
+# When each parcel's delivery window today was first seen.
+WINDOWS_KEY: Final = "attention_windows"
 TAG_PREFIX: Final = "parcels-attention-"
 ICON: Final = "mdi:truck-alert-outline"
 DEBOUNCE_COOLDOWN: Final = 10.0
@@ -189,6 +197,19 @@ def _sanitize(raw: Any) -> dict[str, dict[str, Any]]:
     return result
 
 
+def _sanitize_windows(raw: Any) -> dict[str, dict[str, Any]]:
+    """Return when windows were first seen, without damaged records."""
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        parcel_id: {"key": record["key"], "late": record.get("late") is True}
+        for parcel_id, record in raw.items()
+        if isinstance(parcel_id, str)
+        and isinstance(record, Mapping)
+        and isinstance(record.get("key"), str)
+    }
+
+
 def _told(record: Mapping[str, Any] | None, concern: Concern) -> bool:
     """Return True when a parcel's alert already told what a concern tells.
 
@@ -226,6 +247,7 @@ class AttentionAlerts:
         self.entry = entry
         self._engine = engine
         self._state: dict[str, dict[str, Any]] = {}
+        self._windows: dict[str, dict[str, Any]] = {}
         self._saved: str | None = None
         self._lock = asyncio.Lock()
         self._debouncer: Debouncer[Coroutine[Any, Any, None]] | None = None
@@ -242,8 +264,20 @@ class AttentionAlerts:
             self._state = _sanitize(engine.get(STATE_KEY))
             engine[STATE_KEY] = self._state
             if self._saved is None:
-                self._saved = json.dumps(self._state, sort_keys=True)
+                self._saved = json.dumps([self._state, self._seen], sort_keys=True)
         return self._state
+
+    @property
+    def _seen(self) -> dict[str, dict[str, Any]]:
+        """Return when today's windows were first seen, kept in the engine data.
+
+        By parcel: the window's key, and whether it had ended by then.
+        """
+        engine = self._engine.data.engine
+        if engine.get(WINDOWS_KEY) is not self._windows:
+            self._windows = _sanitize_windows(engine.get(WINDOWS_KEY))
+            engine[WINDOWS_KEY] = self._windows
+        return self._windows
 
     @property
     def enabled(self) -> bool:
@@ -345,12 +379,16 @@ class AttentionAlerts:
         parcels = self._engine.data.parcels
         today = local_date(now)
         current: dict[str, Concern] = {}
+        muting = Muting.from_options(self.entry.options)
         with one_day():
+            self._see_windows(parcels, now, today)
             for parcel in parcels.values():
+                if muting.mutes(parcel.state):
+                    continue
                 found = [
                     concern
                     for concern in concerns(parcel, now, self._engine.workdays)
-                    if concern.alert
+                    if concern.alert and not self._seen_late(parcel.id, concern)
                 ]
                 if found:
                     current[parcel.id] = found[0]
@@ -385,6 +423,37 @@ class AttentionAlerts:
             if (parcel := parcels.get(parcel_id)) is not None:
                 await self._async_alert(parcel, concern, today, phones)
         return wake
+
+    def _see_windows(
+        self, parcels: Mapping[str, Parcel], now: datetime, today: date
+    ) -> None:
+        """Note when each delivery window of today was first seen.
+
+        Windows of other days, and of parcels gone or archived, are forgotten.
+        """
+        seen = self._seen
+        windows = {
+            parcel.id: window
+            for parcel in parcels.values()
+            if parcel.archived is None
+            and (window := todays_window(parcel.state, today)) is not None
+        }
+        for parcel_id in [key for key in seen if key not in windows]:
+            del seen[parcel_id]
+        for parcel_id, (key, end) in windows.items():
+            record = seen.get(parcel_id)
+            if record is None or record["key"] != key:
+                seen[parcel_id] = {"key": key, "late": now >= end}
+
+    def _seen_late(self, parcel_id: str, concern: Concern) -> bool:
+        """Return True for a missed window first seen once it had ended."""
+        record = self._seen.get(parcel_id)
+        return (
+            concern.reason == REASON_WINDOW
+            and record is not None
+            and record["key"] == concern.key
+            and record["late"]
+        )
 
     async def _async_alert(
         self, parcel: Parcel, concern: Concern, today: date, phones: Iterable[Any]
@@ -458,7 +527,7 @@ class AttentionAlerts:
 
     def _save_if_changed(self) -> None:
         """Ask the engine to save when the alerts changed."""
-        snapshot = json.dumps(self._data, sort_keys=True)
+        snapshot = json.dumps([self._data, self._seen], sort_keys=True)
         if snapshot != self._saved:
             self._saved = snapshot
             self._engine.async_schedule_save()

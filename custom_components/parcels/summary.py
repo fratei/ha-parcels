@@ -25,6 +25,7 @@ from .models import (
     time_to_str,
 )
 from .parsers.base import Eta
+from .return_window import ReturnWindow, open_return_window
 
 S = ParcelStatus
 
@@ -395,6 +396,50 @@ def pickup_deadline(parcels: Iterable[Parcel], today: date) -> PickupDeadline | 
         count=len(found),
         text=f"{parcel_title(parcel)}{where}, until {day_text(day, today)}",
     )
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnDeadline:
+    """The delivered parcel whose return window closes first."""
+
+    parcel: Parcel
+    window: ReturnWindow
+    count: int
+    text: str
+
+
+def return_deadline(parcels: Iterable[Parcel], today: date) -> ReturnDeadline | None:
+    """Return the parcel whose return window closes first, from today on.
+
+    Archived parcels count too: a window outlasts the days before a
+    delivered parcel is archived. Private parcels don't count, as for
+    :func:`next_delivery`. See :mod:`.return_window`.
+    """
+    found = sorted(
+        (
+            (
+                window.last_day,
+                parcel_title(parcel).casefold(),
+                parcel.id,
+                parcel,
+                window,
+            )
+            for parcel in parcels
+            if not parcel.private
+            and (window := open_return_window(parcel, today)) is not None
+        ),
+        key=lambda row: row[:3],
+    )
+    if not found:
+        return None
+    day, _, _, parcel, window = found[0]
+    name = window.marketplace or parcel_title(parcel)
+    if window.report:
+        text = f"{name}, report a problem by {day_text(day, today)}"
+    else:
+        typical = " (typical)" if window.typical else ""
+        text = f"{name}, returns until {day_text(day, today)}{typical}"
+    return ReturnDeadline(parcel=parcel, window=window, count=len(found), text=text)
 
 
 def returns_waiting(data: ParcelsData, today: date) -> list[ReturnEntry]:

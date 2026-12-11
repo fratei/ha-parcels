@@ -14,9 +14,9 @@ Needs-attention alerts and filter, estimated delivery days, next-delivery sensor
 
 ## 0.2.1 – Heads-up and returns
 
-A heads-up the day before a delivery, muting per shop or carrier, and the return-window countdown.
+A heads-up the day before a delivery, muting per shop or carrier, and the return-window countdown. Shipped in [0.2.1](https://github.com/fratei/ha-parcels/releases/tag/v0.2.1):
 
-- [Notification controls](https://github.com/fratei/ha-parcels/issues/9): the heads-up the day before and muting per shop or carrier (S–M)
+- [Heads-up the day before and muting per shop or carrier](https://github.com/fratei/ha-parcels/issues/9) (S–M)
 - [Return-window countdown](https://github.com/fratei/ha-parcels/issues/2) (M)
 
 ## 0.3.0 – Today at a glance
@@ -46,6 +46,7 @@ Reschedule, redirect or chase a delivery from Parcels, and control what notifies
 - [Actions on iPad and Android notifications](https://github.com/fratei/ha-parcels/issues/10) (S–M)
 - [Open the original e-mail](https://github.com/fratei/ha-parcels/issues/11) (S)
 - [Share a parcel](https://github.com/fratei/ha-parcels/issues/12) (S)
+- [Quiet hours, muting per status and time-sensitive notifications](https://github.com/fratei/ha-parcels/issues/29) (S)
 
 ### Home Assistant everywhere
 

@@ -26,6 +26,7 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 from custom_components.parcels.config_flow import HUB_DEFAULTS, mailbox_defaults
 from custom_components.parcels.const import (
     CONF_EXCLUDED_DEVICES,
+    CONF_MUTED_SHOPS,
     CONF_NOTIFY_PERSONS,
     CONF_OWNER,
     CONF_TEST_DEVICE,
@@ -147,6 +148,7 @@ async def test_hub(
             **HUB_DEFAULTS,
             CONF_NOTIFY_PERSONS: REDACTED,
             CONF_EXCLUDED_DEVICES: REDACTED,
+            CONF_MUTED_SHOPS: REDACTED,
             CONF_TEST_DEVICE: REDACTED,
         },
         "state": "loaded",

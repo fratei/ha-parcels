@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import time
 import logging
 from typing import Any
@@ -43,6 +43,7 @@ import probatio
 from .ai import safety
 from .application_credentials import provider_from_client_id
 from .const import (
+    CARRIER_NAMES,
     CONF_ADDRESS,
     CONF_AI_MODE,
     CONF_AI_TASK,
@@ -53,9 +54,13 @@ from .const import (
     CONF_ENTRY_TYPE,
     CONF_EXCLUDED_DEVICES,
     CONF_FOLDERS,
+    CONF_HEADS_UP,
+    CONF_HEADS_UP_TIME,
     CONF_INTERVAL_MINUTES,
     CONF_ITEM_NAMES,
     CONF_LOOKBACK_DAYS,
+    CONF_MUTED_CARRIERS,
+    CONF_MUTED_SHOPS,
     CONF_NOTIFY_PERSONS,
     CONF_OWNER,
     CONF_PARCEL_APP_ADD,
@@ -77,6 +82,8 @@ from .const import (
     DEFAULT_ATTENTION_ALERTS,
     DEFAULT_COLLAPSE_THRESHOLD,
     DEFAULT_CUTOFF_TIME,
+    DEFAULT_HEADS_UP,
+    DEFAULT_HEADS_UP_TIME,
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_ITEM_NAMES,
     DEFAULT_LOOKBACK_DAYS,
@@ -102,6 +109,7 @@ from .const import (
 )
 from .mail.errors import MailApiDisabled, MailAuthError, MailError, MailNoMailbox
 from .mail.oauth import create_client
+from .models import merchant_key
 from .parcelapp.api import (
     ErrorKind,
     ParcelAppError,
@@ -136,6 +144,10 @@ HUB_DEFAULTS: dict[str, Any] = {
     CONF_ITEM_NAMES: DEFAULT_ITEM_NAMES,
     CONF_PIN_ON_LOCK_SCREEN: DEFAULT_PIN_ON_LOCK_SCREEN,
     CONF_ATTENTION_ALERTS: DEFAULT_ATTENTION_ALERTS,
+    CONF_HEADS_UP: DEFAULT_HEADS_UP,
+    CONF_HEADS_UP_TIME: DEFAULT_HEADS_UP_TIME,
+    CONF_MUTED_SHOPS: [],
+    CONF_MUTED_CARRIERS: [],
     CONF_SEVENTEENTRACK: DEFAULT_SEVENTEENTRACK,
     CONF_TEST_MODE: False,
     CONF_ARCHIVE_DAYS: DEFAULT_ARCHIVE_DAYS,
@@ -196,8 +208,17 @@ _PARCEL_APP_ADDING = [
 ]
 
 
-HUB_SCHEMA = probatio.Schema(
-    {
+# The carriers a hub can mute: every one Parcels knows but "other".
+_MUTABLE_CARRIERS = sorted(code for code in CARRIER_NAMES if code != "other")
+
+
+def hub_schema(shops: Iterable[str] = ()) -> probatio.Schema:
+    """Return the hub options' schema; ``shops`` are the names to mute from."""
+    return probatio.Schema(_hub_fields(sorted(set(shops), key=str.casefold)))
+
+
+def _hub_fields(shops: list[str]) -> dict[Any, Any]:
+    return {
         probatio.Optional(CONF_NOTIFY_PERSONS): _persons(multiple=True),
         probatio.Optional(CONF_EXCLUDED_DEVICES): _mobile_app_devices(multiple=True),
         probatio.Required(CONF_START_TIME, default=DEFAULT_START_TIME): TimeSelector(),
@@ -218,6 +239,28 @@ HUB_SCHEMA = probatio.Schema(
         probatio.Required(
             CONF_ATTENTION_ALERTS, default=DEFAULT_ATTENTION_ALERTS
         ): BooleanSelector(),
+        probatio.Required(CONF_HEADS_UP, default=DEFAULT_HEADS_UP): BooleanSelector(),
+        data_entry_flow.Required(
+            CONF_HEADS_UP_TIME,
+            default=DEFAULT_HEADS_UP_TIME,
+            visible={"field": CONF_HEADS_UP, "value": True},
+        ): TimeSelector(),
+        probatio.Optional(CONF_MUTED_SHOPS): SelectSelector(
+            SelectSelectorConfig(
+                options=shops,
+                multiple=True,
+                custom_value=True,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        ),
+        probatio.Optional(CONF_MUTED_CARRIERS): SelectSelector(
+            SelectSelectorConfig(
+                options=_MUTABLE_CARRIERS,
+                multiple=True,
+                mode=SelectSelectorMode.DROPDOWN,
+                translation_key="carrier",
+            )
+        ),
         probatio.Required(
             CONF_SEVENTEENTRACK, default=DEFAULT_SEVENTEENTRACK
         ): BooleanSelector(),
@@ -275,7 +318,6 @@ HUB_SCHEMA = probatio.Schema(
             )
         ),
     }
-)
 
 
 def _mailbox_schema(provider: str) -> probatio.Schema:
@@ -314,6 +356,19 @@ def _mailbox_schema(provider: str) -> probatio.Schema:
 def _time_value(value: Any) -> time:
     """Return a time selector value as a time."""
     return cv.time(value)
+
+
+def _names(value: Any) -> list[str]:
+    """Return a selector's names, stripped, without blanks or repeats."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list | tuple):
+        return []
+    names: dict[str, str] = {}
+    for item in value:
+        if isinstance(item, str) and (name := item.strip()):
+            names.setdefault(name.casefold(), name)
+    return list(names.values())
 
 
 def _ai_error(reason: str | None) -> str:
@@ -484,11 +539,28 @@ class HubOptionsFlow(OptionsFlow):
             errors = await self._async_validate(options)
             if not errors:
                 return self.async_create_entry(data=options)
+        shops = [*self._shops(), *_names(values.get(CONF_MUTED_SHOPS))]
         return self.async_show_form(
             step_id="hub",
-            data_schema=self.add_suggested_values_to_schema(HUB_SCHEMA, values),
+            data_schema=self.add_suggested_values_to_schema(hub_schema(shops), values),
             errors=errors,
         )
+
+    def _shops(self) -> list[str]:
+        """Return the shops of the parcels the hub holds, to mute from.
+
+        Private parcels' shops aren't offered: they're their owners' business.
+        """
+        engine = getattr(self.config_entry, "runtime_data", None)
+        data = getattr(engine, "data", None)
+        if data is None:
+            return []
+        names: dict[str, str] = {}
+        for parcel in data.parcels.values():
+            name = (parcel.state.merchant or "").strip()
+            if name and not parcel.private:
+                names.setdefault(merchant_key(name) or name.casefold(), name)
+        return list(names.values())
 
     def _options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
         """Return the options to store from the submitted form."""
@@ -511,6 +583,19 @@ class HubOptionsFlow(OptionsFlow):
             CONF_ATTENTION_ALERTS: bool(
                 user_input.get(CONF_ATTENTION_ALERTS, DEFAULT_ATTENTION_ALERTS)
             ),
+            CONF_HEADS_UP: bool(user_input.get(CONF_HEADS_UP, DEFAULT_HEADS_UP)),
+            # Hidden while the heads-up is off: the time set before stays.
+            CONF_HEADS_UP_TIME: _time_value(
+                user_input.get(CONF_HEADS_UP_TIME)
+                or self.config_entry.options.get(CONF_HEADS_UP_TIME)
+                or DEFAULT_HEADS_UP_TIME
+            ).strftime("%H:%M:%S"),
+            CONF_MUTED_SHOPS: _names(user_input.get(CONF_MUTED_SHOPS)),
+            CONF_MUTED_CARRIERS: [
+                code
+                for code in _names(user_input.get(CONF_MUTED_CARRIERS))
+                if code in CARRIER_NAMES
+            ],
             CONF_SEVENTEENTRACK: bool(user_input[CONF_SEVENTEENTRACK]),
             CONF_TEST_MODE: test_mode,
             CONF_ARCHIVE_DAYS: int(user_input[CONF_ARCHIVE_DAYS]),
@@ -561,8 +646,16 @@ class HubOptionsFlow(OptionsFlow):
             errors[CONF_TEST_DEVICE] = "test_device_required"
         # A cut-off at 00:00 is midnight at the end of the day.
         cutoff = _time_value(options[CONF_CUTOFF_TIME])
-        if cutoff != time(0, 0) and cutoff <= _time_value(options[CONF_START_TIME]):
+        start = _time_value(options[CONF_START_TIME])
+        if cutoff != time(0, 0) and cutoff <= start:
             errors[CONF_CUTOFF_TIME] = "cutoff_before_start"
+        heads_up = _time_value(options[CONF_HEADS_UP_TIME])
+        if (
+            options[CONF_HEADS_UP]
+            and CONF_CUTOFF_TIME not in errors
+            and (heads_up < start or (cutoff != time(0, 0) and heads_up >= cutoff))
+        ):
+            errors[CONF_HEADS_UP_TIME] = "heads_up_outside_day"
         if options[CONF_PURGE_DAYS] <= options[CONF_ARCHIVE_DAYS]:
             errors[CONF_PURGE_DAYS] = "purge_before_archive"
         if ai_task := options.get(CONF_AI_TASK):

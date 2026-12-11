@@ -13,7 +13,7 @@ import { styleMap } from "lit/directives/style-map.js";
 import { callParcelsCommand, callParcelsService, callParcelsServiceForParcel } from "./api.ts";
 import { concernNotice, estimateReason, estimateText } from "./attention.ts";
 import { canCheckAgain, checkAgainText, normalizeCheckAgain } from "./check-again.ts";
-import { parseInstant } from "./dates.ts";
+import { diffDays, parseInstant } from "./dates.ts";
 import { amazonTrackingLine, candidateLabel, candidateLines, couldAlsoBe } from "./describe.ts";
 import { ParcelsDialogBase, OPEN_RETURN_EVENT, type ReturnFocus } from "./dialog-base.ts";
 import { errorMessage } from "./errors.ts";
@@ -85,7 +85,14 @@ import { isActiveStatus, statusColor } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, dialogStyles } from "./styles.ts";
 import { safeHttpsUrl } from "./url.ts";
-import type { CustomerReturn, Parcel, ParcelDetails, Snapshot, TimelineEntry } from "./types.ts";
+import type {
+  CustomerReturn,
+  Parcel,
+  ParcelDetails,
+  ReturnWindow,
+  Snapshot,
+  TimelineEntry,
+} from "./types.ts";
 
 type Mode = "view" | "date" | "number" | "merge" | "split" | "archive";
 type CopyState = "idle" | "copied" | "failed";
@@ -148,6 +155,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _mergeHint: { state: true },
     _splitSelection: { state: true },
     _pendingPrivate: { state: true },
+    _pendingReminder: { state: true },
     _checking: { state: true },
     _checkStatus: { state: true },
     _originsOpen: { state: true },
@@ -448,6 +456,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   declare private _splitSelection: readonly string[];
   /** The private value just chosen, until the next snapshot. */
   declare private _pendingPrivate: boolean | null;
+  declare private _pendingReminder: boolean | null;
   /** "Check again" is running. */
   declare private _checking: boolean;
   /** What "Check again" did, until another parcel is shown. */
@@ -493,6 +502,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._mergeHint = false;
     this._splitSelection = [];
     this._pendingPrivate = null;
+    this._pendingReminder = null;
     this._checking = false;
     this._checkStatus = null;
     this._originsOpen = false;
@@ -519,6 +529,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._formError = null;
     this._resetNumber();
     this._pendingPrivate = null;
+    this._pendingReminder = null;
     this._checkRun += 1;
     this._checking = false;
     this._checkStatus = null;
@@ -544,6 +555,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._formError = null;
     this._resetNumber();
     this._pendingPrivate = null;
+    this._pendingReminder = null;
     this._checkStatus = null;
     this._resetOrigins();
     void this._load();
@@ -572,6 +584,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._mode = "view";
     this._resetNumber();
     this._pendingPrivate = null;
+    this._pendingReminder = null;
     this._checkRun += 1;
     this._checking = false;
     this._checkStatus = null;
@@ -588,6 +601,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       return;
     }
     this._pendingPrivate = null;
+    this._pendingReminder = null;
     const parcel = this.snapshot.parcels.find((item) => item.id === this._parcelId);
     // Reload the timeline when the parcel changed; a parcel that's gone shows "not found".
     if (parcel && JSON.stringify(parcel) !== this._loadedKey) {
@@ -836,6 +850,24 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
             />
             <span>${STRINGS.fieldPrivate}</span>
           </label>`}
+      ${!restricted && parcel.return_window
+        ? html`<label class="check-row switch-row">
+            <input
+              type="checkbox"
+              role="switch"
+              data-return-reminder
+              .checked=${live(this._pendingReminder ?? parcel.return_reminder)}
+              aria-disabled=${this._busy ? "true" : "false"}
+              @click=${this._onPrivateClick}
+              @change=${this._toggleReminder}
+            />
+            <span
+              >${parcel.return_window.report
+                ? STRINGS.fieldReportReminder
+                : STRINGS.fieldReturnReminder}</span
+            >
+          </label>`
+        : nothing}
       ${restricted ? nothing : this._renderOrigins()}
       <h3 class="section-title">${STRINGS.timeline}</h3>
       ${this._details ? this._renderTimeline(this._details.timeline) : this._renderLoadState()}
@@ -1191,6 +1223,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const row = (label: string, value: unknown): TemplateResult =>
       html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
     const delivered = deliveredFact(parcel, locale);
+    const returnWindow = parcel.restricted ? null : parcel.return_window;
     const nextAttempt = nextAttemptFact(parcel, this.snapshot?.settings.today ?? "", locale);
     const collectBy = collectByFact(parcel, locale);
     const etaSource = etaSourceLabel(parcel);
@@ -1198,6 +1231,12 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     return html`<dl class="facts">
       ${row(STRINGS.status, statusFact(parcel, locale))}
       ${delivered ? row(STRINGS.delivered, delivered) : nothing}
+      ${returnWindow
+        ? row(
+            returnWindow.report ? STRINGS.reportBy : STRINGS.returnBy,
+            this._returnWindowFact(returnWindow),
+          )
+        : nothing}
       ${nextAttempt ? row(STRINGS.nextAttempt, nextAttempt) : nothing}
       ${eta
         ? row(
@@ -1854,6 +1893,42 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     if (this._busy) {
       event.preventDefault();
     }
+  }
+
+  /** "Fri, 8 Jan 2027 · 28 days left", and when it's typical, a hint that the shop's terms decide. */
+  private _returnWindowFact(window: ReturnWindow): TemplateResult {
+    const today = this.snapshot?.settings.today ?? "";
+    const left = today ? diffDays(today, window.last_day) : null;
+    const days =
+      left === null
+        ? ""
+        : left <= 0
+          ? STRINGS.returnLastDay
+          : left === 1
+            ? STRINGS.returnOneDayLeft
+            : fmt(STRINGS.returnDaysLeft, { count: String(left) });
+    const hint = window.report ? STRINGS.reportTypicalHint : STRINGS.returnTypicalHint;
+    return html`${formatDate(window.last_day, this.locale, EXPECTED_FORMAT)}${days ? ` · ${days}` : ""}${window.typical
+      ? html`<p class="hint" data-return-hint>${hint}</p>`
+      : nothing}`;
+  }
+
+  private _toggleReminder(event: Event): void {
+    const value = (event.currentTarget as HTMLInputElement).checked;
+    const hass = this.hass;
+    const parcel = this._parcel;
+    if (!hass || !parcel || this._busy) {
+      return;
+    }
+    this._pendingReminder = value;
+    void this.runAction(async () => {
+      try {
+        await callParcelsService(hass, "update", { parcel_id: parcel.id, return_reminder: value });
+      } catch (error) {
+        this._pendingReminder = null;
+        throw error;
+      }
+    });
   }
 
   private _togglePrivate(event: Event): void {

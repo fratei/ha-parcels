@@ -154,6 +154,8 @@ def result_contributions(
             confirmed=confirmed,
             seller=shipment.seller,
             order_link=link if awaiting else None,
+            return_by=shipment.return_by,
+            return_days=shipment.return_days,
         )
         events: list[ParcelEvent] = []
         if status is not None or shipment.eta is not None:

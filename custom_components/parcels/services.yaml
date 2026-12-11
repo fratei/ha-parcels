@@ -102,6 +102,9 @@ update:
     confirm_delivery:
       selector:
         boolean:
+    return_reminder:
+      selector:
+        boolean:
 
 mark_delivered:
   fields:

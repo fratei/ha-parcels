@@ -23,7 +23,9 @@ stuck
     carrier's e-mails, 17TRACK or the Parcel app follow: without them, no
     news is normal.
 delayed
-    Its newest news is a delay notice.
+    Its newest news is a delay notice. Not alerted when the parcel was out
+    for delivery that day: its Live Activity, or its notification, told of
+    the step back.
 
 Archived parcels, parcels waiting at a pickup point and parcels delivered
 (also by inference), returned or cancelled need nothing.
@@ -183,6 +185,18 @@ def _window_missed(
     )
 
 
+def todays_window(state: ParcelState, today: date) -> tuple[str, datetime] | None:
+    """Return the key and the end of a parcel's delivery window today, if any.
+
+    The key is the one of its missed-window concern (see ``window_missed``).
+    """
+    if state.status not in _EN_ROUTE or (end := _window_end(state, today)) is None:
+        return None
+    eta = state.eta
+    assert eta is not None
+    return f"window:{today.isoformat()}:{eta.window_start or ''}-{eta.window_end}", end
+
+
 def window_missed(state: ParcelState, now: datetime) -> bool:
     """Return True when a parcel on its way missed today's delivery window.
 
@@ -289,10 +303,18 @@ def _delayed(state: ParcelState, now: datetime) -> Concern | None:
     newest = max(entries, key=lambda entry: entry.time)
     if newest.kind is not MailKind.DELAYED:
         return None
+    day = local_date(newest.time)
+    told = any(
+        entry.status is S.OUT_FOR_DELIVERY
+        and entry.time <= newest.time
+        and local_date(entry.time) == day
+        for entry in entries
+    )
     return Concern(
         REASON_DELAYED,
         f"delayed:{newest.time.isoformat()}",
         fresh=now - newest.time <= DELAY_FRESH,
+        alert=not told,
         expected=newest.eta.end if newest.eta is not None else None,
         at=newest.time,
     )

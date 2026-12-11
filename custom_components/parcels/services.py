@@ -21,6 +21,7 @@ from .customer_returns import linked_parcels, order_index
 from .dedup import JoinKey, join_keys
 from .engine import KeyCheck, ParcelsEngine, get_engine, validation_error
 from .models import Parcel
+from .return_window import RETURN_REMINDER
 from .views import Viewer, async_viewer
 
 ATTR_CARRIER = "carrier"
@@ -100,6 +101,7 @@ UPDATE_SCHEMA = p.Schema(
         p.Optional("confirm"): cv.boolean,
         p.Optional("confirm_merge"): cv.boolean,
         p.Optional("confirm_delivery"): cv.boolean,
+        p.Optional(RETURN_REMINDER): cv.boolean,
     }
 )
 PARCEL_SCHEMA = p.Schema({p.Required(ATTR_PARCEL_ID): cv.string})

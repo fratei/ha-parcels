@@ -193,7 +193,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 import hashlib
@@ -258,6 +258,7 @@ from .models import (
     merchant_key,
     shown_items,
 )
+from .muting import Muting
 from .parsers.base import Eta
 from .parsers.items import unique_items
 from .views import shipment_groups
@@ -476,6 +477,7 @@ class _Options:
     item_names: bool
     pin: bool
     path: str
+    muting: Muting = field(default_factory=Muting)
 
     @classmethod
     def from_entry(cls, entry: ConfigEntry) -> _Options:
@@ -497,6 +499,7 @@ class _Options:
             item_names=bool(options.get(CONF_ITEM_NAMES, DEFAULT_ITEM_NAMES)),
             pin=options.get(CONF_PIN_ON_LOCK_SCREEN) is True,
             path=str(options.get(CONF_DASHBOARD_PATH) or DEFAULT_DASHBOARD_PATH),
+            muting=Muting.from_options(options),
         )
 
 
@@ -695,7 +698,7 @@ def _place(value: str | None) -> str:
     return _clean(text.split(",", 1)[0].strip() or text, MAX_PLACE)
 
 
-def _window_text(eta: Eta | None) -> str | None:
+def window_text(eta: Eta | None) -> str | None:
     """Return a delivery window such as 13:00-14:00, by 14:00 or from 13:00."""
     if eta is None:
         return None
@@ -767,12 +770,15 @@ def _recipients(
     }
 
 
-def _routed(parcel: Parcel, device: _Device) -> bool:
+def _routed(parcel: Parcel, device: _Device, options: _Options) -> bool:
     """Return True when a device may show a parcel.
 
     Private parcels go only to their owners' devices (and to nobody when they
-    have no owner).
+    have no owner), and a muted shop's or carrier's to nobody (see
+    :mod:`.muting`).
     """
+    if options.muting.mutes(parcel.state):
+        return False
     return not parcel.private or bool(device.persons & set(parcel.state.owners))
 
 
@@ -844,7 +850,7 @@ def _pin(parcel: Parcel, device: _Device, options: _Options) -> str | None:
         not options.pin
         or device.kind is not DeviceKind.IPHONE
         or state.status not in PIN_STATUSES
-        or not _routed(parcel, device)
+        or not _routed(parcel, device, options)
     ):
         return None
     code = _SPACES.sub(" ", state.pickup_code or "").strip()
@@ -863,7 +869,7 @@ def _pin_lines(state: ParcelState, today: date) -> tuple[str, list[str]]:
             rest.append(f"collect by {_short_day(state.collect_by, today)}")
         return _STATUS_TEXT[S.READY_FOR_PICKUP], rest
     eta = state.eta
-    window = _window_text(eta) if eta is not None and eta.end == today else None
+    window = window_text(eta) if eta is not None and eta.end == today else None
     return _STATUS_TEXT[S.OUT_FOR_DELIVERY], [window] if window else []
 
 
@@ -1034,7 +1040,7 @@ def _status_texts(state: ParcelState, today: date) -> tuple[str, str]:
     eta = state.eta
     expected_today = eta is not None and eta.end == today and status in EN_ROUTE
     later = eta.end if eta is not None and eta.end > today else None
-    window = _window_text(eta) if expected_today else None
+    window = window_text(eta) if expected_today else None
     short = _window_short(eta) if expected_today else None
     if status is S.OUT_FOR_DELIVERY:
         text, critical = "Out for delivery", short or "Today"
@@ -1588,7 +1594,7 @@ def _persistent_status(state: ParcelState, day: date, today: date) -> str:
         text = f"Moved to {_day_word(eta.end, today)}"
     else:
         text = _STATUS_TEXT.get(status, "In transit")
-    if expected and (window := _window_text(eta)):
+    if expected and (window := window_text(eta)):
         text += f" {window}"
     return text
 
@@ -2311,6 +2317,14 @@ class Notifier:
         """Return the dashboard path that opens a parcel's details."""
         return _detail_url(_Options.from_entry(self.entry).path, "parcel", parcel_id)
 
+    def page_url(self) -> str:
+        """Return the dashboard path of the Parcels page."""
+        return _Options.from_entry(self.entry).path
+
+    def muting(self) -> Muting:
+        """Return the shops and carriers whose parcels don't notify."""
+        return _Options.from_entry(self.entry).muting
+
     async def async_notify(
         self, service: str, kind: DeviceKind, payload: dict[str, Any]
     ) -> bool:
@@ -2922,7 +2936,7 @@ class Notifier:
         moved: list[Parcel] = []
         for parcel_id in day["board"]:
             parcel = parcels.get(parcel_id)
-            if parcel is None or not _routed(parcel, device):
+            if parcel is None or not _routed(parcel, device, ctx.options):
                 continue
             state = parcel.state
             if state.status in GONE:
@@ -3748,7 +3762,7 @@ class Notifier:
             parcel
             for parcel_id in day["board"]
             if (parcel := parcels.get(parcel_id)) is not None
-            and _routed(parcel, device)
+            and _routed(parcel, device, ctx.options)
             and parcel.state.status not in GONE
         ]
         entries, possibly, riding = _packages(self._host.data, board, ctx.today)

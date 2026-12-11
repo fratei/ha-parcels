@@ -507,6 +507,79 @@ describe("a parcel that needs attention", () => {
   });
 });
 
+describe("a return window", () => {
+  const delivered = {
+    id: "p1",
+    merchant: "Example Shop",
+    status: "delivered",
+    delivered_at: "2030-03-04T10:42:00+00:00",
+  } as const;
+
+  function withToday(host: DetailsHost): DetailsHost {
+    assert.ok(host.snapshot);
+    host.snapshot = { ...host.snapshot, settings: { ...host.snapshot.settings, today: "2030-03-06" } };
+    return host;
+  }
+
+  test("says until when the parcel can be returned, and when that's only typical", () => {
+    const parcel = makeParcel({
+      ...delivered,
+      return_window: { last_day: "2030-03-18", typical: true, report: false },
+    });
+    const html = renderText(withToday(dialog(parcel))._renderView(parcel));
+    assert.match(html, /<dt>Return by<\/dt><dd>Mon, Mar 18, 2030 · 12 days left/);
+    assert.match(html, /data-return-hint>Typical for this shop, from the delivery; its own terms decide\.</);
+    assert.match(html, /Remind me 2 days before the return window closes/);
+
+    const told = makeParcel({
+      ...delivered,
+      return_window: { last_day: "2030-03-07", typical: false, report: false },
+    });
+    const own = renderText(withToday(dialog(told))._renderView(told));
+    assert.match(own, /<dd>Thu, Mar 7, 2030 · 1 day left/);
+    assert.doesNotMatch(own, /data-return-hint/);
+  });
+
+  test("is a last day to report a problem on a marketplace", () => {
+    const parcel = makeParcel({
+      ...delivered,
+      merchant: "Vinted",
+      return_window: { last_day: "2030-03-06", typical: true, report: true },
+    });
+    const html = renderText(withToday(dialog(parcel))._renderView(parcel));
+    assert.match(html, /<dt>Report a problem by<\/dt><dd>Wed, Mar 6, 2030 · last day/);
+    assert.match(html, /Remind me before the last day to report a problem/);
+  });
+
+  test("its reminder switch turns the reminder on", async () => {
+    const parcel = makeParcel({
+      ...delivered,
+      return_window: { last_day: "2030-03-18", typical: true, report: false },
+    });
+    const host = dialog(parcel);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    const toggle = (host as unknown as { _toggleReminder(event: Event): void })._toggleReminder;
+    toggle.call(host, { currentTarget: { checked: true } } as unknown as Event);
+    await flush();
+    assert.deepEqual(calls, [["parcels", "update", { parcel_id: "p1", return_reminder: true }, undefined, false]]);
+  });
+
+  test("isn't there without a window, nor for someone else's private parcel", () => {
+    assert.doesNotMatch(renderText(dialog()._renderView(MARKED)), /Return by|Remind me/);
+    const hidden = makeParcel({
+      ...delivered,
+      restricted: true,
+      return_window: { last_day: "2030-03-18", typical: true, report: false },
+    });
+    assert.doesNotMatch(renderText(dialog(hidden)._renderView(hidden)), /Return by|Remind me/);
+  });
+});
+
 describe("an estimated delivery", () => {
   const estimate: Estimate = { start: "2030-03-07", end: "2030-03-08", low: 2, high: 4, samples: 6, basis: "shipped", scope: "shop_carrier" };
 

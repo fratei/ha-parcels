@@ -32,6 +32,9 @@
       "pickup_deadline": {
         "default": "mdi:store-clock-outline"
       },
+      "return_deadline": {
+        "default": "mdi:keyboard-return"
+      },
       "returns_waiting": {
         "default": "mdi:package-up"
       },

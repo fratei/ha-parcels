@@ -1241,6 +1241,30 @@ def _role_footer(s: str, match: _KindMatch) -> bool:
     return False
 
 
+# A day by which a delivery is due, not when it came: "Delivered by Monday",
+# "get it delivered by tomorrow", "Zugestellt bis Montag", "Entregue até
+# segunda-feira", "Livré d'ici lundi", "Consegnato entro lunedì".
+_DEADLINE_RE = re.compile(
+    r"[ \t]*(?:by|bis(?:[ \t]+spatestens)?|spatestens|ate|d'ici|avant|entro"
+    r"|uiterlijk)[ \t]+"
+)
+_DEADLINE_DAY_RE = re.compile(
+    r"[a-z]+(?:-feira)?|[0-9]{1,2}(?:[./-][0-9]{1,2}\.?"
+    r"|(?:\.|st|nd|rd|th|er|o)?[^\S\n]*(?:de[^\S\n]+)?[a-z]+)"
+)
+# A participle's agent as a label: "Delivered by: DPD", "Livré par : GLS".
+_AGENT_LABEL_RE = re.compile(r"[ \t]*:")
+
+
+def _due_by(s: str, start: int, today: date | None) -> bool:
+    """Return True when a deadline for a day to come follows ``start``."""
+    lead = _DEADLINE_RE.match(s, start)
+    if lead is None:
+        return False
+    day = _DEADLINE_DAY_RE.match(s, lead.end())
+    return day is not None and _day_named(s, day.start(), day.end(), today) == _LATER
+
+
 def _expected_delivery(
     s: str,
     text: str,
@@ -1264,9 +1288,14 @@ def _expected_delivery(
     by our partner tomorrow at 14:32", "Delivered by DPD on 5 December" in
     an e-mail of the 4th. "Your parcel was delivered by our driver" and
     "was expected on Monday and delivered by our partner today at 14:32"
-    were delivered.
+    were delivered. A deadline is a forecast too ("Delivered by Monday",
+    "Zugestellt bis Montag"), and so is an agent given as a label that
+    nothing dates: "Delivered by: DPD" tells who delivers, not that it did.
     """
-    if not _DELIVERY_AGENT_RE.match(s, match.end):
+    if _due_by(s, match.end, today):
+        return True
+    agent = _DELIVERY_AGENT_RE.match(s, match.end)
+    if agent is None:
         return False
     lead = _wrapped_start(s, text, clause_start)
     tokens = _tokens_before(s, lead, match.start)
@@ -1285,7 +1314,7 @@ def _expected_delivery(
         return False
     if cue is not None:
         return cue
-    if above:
+    if above or _AGENT_LABEL_RE.match(s, agent.end()):
         return True
     return _role_footer(s, match)
 
@@ -1797,13 +1826,23 @@ def _handed_over(
         for target in reversed(list(regex.finditer(before))):
             gap = countries.sub(" ", before[target.end() :])
             words = gap.split()
+            # Or its town: "an die Zustellbasis in Lissabon zugestellt".
+            town = (
+                how == _PARTNER
+                and len(words) == 2
+                and words[0] in HANDOVER_WHERE_WORDS
+                and words[1] not in HANDOVER_WHERE_WORDS
+            )
             if not (
                 _GAP_RE.fullmatch(gap)
                 and len(words) <= _HANDOVER_WHERE
                 and (not words or words[0] in HANDOVER_WHERE_WORDS)
-                and all(
-                    word in HANDOVER_WHERE_WORDS or word in HANDOVER_FILLER_WORDS
-                    for word in words
+                and (
+                    town
+                    or all(
+                        word in HANDOVER_WHERE_WORDS or word in HANDOVER_FILLER_WORDS
+                        for word in words
+                    )
                 )
             ):
                 continue

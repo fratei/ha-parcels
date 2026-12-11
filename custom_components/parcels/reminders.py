@@ -16,7 +16,8 @@ When
 Who
     The devices that get the notifier's phone notifications (the hub's notify
     persons; in test mode, the test device), of the parcel's owners only: the
-    order page is theirs. A parcel without owners gets no reminder.
+    order page is theirs. A parcel without owners gets no reminder, and
+    neither does a muted shop's or carrier's (see :mod:`.muting`).
 
 What
     "<Shop> shipped order <n> without a tracking number. Open the order page
@@ -60,6 +61,7 @@ from homeassistant.util import dt as dt_util
 from .awaiting import awaiting_number, parcel_order_link, reminder_anchor
 from .engine import plausible_number
 from .models import Origin, Parcel, dt_from_str, dt_to_str, local_date, one_day
+from .muting import Muting
 from .notifier import (
     CLEAR_NOTIFICATION,
     DEFAULT_COLOR,
@@ -391,9 +393,12 @@ class NumberReminders:
                     or not awaiting_number(parcel)
                 )
             ]
+            muting = Muting.from_options(self.entry.options)
             for parcel in parcels.values():
-                if not awaiting_number(parcel) or not records.keys().isdisjoint(
-                    parcel.origins
+                if (
+                    not awaiting_number(parcel)
+                    or not records.keys().isdisjoint(parcel.origins)
+                    or muting.mutes(parcel.state)
                 ):
                     continue
                 anchor = reminder_anchor(parcel)

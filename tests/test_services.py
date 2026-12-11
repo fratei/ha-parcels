@@ -55,6 +55,7 @@ from custom_components.parcels.models import (
     ReturnOrigin,
     Source,
 )
+from custom_components.parcels.return_window import has_return_reminder
 from custom_components.parcels.services import ADD_SCHEMA, UPDATE_SCHEMA
 from custom_components.parcels.summary import delivered_today, today
 from custom_components.parcels.views import SYSTEM_VIEWER, parcel_json, viewer_for
@@ -436,6 +437,27 @@ async def test_update(
     state = engine.data.parcels[parcel_id].state
     assert state.merchant is None
     assert (state.pickup_point, state.pickup_code) == ("Locker 12", None)
+
+
+async def test_update_return_reminder(
+    hass: HomeAssistant, engine: ParcelsEngine, freezer: FrozenDateTimeFactory
+) -> None:
+    """The reminder turns on and off, alone or with other edits."""
+    parcel_id = await add(hass, CTT_NUMBER, merchant="Worten")
+    parcel = engine.data.parcels[parcel_id]
+
+    await call(hass, "update", {"parcel_id": parcel_id, "return_reminder": True})
+    assert has_return_reminder(engine.data, parcel)
+
+    freezer.tick()
+    await call(
+        hass,
+        "update",
+        {"parcel_id": parcel_id, "return_reminder": False, "merchant": "Fnac"},
+    )
+    parcel = engine.data.parcels[parcel_id]
+    assert not has_return_reminder(engine.data, parcel)
+    assert parcel.state.merchant == "Fnac"
 
 
 async def test_update_eta(

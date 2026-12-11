@@ -69,6 +69,7 @@ from custom_components.parcels.models import (
 )
 from custom_components.parcels.parsers.auth import parse_authentication_results
 from custom_components.parcels.parsers.base import Eta, MailMessage, message_hash
+from custom_components.parcels.return_window import ReturnWindow
 from custom_components.parcels.services import MAX_LIST
 from custom_components.parcels.views import (
     SYSTEM_VIEWER,
@@ -2702,6 +2703,43 @@ def test_attention_and_estimate_for_whoever_may_see_the_parcel() -> None:
     hidden = parcel_json(parcel, other, attention=attention, estimate=estimate)
     assert hidden["attention"] == [late]
     assert hidden["estimate"] is None
+
+
+def test_return_window_for_whoever_may_see_the_parcel() -> None:
+    """Whoever may not see a private parcel learns nothing of its returns."""
+    parcel = Parcel(
+        id="p_private",
+        created=datetime(2026, 11, 2, tzinfo=UTC),
+        updated=datetime(2026, 11, 2, tzinfo=UTC),
+        origins={
+            "o1": Origin(
+                id="o1",
+                source=Source.PARSER,
+                time=datetime(2026, 11, 2, tzinfo=UTC),
+                carrier="ctt",
+                tracking_number=CTT_NUMBER,
+                owners=(OWNER,),
+            )
+        },
+        private=True,
+    )
+    window = ReturnWindow(
+        date(2026, 11, 30), typical=True, report=False, delivered=date(2026, 11, 16)
+    )
+
+    owner = Viewer(is_admin=False, persons=frozenset({OWNER}))
+    shown = parcel_json(parcel, owner, return_window=window, return_reminder=True)
+    assert shown["return_window"] == {
+        "last_day": "2026-11-30",
+        "typical": True,
+        "report": False,
+    }
+    assert shown["return_reminder"] is True
+
+    other = Viewer(is_admin=False, persons=frozenset({OTHER_OWNER}))
+    hidden = parcel_json(parcel, other, return_window=window, return_reminder=True)
+    assert hidden["return_window"] is None
+    assert hidden["return_reminder"] is False
 
 
 async def test_list_says_which_parcels_need_attention(

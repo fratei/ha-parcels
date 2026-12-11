@@ -28,6 +28,7 @@ from pytest_homeassistant.common import MockConfigEntry, MockUser
 from custom_components.parcels.awaiting import awaiting_number, parcel_order_link
 from custom_components.parcels.const import (
     CONF_INTERVAL_MINUTES,
+    CONF_MUTED_SHOPS,
     CONF_NOTIFY_PERSONS,
     CONF_TEST_DEVICE,
     CONF_TEST_MODE,
@@ -451,6 +452,17 @@ async def test_number_before_the_reminder(world: World) -> None:
     assert parcel.state.tracking_number == NUMBER
     assert not awaiting_number(parcel)
     assert [origin.order_link for origin in parcel.origins.values()] == [None, None]
+
+    for moment in (lisbon(3, 8), lisbon(4, 8)):
+        await world.env.goto(moment)
+        assert world.take() == NOTHING
+    assert records(engine) == {}
+
+
+async def test_no_reminder_for_a_muted_shop(world: World) -> None:
+    """A muted shop's parcel without a number gets no reminder."""
+    engine = await world.start(**{CONF_MUTED_SHOPS: ["Ubiquiti Store"]})
+    assert awaiting_number(only_parcel(engine))
 
     for moment in (lisbon(3, 8), lisbon(4, 8)):
         await world.env.goto(moment)

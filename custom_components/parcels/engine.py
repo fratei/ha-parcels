@@ -205,6 +205,7 @@ from .parsers.tracking import (
     strip_separators,
 )
 from .quiet import infer_quiet_deliveries
+from .return_window import RETURN_REMINDER, set_return_reminder
 from .seventeentrack import (
     PICKUP_PLACES_KEY,
     PICKUPS_READ_KEY,
@@ -224,6 +225,7 @@ if TYPE_CHECKING:
     from .alerts import AttentionAlerts
     from .coordinator import MailboxCoordinator
     from .mail import MailClient, MessageMeta
+    from .notices import ParcelNotices
     from .notifier import Notifier
     from .parcelapp.sync import ParcelAppSync
     from .reminders import NumberReminders
@@ -617,6 +619,7 @@ class ParcelsEngine:
         self.reminders: NumberReminders | None = None
         self.widgets: WidgetRefresh | None = None
         self.alerts: AttentionAlerts | None = None
+        self.notices: ParcelNotices | None = None
         self.ai = AIWorker(self)
         self.workdays = WorkingDays(hass)
         self.mailboxes: dict[str, MailboxRuntime] = {}
@@ -1279,6 +1282,8 @@ class ParcelsEngine:
                 self.reminders.async_parcels_changed()
             if self.alerts is not None:
                 self.alerts.async_parcels_changed()
+            if self.notices is not None:
+                self.notices.async_parcels_changed()
 
     def _events_due(self) -> bool:
         """Return whether events wait for mailboxes no longer being read."""
@@ -4699,6 +4704,10 @@ class ParcelsEngine:
         any parcel with it joins.
         """
         parcel = self.parcel(parcel_id)
+        remind = changes.get(RETURN_REMINDER)
+        changes = {
+            key: value for key, value in changes.items() if key != RETURN_REMINDER
+        }
         carrier = changes.get("carrier")
         if carrier and carrier not in CARRIER_NAMES:
             raise validation_error("unknown_carrier")
@@ -4712,6 +4721,11 @@ class ParcelsEngine:
         now = dt_util.utcnow()
         if check is not None:
             check(self._edited_keys(parcel, changes, now))
+        if remind is not None:
+            set_return_reminder(self.data, parcel, bool(remind), now)
+            if not changes:
+                self.async_changed(reconcile=False)
+                return
         self._run(update_parcel, parcel_id, dict(changes), now)
 
     @staticmethod

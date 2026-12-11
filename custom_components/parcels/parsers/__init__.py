@@ -92,6 +92,7 @@ from .base import MailMessage, ParseResult, SenderVerdict
 from .carriers._common import NOTE_KINDS_DIFFER
 from .details import add_details
 from .lang import fold
+from .return_window import add_return_window
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -150,9 +151,12 @@ def parse_message(
     except Exception as exc:
         _LOGGER.debug("Parser dispatch failed: %s", type(exc).__name__)
         return ParseResult(parser=PARSER_NONE, kind=MailKind.UNKNOWN, confidence=0.0)
-    return add_details(
+    result = add_details(
         _gate(sort_returns(result, message, tz), message, tz), message, tz
     )
+    if result.parser in carriers.CARRIER_PARSERS:
+        return result
+    return add_return_window(result, message, tz)
 
 
 def sort_returns(

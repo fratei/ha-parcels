@@ -12,6 +12,7 @@ from .const import (
     CONF_ADDRESS,
     CONF_ENTRY_TYPE,
     CONF_EXCLUDED_DEVICES,
+    CONF_MUTED_SHOPS,
     CONF_NOTIFY_PERSONS,
     CONF_OWNER,
     CONF_PARCEL_APP_KEY,
@@ -31,6 +32,7 @@ TO_REDACT = {
     CONF_OWNER,
     CONF_NOTIFY_PERSONS,
     CONF_EXCLUDED_DEVICES,
+    CONF_MUTED_SHOPS,
     CONF_TEST_DEVICE,
     CONF_PARCEL_APP_KEY,
     CONF_PARCEL_APP_OWNER,
@@ -61,6 +63,8 @@ async def async_get_config_entry_diagnostics(
         result["number_reminders"] = reminders.diagnostics() if reminders else None
         alerts = getattr(runtime, "alerts", None)
         result["attention_alerts"] = alerts.diagnostics() if alerts else None
+        notices = getattr(runtime, "notices", None)
+        result["notices"] = notices.diagnostics() if notices else None
         widgets = getattr(runtime, "widgets", None)
         result["widget_reloads"] = widgets.diagnostics() if widgets else None
         tracker = getattr(runtime, "tracker", None)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import timedelta
+import json
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
@@ -16,6 +17,7 @@ from custom_components.parcels.alerts import STATE_KEY, TAG_PREFIX, AttentionAle
 from custom_components.parcels.attention import concerns
 from custom_components.parcels.const import (
     CONF_ATTENTION_ALERTS,
+    CONF_MUTED_SHOPS,
     SIGNAL_DATA_UPDATED,
     MailKind,
     ParcelStatus,
@@ -219,6 +221,24 @@ async def test_no_alert_for_a_window_that_ended_before_its_news(
     assert world.take()[0] == [alert(world, parcel, "Parcel late", message)]
 
 
+async def test_a_muted_shop_alerts_no_one(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A muted shop's late parcel isn't alerted; the page still counts it."""
+    world = await make_world(hass, freezer, **{CONF_MUTED_SHOPS: ["Amazon"]})
+    try:
+        world.env.parcel(eta=on(YESTERDAY), when=at(9, day=YESTERDAY))
+        await world.changed()
+        await world.env.goto(at(8))
+        await world.changed()
+
+        assert world.take() == NOTHING
+        assert world.alerts.diagnostics()["needing_attention"]["late"] == 1
+    finally:
+        await world.alerts.async_stop()
+        await world.notifier.async_stop()
+
+
 async def test_private_parcel_alerts_its_owners_only(world: World) -> None:
     """Alex's private parcel alerts Alex's phones, not Sam's."""
     parcel = world.env.parcel(
@@ -277,6 +297,76 @@ async def test_delay_notice_without_a_date_alert(world: World) -> None:
     assert world.take()[0] == [
         alert(world, parcel, "Parcel delayed", "Amazon is delayed.")
     ]
+
+
+async def test_no_delay_alert_for_a_parcel_out_for_delivery_that_day(
+    world: World,
+) -> None:
+    """Out for delivery, the step back told of the delay: no second sound.
+
+    The delay without a new date puts off the time window.
+    """
+    await world.env.goto(at(9))
+    parcel = world.env.parcel(S.OUT_FOR_DELIVERY, eta=window(13, 14), when=at(9))
+    await world.changed()
+    await world.env.goto(at(11))
+    parcel.events.append(
+        ParcelEvent(
+            time=at(11),
+            source=Source.PARSER,
+            status=S.IN_TRANSIT,
+            kind=MailKind.DELAYED,
+        )
+    )
+    parcel.touch(at(11))
+    await world.changed()
+
+    assert parcel.state.status is S.IN_TRANSIT
+    assert parcel.state.eta == on()
+    assert world.take() == NOTHING
+    found = concerns(parcel, at(11, 1), world.env.host.workdays)
+    assert [(concern.reason, concern.alert) for concern in found] == [
+        ("delayed", False)
+    ]
+
+
+async def test_no_alert_for_a_window_first_seen_once_it_had_ended(
+    world: World,
+) -> None:
+    """An e-mail sent at 09:00 but read at 15:00, as when Home Assistant was off.
+
+    Its Live Activity starts as it's read: the alert would sound a second time.
+    """
+    await world.env.goto(at(15))
+    parcel = world.env.parcel(S.OUT_FOR_DELIVERY, eta=window(13, 14), when=at(9))
+    await world.changed()
+    await world.env.goto(at(16))
+
+    assert world.take() == NOTHING
+    found = concerns(parcel, at(16), world.env.host.workdays)
+    assert [(concern.reason, concern.alert) for concern in found] == [
+        ("window_missed", True)
+    ]
+
+
+async def test_a_window_seen_before_it_ended_is_alerted_after_a_restart(
+    world: World,
+) -> None:
+    """Home Assistant was off as the window ended: the alert comes as it starts."""
+    parcel = world.env.parcel(eta=window(13, 14), when=at(7))
+    await world.changed()
+    await world.env.goto(at(13, 30))
+    await world.alerts.async_stop()
+    world.env.host.data.engine = json.loads(json.dumps(world.env.host.data.engine))
+
+    await world.env.goto(at(15))
+    assert world.env.entry is not None
+    world.alerts = AttentionAlerts(world.env.hass, world.env.entry, world.env.host)  # type: ignore[arg-type]
+    await world.alerts.async_start()
+    await world.env.hass.async_block_till_done()
+
+    message = "Amazon was expected today between 13:00 and 14:00 and hasn't arrived."
+    assert world.take()[0] == [alert(world, parcel, "Delivery window missed", message)]
 
 
 async def test_stuck_parcel_alert(world: World) -> None:

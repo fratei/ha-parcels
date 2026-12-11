@@ -105,6 +105,7 @@ async def async_setup_entry(
             NextDeliverySensor(engine),
             PickupDeadlineSensor(engine),
             ReturnsWaitingSensor(engine),
+            ReturnDeadlineSensor(engine),
             AIQueueSensor(engine),
         ]
     )
@@ -259,6 +260,53 @@ class PickupDeadlineSensor(_ComputedSensor):
             "text": found.text,
             "days_left": (found.day - self._today).days,
             "pickup_point": found.parcel.state.pickup_point,
+            "count": found.count,
+            "parcel": summary.parcel_attributes(found.parcel),
+        }
+
+
+class ReturnDeadlineSensor(_ComputedSensor):
+    """The last day to return the delivered parcel whose window closes first."""
+
+    _attr_device_class = SensorDeviceClass.DATE
+    _unrecorded_attributes = frozenset({"parcel", "text"})
+
+    def __init__(self, engine: ParcelsEngine) -> None:
+        """Initialise the sensor."""
+        super().__init__(engine, "return_deadline")
+        self._deadline: summary.ReturnDeadline | None = None
+        self._today = summary.today()
+
+    @callback
+    def _async_compute(self) -> None:
+        self._today = summary.today()
+        self._deadline = summary.return_deadline(
+            self.engine.data.parcels.values(), self._today
+        )
+
+    @property
+    def native_value(self) -> date | None:
+        """Return the last day."""
+        return self._deadline.window.last_day if self._deadline is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the text, the days left, whether it's typical and the parcel."""
+        found = self._deadline
+        if found is None:
+            return {
+                "text": None,
+                "days_left": None,
+                "typical": None,
+                "report": None,
+                "count": 0,
+                "parcel": None,
+            }
+        return {
+            "text": found.text,
+            "days_left": (found.window.last_day - self._today).days,
+            "typical": found.window.typical,
+            "report": found.window.report,
             "count": found.count,
             "parcel": summary.parcel_attributes(found.parcel),
         }

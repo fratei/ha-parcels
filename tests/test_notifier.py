@@ -35,6 +35,8 @@ from custom_components.parcels.const import (
     CONF_DASHBOARD_PATH,
     CONF_EXCLUDED_DEVICES,
     CONF_ITEM_NAMES,
+    CONF_MUTED_CARRIERS,
+    CONF_MUTED_SHOPS,
     CONF_NOTIFY_PERSONS,
     CONF_PIN_ON_LOCK_SCREEN,
     CONF_TEST_DEVICE,
@@ -820,6 +822,85 @@ async def test_routing(env: Env, hass: HomeAssistant) -> None:
     await env.settle()
     assert iphone.take() == ipad.take() == android.take() == []
     assert mac.calls == excluded.calls == stranger.calls == everyone == []
+
+
+async def test_muted_shops_and_carriers_notify_no_one(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """A muted shop's or carrier's parcels start and notify nothing.
+
+    The persistent notification still lists them, unmuting them brings their
+    activities back, and muting one that runs ends it.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    entry = env.hub(**{CONF_MUTED_SHOPS: ["Amazon.es"], CONF_MUTED_CARRIERS: ["gls"]})
+    amazon = env.parcel(eta=on())
+    gls = env.parcel(eta=on(), merchant="Zalando", carrier="gls")
+    shown = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    await env.start()
+    await env.goto(at(8))
+    assert summary(iphone.take()) == [(tag_of(shown), f"Expected today{SEP}DPD")]
+
+    await env.goto(at(9))
+    env.change(amazon, S.OUT_FOR_DELIVERY, eta=on())
+    env.change(gls, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    assert iphone.take() == ipad.take() == []
+    assert persistent(hass) == lines(
+        "**3 parcels today**",
+        "",
+        f"- Amazon{SEP}DPD{SEP}Out for delivery",
+        f"- Zalando{SEP}GLS{SEP}Out for delivery",
+        f"- Zalando{SEP}DPD{SEP}Expected today",
+        "",
+        f"[Open Parcels]({PATH})",
+    )
+
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_NOTIFY_PERSONS: [ALEX, SAM]}
+    )
+    env.changed()
+    await env.settle()
+    assert sorted(summary(iphone.take())) == sorted(
+        [
+            (tag_of(amazon), f"Out for delivery{SEP}DPD"),
+            (tag_of(gls), f"Out for delivery{SEP}GLS"),
+        ]
+    )
+
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_NOTIFY_PERSONS: [ALEX, SAM], CONF_MUTED_CARRIERS: ["gls"]}
+    )
+    env.changed()
+    await env.settle()
+    assert summary(iphone.take()) == [(tag_of(gls), END)]
+
+
+async def test_a_delay_without_a_day_drops_the_window(env: Env) -> None:
+    """The time window that a delay put off no longer shows."""
+    iphone = env.phone("Alex iPhone", ALEX)
+    env.hub()
+    parcel = env.parcel(eta=window(13, 14), merchant="Zalando", carrier="dpd")
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=window(13, 14), when=at(9))
+    await env.settle()
+    iphone.take()
+
+    await env.goto(at(11))
+    parcel.events.append(
+        ParcelEvent(
+            time=at(11),
+            source=Source.PARSER,
+            status=S.IN_TRANSIT,
+            kind=MailKind.DELAYED,
+        )
+    )
+    parcel.touch(at(11))
+    env.changed()
+    await env.settle()
+    assert summary(iphone.take()) == [(tag_of(parcel), f"Expected today{SEP}DPD")]
 
 
 async def test_phone_registered_again(env: Env, hass: HomeAssistant) -> None:

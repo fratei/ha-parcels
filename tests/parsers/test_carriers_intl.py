@@ -881,6 +881,51 @@ def test_a_weekday_after_a_bare_participle_is_to_come(line: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
+        "Parcel {n}\nDelivered by Monday.",
+        "Parcel {n}: get it delivered by Monday with DPD Predict.",
+        "Paket {n}\nZugestellt bis Montag.",
+        "Encomenda {n}\nEntregue até segunda-feira.",
+        "Parcel: {n}\nDelivery day: Monday\nTime slot: 10:49 - 11:49\nDelivered by: DPD",
+        "Parcel: {n}\nDelivered by: DPD\nDelivery day: Monday",
+    ],
+)
+def test_a_deadline_or_an_agent_label_is_to_come(line: str) -> None:
+    """ "Delivered by Monday" is a deadline, and "Delivered by: DPD" a label
+    of who delivers: Monday is when it's expected.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    assert result.shipments[0].eta is not None
+    assert result.shipments[0].eta.start == date(2026, 12, 7)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} has been delivered.\nDelivered by: DPD",
+        "Parcel: {n}\nDelivered by: DPD today at 14:32",
+        "Sendung {n}\nZugestellt von: DPD am 04.12. um 14:32 Uhr",
+        "Encomenda {n} entregue até às 14:32 de hoje.",
+        "Your parcel {n} was delivered by 3 December.",
+        "Ihre Sendung {n} wurde heute um 14:32 Uhr an Ihre Adresse in Lissabon"
+        " zugestellt.",
+    ],
+)
+def test_a_dated_or_told_delivery_with_by_is_a_delivery(line: str) -> None:
+    """A label of who delivered, dated or under a delivery, a clock after
+    "até", a past date and a delivery to an address in a town stay deliveries.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
         "Your parcel {n} was delivered to Portugal today at 14:32. It is now on its"
         " way to the local delivery depot.",
         "Your parcel {n} was delivered to Portugal today at 14:32.\n\nWhat happens"
@@ -960,6 +1005,10 @@ def test_delivery_in_a_country_to_the_user_stays_delivered(line: str) -> None:
         "Tu envío {n} ha sido entregado al operador local en Portugal hoy a las 14:32.",
         "Votre colis {n} a été livré au transporteur local au Portugal aujourd'hui à"
         " 14h32.",
+        "Ihre Sendung {n} wurde heute um 14:32 Uhr an die Zustellbasis in Lissabon"
+        " zugestellt.",
+        "Ihre Sendung {n} wurde heute um 14:32 Uhr an unseren Partner in Lissabon"
+        " zugestellt.",
     ],
 )
 def test_hand_over_to_a_depot_or_a_local_carrier_is_no_delivery(line: str) -> None:

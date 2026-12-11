@@ -1,0 +1,176 @@
+"""Tests for how long a delivered parcel can still be returned."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+
+import pytest
+
+from custom_components.parcels.const import MailKind, ParcelStatus
+from custom_components.parcels.models import (
+    Origin,
+    Parcel,
+    ParcelEvent,
+    ParcelsData,
+    Source,
+)
+from custom_components.parcels.return_window import (
+    REMINDERS_KEY,
+    ReturnWindow,
+    forget_reminders,
+    has_return_reminder,
+    open_return_window,
+    reminder_since,
+    return_window,
+    set_return_reminder,
+)
+from custom_components.parcels.summary import return_deadline
+
+S = ParcelStatus
+NOW = datetime(2026, 12, 10, 11, 0, tzinfo=UTC)
+DAY = date(2026, 12, 10)
+
+
+def delivered(
+    merchant: str | None = "Zalando",
+    carrier: str | None = "dpd",
+    *,
+    parcel_id: str = "p1",
+    at: datetime = NOW,
+    return_by: date | None = None,
+    return_days: int | None = None,
+    status: ParcelStatus = S.DELIVERED,
+    inferred: bool = False,
+    private: bool = False,
+) -> Parcel:
+    """Return a parcel from one e-mail, delivered at ``at``."""
+    parcel = Parcel(id=parcel_id, created=at, updated=at, private=private)
+    origin_id = f"{parcel_id}-o1"
+    parcel.origins[origin_id] = Origin(
+        id=origin_id,
+        source=Source.PARSER,
+        time=at - timedelta(days=2),
+        merchant=merchant,
+        carrier=carrier,
+        tracking_number=f"TEST{parcel_id}" if carrier else None,
+        return_by=return_by,
+        return_days=return_days,
+    )
+    parcel.events.append(
+        ParcelEvent(
+            time=at,
+            source=Source.PARSER,
+            origin=None if inferred else origin_id,
+            status=status,
+            kind=MailKind.DELIVERED if status is S.DELIVERED else None,
+            inferred=inferred,
+        )
+    )
+    return parcel
+
+
+@pytest.mark.parametrize(
+    ("parcel", "window"),
+    [
+        (delivered(), ReturnWindow(date(2026, 12, 24), True, False, DAY)),
+        (
+            delivered("Amazon.es"),
+            ReturnWindow(date(2027, 1, 9), True, False, DAY),
+        ),
+        (
+            delivered("Vinted"),
+            ReturnWindow(date(2026, 12, 12), True, True, DAY, "Vinted"),
+        ),
+        (
+            delivered(None, "vinted_go"),
+            ReturnWindow(date(2026, 12, 12), True, True, DAY, "Vinted"),
+        ),
+        (
+            delivered(return_by=date(2027, 1, 15)),
+            ReturnWindow(date(2027, 1, 15), False, False, DAY),
+        ),
+        (
+            delivered("Amazon", return_days=100),
+            ReturnWindow(date(2027, 3, 20), False, False, DAY),
+        ),
+        (delivered(None), None),
+        (delivered(status=S.IN_TRANSIT), None),
+        (delivered(inferred=True), None),
+    ],
+    ids=[
+        "typical",
+        "amazon",
+        "vinted",
+        "vinted-go",
+        "e-mail-day",
+        "e-mail-days",
+        "no-shop",
+        "on-its-way",
+        "inferred",
+    ],
+)
+def test_return_window(parcel: Parcel, window: ReturnWindow | None) -> None:
+    """The shop's e-mail decides; else a typical window for the shop."""
+    assert return_window(parcel) == window
+
+
+def test_a_window_shows_until_its_last_day() -> None:
+    """Open on its last day, gone the day after."""
+    parcel = delivered()
+    assert open_return_window(parcel, date(2026, 12, 24)) is not None
+    assert open_return_window(parcel, date(2026, 12, 25)) is None
+
+
+def test_a_reminder_follows_the_parcels_e_mails() -> None:
+    """Turned on for a parcel, it stays with its e-mails when they join another."""
+    data = ParcelsData()
+    first, second = delivered(), delivered("IKEA", parcel_id="p2")
+    data.parcels = {first.id: first, second.id: second}
+    set_return_reminder(data, first, True, NOW)
+    assert has_return_reminder(data, first)
+    assert not has_return_reminder(data, second)
+
+    second.origins.update(first.origins)
+    del data.parcels[first.id]
+    assert reminder_since(data, second) == NOW
+    set_return_reminder(data, second, True, NOW + timedelta(hours=1))
+    assert reminder_since(data, second) == NOW
+
+    forget_reminders(data, data.parcels.values())
+    assert set(data.engine[REMINDERS_KEY]) == {"p1-o1", "p2-o1"}
+    set_return_reminder(data, second, False, NOW)
+    assert not has_return_reminder(data, second)
+    assert REMINDERS_KEY not in data.engine
+
+
+def test_forgotten_with_the_e_mails() -> None:
+    """A reminder of an e-mail no parcel holds is forgotten."""
+    data = ParcelsData()
+    parcel = delivered()
+    set_return_reminder(data, parcel, True, NOW)
+    forget_reminders(data, [])
+    assert REMINDERS_KEY not in data.engine
+
+
+def test_return_deadline_is_the_soonest() -> None:
+    """The window closing first counts; archived parcels too, private ones not."""
+    soon = delivered(parcel_id="p1", at=NOW - timedelta(days=12))
+    soon.archived = NOW - timedelta(days=1)
+    later = delivered("Amazon", parcel_id="p2")
+    hidden = delivered(
+        "Secret", parcel_id="p3", at=NOW - timedelta(days=13), private=True
+    )
+    closed = delivered("Old", parcel_id="p4", at=NOW - timedelta(days=20))
+
+    found = return_deadline([later, soon, hidden, closed], DAY)
+    assert found is not None
+    assert found.parcel is soon
+    assert found.window.last_day == date(2026, 12, 12)
+    assert found.count == 2
+    assert found.text == "Zalando, returns until Sat 12 Dec (typical)"
+    assert return_deadline([hidden, closed], DAY) is None
+
+    vinted = delivered("Vinted", parcel_id="p5")
+    found = return_deadline([vinted], DAY)
+    assert found is not None
+    assert found.text == "Vinted, report a problem by Sat 12 Dec"

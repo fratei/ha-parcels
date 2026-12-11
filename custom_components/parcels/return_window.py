@@ -1,0 +1,186 @@
+"""How long a delivered parcel can still be returned (see issue #2).
+
+The last day to return a parcel counts from its delivery day:
+
+- the shop's own e-mail decides when it says so: a last day ("Free
+  returns until 30 December") or a number of days ("You have 30 days to
+  return it"), read by :mod:`.parsers.return_window`;
+- else a typical window for the shop, marked typical: 30 days at Amazon,
+  14 days elsewhere, the EU's minimum for buying online. The shop's own
+  terms win; Parcels shows typical values, not advice;
+- a Vinted purchase has no return window but a last day to report a
+  problem with the item: 2 days after its delivery.
+
+Only parcels delivered on a known day count, not deliveries Parcels only
+inferred, and only those with a shop: a parcel known only by its carrier
+may be no purchase. A window shows while it's open, until its last day.
+
+A return reminder, which the user turns on for a parcel, is kept with the
+engine data by the IDs of the parcel's e-mails (its origins), with when it
+was turned on, so it stays with the parcel when it joins others.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any, Final
+
+from .const import ParcelStatus
+from .models import (
+    Parcel,
+    ParcelsData,
+    dt_from_str,
+    dt_to_str,
+    local_date,
+    merchant_key,
+)
+
+S = ParcelStatus
+
+TYPICAL_DAYS: Final = 14
+TYPICAL_DAYS_BY_SHOP: Final[dict[str, int]] = {"amazon": 30}
+# A marketplace's days to report a problem with an item, from its delivery,
+# and its name. Vinted is no parcel's shop (see derive_state): its e-mails,
+# its sender or its own carrier tell the parcel was bought there.
+REPORT_DAYS_BY_SHOP: Final[dict[str, int]] = {"vinted": 2}
+MARKETPLACE_NAMES: Final[dict[str, str]] = {"vinted": "Vinted"}
+REPORT_CARRIERS: Final[dict[str, str]] = {"vinted_go": "vinted"}
+REMINDERS_KEY: Final = "return_reminders"
+# The field of the update action that turns a parcel's reminder on or off.
+RETURN_REMINDER: Final = "return_reminder"
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnWindow:
+    """The last day to return a delivered parcel, or to report a problem."""
+
+    last_day: date
+    # Not from the shop's e-mail: a typical window for the shop.
+    typical: bool
+    # A marketplace's last day to report a problem, not to return it.
+    report: bool
+    delivered: date
+    # The marketplace's name, for a last day to report a problem.
+    marketplace: str | None = None
+
+
+def return_window(parcel: Parcel) -> ReturnWindow | None:
+    """Return a delivered parcel's return window, open or not, or None."""
+    state = parcel.state
+    if (
+        state.status is not S.DELIVERED
+        or state.inferred
+        or state.delivered_at is None
+        or state.delivered_undated
+    ):
+        return None
+    day = local_date(state.delivered_at)
+    origins = sorted(parcel.origins.values(), key=lambda origin: origin.time)
+    if until := next((o.return_by for o in reversed(origins) if o.return_by), None):
+        return ReturnWindow(until, typical=False, report=False, delivered=day)
+    if days := next((o.return_days for o in reversed(origins) if o.return_days), None):
+        return ReturnWindow(
+            day + timedelta(days=days), typical=False, report=False, delivered=day
+        )
+    shop = merchant_key(state.merchant) or _marketplace(parcel)
+    if not shop:
+        return None
+    if (report := REPORT_DAYS_BY_SHOP.get(shop)) is not None:
+        return ReturnWindow(
+            day + timedelta(days=report),
+            typical=True,
+            report=True,
+            delivered=day,
+            marketplace=MARKETPLACE_NAMES.get(shop),
+        )
+    days = TYPICAL_DAYS_BY_SHOP.get(shop, TYPICAL_DAYS)
+    return ReturnWindow(
+        day + timedelta(days=days), typical=True, report=False, delivered=day
+    )
+
+
+def _marketplace(parcel: Parcel) -> str:
+    """Return the marketplace a parcel without a shop was bought on, or ""."""
+    if found := REPORT_CARRIERS.get(parcel.state.carrier or ""):
+        return found
+    for origin in parcel.origins.values():
+        for name in (origin.merchant, origin.label):
+            if (key := merchant_key(name)) in REPORT_DAYS_BY_SHOP:
+                return key
+    return ""
+
+
+def open_return_window(parcel: Parcel, today: date) -> ReturnWindow | None:
+    """Return a parcel's return window while it's open, until its last day."""
+    window = return_window(parcel)
+    return window if window is not None and window.last_day >= today else None
+
+
+def return_window_json(window: ReturnWindow) -> dict[str, Any]:
+    """Return a return window as the page shows it."""
+    return {
+        "last_day": window.last_day.isoformat(),
+        "typical": window.typical,
+        "report": window.report,
+    }
+
+
+def _reminded(data: ParcelsData) -> dict[str, datetime]:
+    """Return when each e-mail's return reminder was turned on."""
+    stored = data.engine.get(REMINDERS_KEY)
+    if not isinstance(stored, dict):
+        return {}
+    return {
+        origin_id: when
+        for origin_id, value in stored.items()
+        if isinstance(origin_id, str) and (when := dt_from_str(value)) is not None
+    }
+
+
+def reminder_since(data: ParcelsData, parcel: Parcel) -> datetime | None:
+    """Return when a parcel's return reminder was turned on, or None when off."""
+    reminded = _reminded(data)
+    return min(
+        (reminded[origin_id] for origin_id in parcel.origins if origin_id in reminded),
+        default=None,
+    )
+
+
+def has_return_reminder(data: ParcelsData, parcel: Parcel) -> bool:
+    """Return True when the user asked to be reminded of a parcel's window."""
+    return reminder_since(data, parcel) is not None
+
+
+def set_return_reminder(
+    data: ParcelsData, parcel: Parcel, remind: bool, now: datetime
+) -> None:
+    """Turn a parcel's return reminder on or off."""
+    reminded = _reminded(data)
+    if remind:
+        since = reminder_since(data, parcel) or now
+        reminded.update(dict.fromkeys(parcel.origins, since))
+    else:
+        for origin_id in parcel.origins:
+            reminded.pop(origin_id, None)
+    _store(data, reminded)
+
+
+def forget_reminders(data: ParcelsData, parcels: Iterable[Parcel]) -> None:
+    """Forget the reminders of e-mails no parcel holds any more."""
+    reminded = _reminded(data)
+    if not reminded:
+        return
+    held = {origin_id for parcel in parcels for origin_id in parcel.origins}
+    if any(origin_id not in held for origin_id in reminded):
+        _store(data, {key: value for key, value in reminded.items() if key in held})
+
+
+def _store(data: ParcelsData, reminded: dict[str, datetime]) -> None:
+    if reminded:
+        data.engine[REMINDERS_KEY] = {
+            origin_id: dt_to_str(when) for origin_id, when in sorted(reminded.items())
+        }
+    else:
+        data.engine.pop(REMINDERS_KEY, None)

@@ -266,6 +266,23 @@ describe("normalizeParcel", () => {
     assert.deepEqual(normalizeParcel(JSON.parse(JSON.stringify(parcel))), parcel);
   });
 
+  test("reads a return window and its reminder defensively", () => {
+    const good = { last_day: "2026-07-30", typical: true, report: false };
+    const parcel = normalizeParcel({ id: "p1", return_window: good, return_reminder: true });
+    assert.deepEqual(parcel?.return_window, good);
+    assert.equal(parcel?.return_reminder, true);
+    assert.deepEqual(normalizeParcel({ id: "p1", return_window: { last_day: "2026-07-30" } })?.return_window, {
+      last_day: "2026-07-30",
+      typical: false,
+      report: false,
+    });
+    for (const bad of [{ last_day: "soon" }, { typical: true }, "2026-07-30", null]) {
+      const read = normalizeParcel({ id: "p1", return_window: bad, return_reminder: "yes" });
+      assert.equal(read?.return_window, null);
+      assert.equal(read?.return_reminder, false);
+    }
+  });
+
   test("reads why a parcel needs attention, and its estimate, defensively", () => {
     const parcel = normalizeParcel({
       id: "p1",

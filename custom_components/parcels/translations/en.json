@@ -58,6 +58,10 @@
           "parcel_app_postcode": "Delivery postcode",
           "pin_on_lock_screen": "Show delivery PINs on the lock screen",
           "attention_alerts": "Alerts for parcels that need attention",
+          "heads_up": "Heads-up the evening before",
+          "heads_up_time": "Heads-up time",
+          "muted_shops": "Muted shops",
+          "muted_carriers": "Muted carriers",
           "purge_days": "Delete delivered parcels after",
           "seventeentrack": "Live status from 17TRACK",
           "start_time": "Start time",
@@ -82,6 +86,10 @@
           "parcel_app_postcode": "Sent only for carriers that Parcel can't follow without it, such as Paack. In Portugal, NNNN-NNN.",
           "pin_on_lock_screen": "While a parcel is out for delivery or ready for pickup, its iPhone Live Activity shows the delivery PIN or pickup code. Anyone who can see the phone can read it.",
           "attention_alerts": "A phone notification when a parcel is late, has had no news for some working days, missed its delivery window or is delayed: once per change, between the start time and the cut-off, while phone notifications are on. Private parcels alert their owners only.",
+          "heads_up": "A phone notification listing tomorrow's deliveries that have an expected day from their shop or carrier, not estimates: once per evening, while phone notifications are on. Private parcels go to their owners only.",
+          "heads_up_time": "When the heads-up goes, between the start time and the cut-off. If nothing is expected tomorrow by then, it goes once the first delivery for tomorrow is known, until the cut-off.",
+          "muted_shops": "Their parcels get no phone notifications: no Live Activity, notification, alert or heads-up. The page, the sensors and the persistent notification still show them. Type a shop's name if it isn't listed.",
+          "muted_carriers": "Their parcels get no phone notifications: no Live Activity, notification, alert or heads-up. The page, the sensors and the persistent notification still show them.",
           "purge_days": "Days after delivery. Must be more than the archive period.",
           "seventeentrack": "Sends tracking numbers, never item names or e-mails, to the 17TRACK integration.",
           "start_time": "Live Activities for parcels expected today, and for the day's return pickups, start at this time.",
@@ -117,6 +125,7 @@
       "ai_unknown": "This AI task couldn't be checked. Only local Ollama models on the Home Assistant host are accepted.",
       "ai_unresolvable": "The address of this Ollama server couldn't be checked. Use an Ollama server on the Home Assistant host.",
       "cutoff_before_start": "The cut-off time must be later than the start time, or 00:00 for midnight.",
+      "heads_up_outside_day": "The heads-up time must be between the start time and the cut-off.",
       "no_folders": "Choose at least one folder.",
       "parcel_app_key_invalid": "This doesn't look like a Parcel API key. Copy it from web.parcelapp.net.",
       "parcel_app_key_refused": "Parcel refused this key. Check it at web.parcelapp.net, and that the Parcel account has Premium.",
@@ -211,6 +220,9 @@
       },
       "pickup_deadline": {
         "name": "Pickup deadline"
+      },
+      "return_deadline": {
+        "name": "Return deadline"
       },
       "returns_waiting": {
         "name": "Returns waiting",
@@ -458,6 +470,10 @@
         "confirm_delivery": {
           "name": "Keep delivery",
           "description": "Keep the delivery that Parcels inferred for this parcel, which removes the undo option."
+        },
+        "return_reminder": {
+          "name": "Return reminder",
+          "description": "Remind the phones two days before the parcel's return window closes, or before the last day to report a problem with a Vinted item."
         }
       }
     },

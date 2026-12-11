@@ -332,6 +332,36 @@ async def test_next_delivery_and_pickup_deadline(
     assert PICKUP_POINT not in states
 
 
+async def test_return_deadline(
+    hass: HomeAssistant, engine: ParcelsEngine, freezer: FrozenDateTimeFactory
+) -> None:
+    """The last day to return the delivered parcel whose window closes first.
+
+    A parcel known only by its carrier may be no purchase: none until it has
+    a shop, then 14 days from its delivery, typical.
+    """
+    assert get(hass, "sensor.parcels_return_deadline").state == "unknown"
+
+    freezer.tick()
+    engine.update(parcel_with(engine, DELIVERED).id, {"merchant": "Fnac"})
+    await hass.async_block_till_done()
+
+    state = get(hass, "sensor.parcels_return_deadline")
+    assert state.state == "2026-12-01"
+    assert state.attributes["device_class"] == "date"
+    assert {
+        key: state.attributes[key]
+        for key in ("text", "days_left", "typical", "report", "count")
+    } == {
+        "text": "Fnac, returns until Tue 1 Dec (typical)",
+        "days_left": 14,
+        "typical": True,
+        "report": False,
+        "count": 1,
+    }
+    assert state.attributes["parcel"]["tracking_number"] == DELIVERED
+
+
 async def test_next_delivery_lists_not_recorded(
     hass: HomeAssistant, engine: ParcelsEngine
 ) -> None:
@@ -340,6 +370,7 @@ async def test_next_delivery_lists_not_recorded(
         ("sensor.parcels_next_delivery", {"parcel", "text"}),
         ("sensor.parcels_pickup_deadline", {"parcel", "text", "pickup_point"}),
         ("sensor.parcels_returns_waiting", {"returns"}),
+        ("sensor.parcels_return_deadline", {"parcel", "text"}),
     ):
         state = get(hass, entity_id)
         event = Event(

@@ -614,6 +614,10 @@ class Origin:
     # without a tracking number; kept only while the parcel awaits one (see
     # reminders.py).
     order_link: str | None = None
+    # What the shop's e-mail says of returns (see parsers.return_window): the
+    # last day to return the order, or the days from its delivery.
+    return_by: date | None = None
+    return_days: int | None = None
 
     @property
     def added_by_hand(self) -> bool:
@@ -655,6 +659,8 @@ class Origin:
                 "by_reference": self.by_reference,
                 "by_order": self.by_order,
                 "order_link": self.order_link,
+                "return_by": self.return_by.isoformat() if self.return_by else None,
+                "return_days": self.return_days,
             }
         ) | {
             # Keep explicit clears of manual origins.
@@ -692,6 +698,10 @@ class Origin:
             by_order=bool(data.get("by_order", False)),
             order_link=link
             if isinstance(link := data.get("order_link"), str) and link
+            else None,
+            return_by=date_from_str(data.get("return_by")),
+            return_days=days
+            if isinstance(days := data.get("return_days"), int) and days > 0
             else None,
         )
 
@@ -1830,6 +1840,14 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
                 # The days to collect it at the point it left.
                 eta, eta_source, eta_strong, eta_pickup = None, None, False, False
                 eta_relayed = False
+            if (
+                event.kind is MailKind.DELAYED
+                and event.eta is None
+                and eta is not None
+                and (eta.window_start is not None or eta.window_end is not None)
+            ):
+                # A delay without a new date puts off the time window.
+                eta = Eta(start=eta.start, end=eta.end)
             event_eta = event.eta
             if (
                 event_eta is None

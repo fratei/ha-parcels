@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from datetime import UTC, datetime
 from http import HTTPStatus
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -32,6 +34,7 @@ from custom_components.parcels.ai import safety
 from custom_components.parcels.ai.safety import AICheck
 from custom_components.parcels.config_flow import HUB_DEFAULTS, mailbox_defaults
 from custom_components.parcels.const import DOMAIN
+from custom_components.parcels.models import Origin, Parcel, ParcelsData, Source
 
 MICROSOFT_CLIENT_ID = "00000000-0000-0000-0000-000000000000"
 GOOGLE_CLIENT_ID = "1234-abc.apps.googleusercontent.com"
@@ -63,6 +66,8 @@ STRINGS = json.loads(
     )
 )
 
+NOW = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+
 HUB_INPUT: dict[str, Any] = {
     "notify_persons": ["person.alex"],
     "excluded_devices": ["shared-tablet-device-id"],
@@ -72,6 +77,10 @@ HUB_INPUT: dict[str, Any] = {
     "item_names_on_lock_screen": True,
     "pin_on_lock_screen": True,
     "attention_alerts": True,
+    "heads_up": True,
+    "heads_up_time": "19:30:00",
+    "muted_shops": ["Example Shop"],
+    "muted_carriers": ["dpd"],
     "seventeentrack": False,
     "test_mode": False,
     "archive_days": 7,
@@ -523,6 +532,8 @@ async def test_hub_options(
         ({"test_mode": True}, {"test_device": "test_device_required"}),
         ({"cutoff_time": "07:30:00"}, {"cutoff_time": "cutoff_before_start"}),
         ({"archive_days": 30}, {"purge_days": "purge_before_archive"}),
+        ({"heads_up_time": "21:00:00"}, {"heads_up_time": "heads_up_outside_day"}),
+        ({"heads_up_time": "07:00:00"}, {"heads_up_time": "heads_up_outside_day"}),
     ],
 )
 async def test_hub_options_errors(
@@ -543,6 +554,51 @@ async def test_hub_options_errors(
     assert hub_entry.options == HUB_DEFAULTS
 
 
+async def test_hub_options_heads_up_and_muting(
+    hass: HomeAssistant, hub_entry: MockConfigEntry
+) -> None:
+    """Muted names are cleaned up; the hidden heads-up time stays as it was.
+
+    The shops offered are those of the parcels Parcels holds, not private
+    ones, and those already muted.
+    """
+    shared = Parcel(id="p_shared", created=NOW, updated=NOW)
+    shared.origins["o1"] = Origin(
+        id="o1", source=Source.PARSER, time=NOW, merchant="Zalando"
+    )
+    hidden = Parcel(id="p_private", created=NOW, updated=NOW, private=True)
+    hidden.origins["o2"] = Origin(
+        id="o2", source=Source.PARSER, time=NOW, merchant="Secret Shop"
+    )
+    data = ParcelsData()
+    data.parcels = {shared.id: shared, hidden.id: hidden}
+    hub_entry.runtime_data = SimpleNamespace(data=data)
+    hass.config_entries.async_update_entry(
+        hub_entry, options=HUB_DEFAULTS | {"muted_shops": ["Old Shop"]}
+    )
+
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    fields = {str(key): value for key, value in result["data_schema"].schema.items()}
+    assert fields["muted_shops"].config["options"] == ["Old Shop", "Zalando"]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {key: value for key, value in HUB_INPUT.items() if key != "heads_up_time"}
+        | {
+            "heads_up": False,
+            "muted_shops": [" Zalando ", "zalando", ""],
+            "muted_carriers": ["gls"],
+        },
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert hub_entry.options["heads_up"] is False
+    assert hub_entry.options["heads_up_time"] == "19:00:00"
+    assert hub_entry.options["muted_shops"] == ["Zalando"]
+    assert hub_entry.options["muted_carriers"] == ["gls"]
+
+
 @pytest.mark.parametrize("start", ["08:00:00", "00:00:00", "23:30:00"])
 async def test_hub_options_accept_a_midnight_cutoff(
     hass: HomeAssistant, hub_entry: MockConfigEntry, start: str
@@ -551,7 +607,8 @@ async def test_hub_options_accept_a_midnight_cutoff(
     result = await hass.config_entries.options.async_init(hub_entry.entry_id)
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        HUB_INPUT | {"start_time": start, "cutoff_time": "00:00:00"},
+        HUB_INPUT
+        | {"start_time": start, "cutoff_time": "00:00:00", "heads_up_time": start},
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY, result.get("errors")

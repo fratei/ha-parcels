@@ -28,6 +28,7 @@ import type {
   PickupRule,
   RetryResult,
   ReturnEmail,
+  ReturnWindow,
   ReviewItem,
   SenderChecks,
   Settings,
@@ -160,6 +161,17 @@ function estimate(raw: unknown): Estimate | null {
   return { start, end, low, high, samples: count(raw.samples), basis, scope };
 }
 
+function returnWindow(raw: unknown): ReturnWindow | null {
+  if (!isObj(raw)) {
+    return null;
+  }
+  const lastDay = day(raw.last_day);
+  if (!lastDay) {
+    return null;
+  }
+  return { last_day: lastDay, typical: raw.typical === true, report: raw.report === true };
+}
+
 function sender(raw: unknown): ParcelSender | null {
   if (!isObj(raw)) {
     return null;
@@ -238,6 +250,8 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     order_link: safeHttpsUrl(raw.order_link),
     attention: list(raw.attention, concern),
     estimate: estimate(raw.estimate),
+    return_window: returnWindow(raw.return_window),
+    return_reminder: raw.return_reminder === true,
   };
 }
 

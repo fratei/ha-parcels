@@ -55,6 +55,8 @@ export function makeParcel(overrides: Partial<Parcel> = {}): Parcel {
     order_link: null,
     attention: [],
     estimate: null,
+    return_window: null,
+    return_reminder: false,
     ...overrides,
   };
 }

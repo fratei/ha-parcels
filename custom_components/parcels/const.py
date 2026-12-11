@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.2.0"
+VERSION: Final = "0.2.1"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1
@@ -62,6 +62,12 @@ CONF_PARCEL_APP_POSTCODE: Final = "parcel_app_postcode"
 CONF_PARCEL_APP_IMPORT: Final = "parcel_app_import"
 # Phone alerts for parcels that need attention (see alerts.py): off by default.
 CONF_ATTENTION_ALERTS: Final = "attention_alerts"
+# Shops (names) and carriers (codes) whose parcels don't notify (see muting.py).
+CONF_MUTED_SHOPS: Final = "muted_shops"
+CONF_MUTED_CARRIERS: Final = "muted_carriers"
+# A heads-up the evening before a delivery (see notices.py): off by default.
+CONF_HEADS_UP: Final = "heads_up"
+CONF_HEADS_UP_TIME: Final = "heads_up_time"
 
 DEFAULT_START_TIME: Final = "08:00:00"
 DEFAULT_CUTOFF_TIME: Final = "22:00:00"
@@ -73,6 +79,8 @@ DEFAULT_SEVENTEENTRACK: Final = True
 DEFAULT_ITEM_NAMES: Final = False
 DEFAULT_PIN_ON_LOCK_SCREEN: Final = False
 DEFAULT_ATTENTION_ALERTS: Final = False
+DEFAULT_HEADS_UP: Final = False
+DEFAULT_HEADS_UP_TIME: Final = "19:00:00"
 DEFAULT_PARCEL_APP_ADD: Final = True
 DEFAULT_PARCEL_APP_EVERYONE: Final = False
 DEFAULT_PARCEL_APP_IMPORT: Final = True

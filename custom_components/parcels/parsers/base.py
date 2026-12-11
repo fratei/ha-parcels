@@ -174,6 +174,10 @@ class ParsedShipment:
     collect_by: date | None = None
     next_attempt: date | None = None
     left_at: LeftAt | None = None
+    # Read by parsers.return_window from a shop's e-mail: the last day to
+    # return the order, or the days to return it in from its delivery.
+    return_by: date | None = None
+    return_days: int | None = None
 
 
 def shipment_key(shipment_id: str, package_index: int | None = None) -> str:

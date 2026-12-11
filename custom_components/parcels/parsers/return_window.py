@@ -1,0 +1,151 @@
+"""How long a shop takes returns, read from its e-mails.
+
+``find_return_window`` reads the 7 languages of the parsers:
+
+- a last day: "Free returns until 30 December", "Pode devolver até
+  30/12", "Rückgabe bis 30.12.2026", "Retour possible jusqu'au 30/12",
+  "Reso gratuito entro il 30/12", "Retourneren kan tot 30-12-2026";
+- or a number of days, counted from the delivery: "You have 30 days to
+  return it", "30 dias para devolver", "30 Tage Rückgaberecht", "Retour
+  sous 30 jours", "Reso entro 30 giorni", "30 dagen bedenktijd".
+
+A refund's or a pickup point's deadline isn't a return window ("Refunds
+within 14 days", "returned to the sender if not collected by 30/12"), and
+neither is a date before the e-mail's day or more than ``MAX_RETURN_DAYS``
+after it, nor a number of days outside ``MIN_DAYS``..``MAX_DAYS``. Never
+raises.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, tzinfo
+import logging
+import re
+
+from ..const import MailKind
+from .base import MailMessage, ParseResult
+from .eta import MAX_FIND_CHARS, located_date_expressions
+from .lang import fold, fold_aligned
+
+_LOGGER = logging.getLogger(__name__)
+
+MAX_RETURN_DAYS = 120
+MIN_DAYS = 7
+MAX_DAYS = 365
+# How far before a date its return words may stand, on its line.
+BEFORE_CHARS = 80
+
+# A return word, then within a few words what makes a last day of it.
+_RETURN = (
+    r"(?:returns?|return it|send (?:it )?back|devol\w*|devolve-?\w*"
+    r"|ruckgabe\w*|rucksend\w*|zurucksend\w*|zuruckgeb\w*|zuruck\w*"
+    r"|retour\w*|retourner\w*|renvoy\w*|restitu\w*|reso|resi)"
+)
+_RETURN_BY_RE = re.compile(
+    r"(?<![a-z])" + _RETURN + r"(?:\W+[\w'-]+){0,5}?\W+"
+    r"(?:by|until|till|through|before|ate|hasta|antes de|bis|spatestens"
+    r"|jusqu'?(?:au|a)?|avant(?: le)?|entro(?: il)?|tot(?: en met)?|uiterlijk"
+    r"|deadline|prazo|plazo|frist|termijn|date limite|termine|closes|ends)"
+    r"(?:\W+[\w'-]+){0,2}?\W*$"
+)
+# Other deadlines near a return word.
+_NOT_RETURN_RE = re.compile(
+    r"(?<![a-z])(?:refund\w*|reembols\w*|erstatt\w*|rembours\w*|rimbors\w*"
+    r"|terugbetal\w*|returned to|devolvid[oa] ao|devuelto al|zuruckgesendet"
+    r"|retourne a|restituito al|teruggestuurd|if not collected|se nao for levantad"
+    r"|si no se recoge|nicht abgeholt|non retire|non ritirat|niet opgehaald"
+    r"|collect|levant|recog|abhol|ritir|ophal|afhal"
+    r"|process\w*|tratamos|procesa\w*|bearbeit\w*|traitons|elabor\w*|verwerk\w*)"
+)
+_DAYS = r"(\d{1,3})\s*-?\s*(?:days?|dias?|tage[ns]?|jours?|giorni|dagen)"
+_DAYS_RES = (
+    # "30 days to return", "30 Tage Rückgaberecht", "30 dagen bedenktijd".
+    re.compile(
+        r"(?<![\d.,])"
+        + _DAYS
+        + r"(?:\W+[\w'-]+){0,3}?\W+(?:"
+        + _RETURN
+        + r"|bedenktijd|widerrufsrecht|rucktrittsrecht)"
+    ),
+    # "return it within 30 days", "Rückgabe innerhalb von 30 Tagen".
+    re.compile(
+        r"(?<![a-z])" + _RETURN + r"(?:\W+[\w'-]+){0,5}?\W+"
+        r"(?:within|in|em|en|dentro de|durante|innerhalb(?: von)?|binnen|sous|entro"
+        r"|nel giro di|up to|ate)\s+(?:de\s+)?" + _DAYS
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnWindow:
+    """What an e-mail says of returns: a last day, or days from delivery."""
+
+    until: date | None = None
+    days: int | None = None
+
+
+def find_return_window(
+    text: str, reference: datetime, tz: tzinfo, lang: str | None = None
+) -> ReturnWindow | None:
+    """Return the return window an e-mail states, or None. Never raises."""
+    try:
+        return _find(text[:MAX_FIND_CHARS], reference, tz, lang)
+    except Exception as exc:
+        _LOGGER.debug("Return window check failed: %s", type(exc).__name__)
+        return None
+
+
+def _find(
+    text: str, reference: datetime, tz: tzinfo, lang: str | None
+) -> ReturnWindow | None:
+    folded = fold_aligned(text)
+    ref = reference.astimezone(tz).date()
+    for found, start, _end in located_date_expressions(text, reference, tz, lang):
+        if not ref < found.end <= ref + timedelta(days=MAX_RETURN_DAYS):
+            continue
+        line = folded[max(0, start - BEFORE_CHARS) : start].rsplit("\n", 1)[-1]
+        sentence = re.split(r"[.!?;]\s", line)[-1]
+        if _RETURN_BY_RE.search(sentence) and not _NOT_RETURN_RE.search(sentence):
+            return ReturnWindow(until=found.end)
+    plain = fold(text)
+    for sentence in re.split(r"[.!?;\n]+", plain):
+        if _NOT_RETURN_RE.search(sentence):
+            continue
+        for regex in _DAYS_RES:
+            if (match := regex.search(sentence)) is None:
+                continue
+            days = int(match.group(1))
+            if MIN_DAYS <= days <= MAX_DAYS:
+                return ReturnWindow(days=days)
+    return None
+
+
+# Kinds whose e-mails tell of a pickup point's deadline, not of returns.
+_PICKUP_KINDS = frozenset({MailKind.READY_FOR_PICKUP, MailKind.ATTEMPTED})
+
+
+def add_return_window(
+    result: ParseResult, message: MailMessage, tz: tzinfo
+) -> ParseResult:
+    """Add the e-mail's return window to each shipment of a shop's result.
+
+    A pickup notice's or a missed attempt's e-mail is left alone. Never
+    raises.
+    """
+    if not result.is_parcel or not result.shipments:
+        return result
+    kinds = {shipment.kind or result.kind for shipment in result.shipments}
+    if kinds & _PICKUP_KINDS:
+        return result
+    lang = result.language or message.language
+    window = find_return_window(message.text, message.date, tz, lang)
+    if window is None:
+        return result
+    return replace(
+        result,
+        shipments=[
+            replace(shipment, return_by=window.until, return_days=window.days)
+            for shipment in result.shipments
+        ],
+    )

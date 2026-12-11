@@ -107,6 +107,20 @@ export interface Estimate {
   scope: "shop_carrier" | "carrier" | "shop";
 }
 
+/**
+ * How long a delivered parcel can be returned: the shop's own e-mail's last
+ * day, else a typical one for the shop; a Vinted item's last day to report
+ * a problem instead.
+ */
+export interface ReturnWindow {
+  /** The last day, "YYYY-MM-DD", today at the earliest. */
+  last_day: string;
+  /** Not from the shop's e-mail: typical for the shop. */
+  typical: boolean;
+  /** The last day to report a problem with the item, not to return it. */
+  report: boolean;
+}
+
 export interface Parcel {
   id: string;
   merchant: string | null;
@@ -215,6 +229,10 @@ export interface Parcel {
   attention: Concern[];
   /** When it may arrive, while it has no expected day; null without one or when restricted. */
   estimate: Estimate | null;
+  /** Until when it can be returned, while that's open; null otherwise or when restricted. */
+  return_window: ReturnWindow | null;
+  /** The phones are reminded before the return window closes; false when restricted. */
+  return_reminder: boolean;
 }
 
 /** What the parser or the AI read from an e-mail; also the shape of accept overrides. */

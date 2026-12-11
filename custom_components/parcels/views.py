@@ -73,6 +73,12 @@ from .models import (
 )
 from .parsers.senders import is_free_mail, lookup, organizational_domain
 from .parsers.tracking import tracking_url
+from .return_window import (
+    ReturnWindow,
+    has_return_reminder,
+    open_return_window,
+    return_window_json,
+)
 
 if TYPE_CHECKING:
     from .engine import ParcelsEngine
@@ -311,6 +317,8 @@ def parcel_json(
     code: bool = False,
     attention: Iterable[Concern] = (),
     estimate: Estimate | None = None,
+    return_window: ReturnWindow | None = None,
+    return_reminder: bool = False,
 ) -> dict[str, Any]:
     """Return a parcel as the page shows it.
 
@@ -393,6 +401,13 @@ def parcel_json(
             if not restricted or concern.reason in _PUBLIC_REASONS
         ],
         "estimate": estimate_json(estimate) if estimate and not restricted else None,
+        # How long it can still be returned (see return_window.py).
+        "return_window": (
+            return_window_json(return_window)
+            if return_window and not restricted
+            else None
+        ),
+        "return_reminder": return_reminder and not restricted,
         "restricted": restricted,
     }
     if restricted:
@@ -738,6 +753,8 @@ def snapshot(engine: ParcelsEngine, viewer: Viewer) -> dict[str, Any]:
                 code=not parcel.state.terminal,
                 attention=concerns(parcel, now, engine.workdays),
                 estimate=estimator.estimate(parcel, today),
+                return_window=open_return_window(parcel, today),
+                return_reminder=has_return_reminder(data, parcel),
             )
             for parcel in data.parcels.values()
         ],
@@ -865,6 +882,8 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
             estimate=Estimator(data.parcels.values(), engine.workdays).estimate(
                 parcel, local_date(now)
             ),
+            return_window=open_return_window(parcel, local_date(now)),
+            return_reminder=has_return_reminder(data, parcel),
         ),
         "timeline": timeline,
         "orders": orders,
