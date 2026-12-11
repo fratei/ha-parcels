@@ -1641,11 +1641,11 @@ return pickups and [return reminders](#return-windows) still go. A parcel's
 shop is the one Parcels shows for it; a marketplace seller counts too.
 
 Unmuting brings back what's current, not what the parcel got while muted.
-On iPads and Android phones its notification comes back quietly with its
-latest news, though Android may still sound once: it holds back the sound
-only of a notification that still shows. On iPhones, a parcel of today
-starts its Live Activity again with its usual sound, as iOS can't start one
-silently. An alert comes only for a concern that's still fresh, once.
+A parcel the phones already knew comes back quietly with its latest news,
+but iPhones restart its activity with a sound and Android may sound once:
+iOS can't start an activity silently, and Android holds back the sound only
+of a notification that still shows. A parcel first heard of while muted
+arrives as new news, with its sound, and a still-fresh alert can go once.
 
 ## Needs attention
 
