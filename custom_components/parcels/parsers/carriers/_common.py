@@ -58,6 +58,7 @@ from ..tracking import (
 from ._phrases import (
     ADDRESS_LABELS,
     ADVERB_ABBREVIATIONS_DOT,
+    AGENT_PARTICIPLES,
     ARRIVED_WORDS,
     AUX_CHECKED_KINDS,
     BEEN_PAIRS,
@@ -132,6 +133,8 @@ from ._phrases import (
     PARCEL_COUNTS,
     PARCEL_NOUNS,
     PAST_TO_BE_WORDS,
+    PAST_WEEKDAY_LEADS,
+    PAST_WEEKDAY_TAILS,
     PAST_WORDS,
     PICKUP_CODE_LABELS,
     PICKUP_HINTS,
@@ -843,6 +846,10 @@ def _wrapped_start(s: str, text: str, start: int) -> int:
 
 # A clock that dates a delivery: "today at 14:32", "um 14:32 Uhr", "à 14h32".
 _CLOCK_RE = re.compile(r"(?<![0-9])[0-9]{1,2}[:h][0-9]{2}(?![0-9])")
+# Or its hour alone: "um 14 Uhr", "à 14h", "at 2pm", "om 14 uur".
+_HOUR_RE = re.compile(
+    r"(?<![0-9:.,])(?:[01]?[0-9]|2[0-3])[^\S\n]?(?:uhr|uur|h|[ap]\.?m\.?)(?![a-z0-9])"
+)
 _TOMORROW_WORDS = (*TOMORROW, *DAY_AFTER_TOMORROW)
 # "heute Morgen", "am Morgen", "deze morgen", "esta mañana": a morning, not
 # tomorrow.
@@ -966,8 +973,29 @@ def _date_of(found: re.Match[str], today: date) -> date | None:
     return min(candidates, key=lambda d: abs(d - today), default=None)
 
 
+def _last_weekday(s: str, found: re.Match[str]) -> bool:
+    """Return True when the words next to a weekday place it in the past.
+
+    "last Monday", "am vergangenen Montag", "el pasado lunes",
+    "segunda-feira passada", "lundi dernier", "lunedì scorso", "afgelopen
+    maandag" (see ``PAST_WEEKDAY_LEADS``).
+    """
+    before = _TOKEN_RE.findall(s, max(0, found.start() - 24), found.start())
+    after = _NEXT_WORD_RE.match(s, found.end())
+    return bool(before and before[-1] in PAST_WEEKDAY_LEADS) or (
+        after is not None and after.group(1) in PAST_WEEKDAY_TAILS
+    )
+
+
 def _day_named(
-    s: str, start: int, end: int, today: date | None, *, past: bool = False
+    s: str,
+    start: int,
+    end: int,
+    today: date | None,
+    *,
+    past: bool = False,
+    coming: bool = False,
+    today_ahead: bool = False,
 ) -> str | None:
     """Return whether ``s[start:end]`` names a day after the e-mail's, or not.
 
@@ -978,16 +1006,23 @@ def _day_named(
     one: "heute um 11.05 Uhr", "today at 11.05am". A date beats a weekday:
     "on Saturday, 5 December". With ``past``, any weekday is the last one:
     the participle has a past auxiliary ("was delivered by our driver on
-    Saturday"), or nothing tells the parcel is still to come ("Delivered by
-    DPD on Monday at 14:32"). Without ``today``, only the words for today,
-    yesterday and tomorrow count.
+    Saturday"), or a time and nothing tells the parcel is still to come
+    ("Delivered by DPD on Monday at 14:32"). With ``coming``, any weekday is
+    the coming one, today's included, and today is still to come: nothing
+    dates a participle with its agent ("Delivered by DPD on Monday",
+    "Delivered by DPD today"). With ``today_ahead``, only today's weekday
+    is still to come: a label block without a time ("Delivery day:
+    Thursday" in Thursday's e-mail). A weekday the words next to it place
+    in the past is the last one, as "last Monday" (see ``_last_weekday``).
+    Without ``today``, only the words for today, yesterday and tomorrow
+    count.
     """
     if _says_tomorrow(s, start, end):
         return _LATER
-    if phrase_regex(TODAY).search(s, start, end) or phrase_regex(
-        _PAST_DAYS_NOT_FRENCH
-    ).search(s, start, end):
+    if phrase_regex(_PAST_DAYS_NOT_FRENCH).search(s, start, end):
         return _EARLIER
+    if phrase_regex(TODAY).search(s, start, end):
+        return _LATER if coming else _EARLIER
     if today is None:
         return None
     named: str | None = None
@@ -1008,10 +1043,46 @@ def _day_named(
     for found in phrase_regex(_WEEKDAY_NAMES).finditer(s, start, end):
         if found.group(0) in _ORDINAL_WEEKDAYS:
             continue
+        if past or _last_weekday(s, found):
+            return _EARLIER
         ahead = (WEEKDAYS[found.group(0)] - today.weekday()) % 7
-        # Today, yesterday, or after a past auxiliary the last one.
-        return _EARLIER if past or ahead in (0, 6) else _LATER
+        # Today and yesterday, unless still to come.
+        if coming or ahead not in (0, 6) or (today_ahead and ahead == 0):
+            return _LATER
+        return _EARLIER
     return None
+
+
+def _guessed(s: str, start: int, clock: re.Match[str]) -> bool:
+    """Return True when the words before a clock make it a window or a guess.
+
+    Read from ``start``: "between 10:00 and 12:00", "ab 14:00 Uhr", "por
+    volta das 14:00", "by 18:00".
+    """
+    last = _TOKEN_RE.findall(s, start, clock.start())[-3:]
+    return any(token in WINDOW_WORDS for token in last) or bool(
+        last and last[-1] in WINDOW_NEXT_WORDS
+    )
+
+
+def _delivery_time(s: str, start: int, end: int) -> bool:
+    """Return True when ``s[start:end]`` gives a delivery's time.
+
+    A clock that no window or guess brings: "at 14:32", "um 11.05 Uhr", "um
+    14 Uhr", not "ab 14:00 Uhr" or "by 18:00". A window's clocks would
+    count: read windows first (see ``_window_near``).
+    """
+    clocks = [
+        *_CLOCK_RE.finditer(s, start, end),
+        *_HOUR_RE.finditer(s, start, end),
+        *(
+            found
+            for found in _NUMERIC_DAY_RE.finditer(s, start, end)
+            if not (found.start() > 0 and s[found.start() - 1].isdigit())
+            and _clock_number(s, found)
+        ),
+    ]
+    return any(not _guessed(s, start, clock) for clock in clocks)
 
 
 def _delivered_at(
@@ -1045,12 +1116,8 @@ def _delivered_at(
     clocks = list(_CLOCK_RE.finditer(s, start, end))
     if len(clocks) > 1:
         return False
-    if clocks:
-        last = _TOKEN_RE.findall(s, start, clocks[0].start())[-3:]
-        if any(token in WINDOW_WORDS for token in last) or (
-            last and last[-1] in WINDOW_NEXT_WORDS
-        ):
-            return False
+    if clocks and _guessed(s, start, clocks[0]):
+        return False
     if today is None:
         # Without the e-mail's day, a day needs its clock, as before.
         if not clocks or (
@@ -1128,6 +1195,29 @@ def _forecast_cue(tokens: list[str]) -> bool | None:
         if token in PAST_WORDS:
             return False
     return None
+
+
+def _told_done(tokens: list[str]) -> bool:
+    """Return True when the nearest cue before a delivery's agent tells it came.
+
+    An arrival, or an expectation made past or compared: "arrived as
+    expected, delivered by …", "was expected on Monday and delivered by …".
+    A form of "to be" tells nothing of it: "is on its way, delivered by …".
+    """
+    first = max(0, len(tokens) - 12)
+    for index in range(len(tokens) - 1, first - 1, -1):
+        token, before = tokens[index], tokens[:index]
+        if token in ARRIVED_WORDS or (
+            token in FRENCH_ARRIVAL_WORDS and before and before[-1] in FRENCH_ETRE_WORDS
+        ):
+            return True
+        if token in FUTURE_WORDS or token in PAST_WORDS:
+            return False
+        if token in EXPECTED_WORDS or token in FORECAST_WORDS:
+            return _past_expectation(before) or (
+                token in EXPECTED_PARTICIPLES and _compared(before)
+            )
+    return False
 
 
 # An order named with its number: "order #5502", "Bestellung Nr. 5502".
@@ -1254,8 +1344,30 @@ _DEADLINE_DAY_RE = re.compile(
 )
 # A participle's agent as a label: "Delivered by: DPD", "Livré par : GLS".
 _AGENT_LABEL_RE = re.compile(r"[ \t]*:")
+# How many words table cells may give after a participle and its agent, read
+# as a label without its colon: "Delivered by | DPD" reads "Delivered by DPD".
+_AGENT_CELL_WORDS = 4
 # How many lines above and below such a label its block may have.
 _LABEL_BLOCK_LINES = 4
+
+
+def _agent_cell(s: str, match: _KindMatch, agent_end: int, clause_end: int) -> bool:
+    """Return True for a participle and its agent laid out as a label in cells.
+
+    An HTML table's cells read as one line, without a colon: "Delivered by
+    DPD" for "Delivered by | DPD". The participle opens its line, and a few
+    words end it, with no stop in between.
+    """
+    line_start = s.rfind("\n", 0, match.start) + 1
+    line_end = s.find("\n", match.end)
+    if line_end < 0:
+        line_end = len(s)
+    words = _WORDS_RE.findall(s, agent_end, line_end)
+    return (
+        not s[line_start : match.start].strip(" -*>\u2022\u00b7")
+        and clause_end == line_end
+        and 0 < len(words) <= _AGENT_CELL_WORDS
+    )
 
 
 def _block_lines(s: str, start: int) -> list[tuple[int, int]]:
@@ -1287,16 +1399,21 @@ def _labelled_forecast(s: str, start: int, today: date | None) -> bool:
     """Return True when the labels around a "Delivered by:" label tell a forecast.
 
     A time window ("Time slot: 10:49 - 11:49"), or a day after the e-mail's
-    ("Delivery day: Monday") with none on or before it. A date on or before
-    it ("Date: 10.12.2026, 14:32"), a time ("Time: 14:32"), a recipient
-    ("Signed by: Alex") or nothing more tell a delivery.
+    ("Delivery day: Monday") with none on or before it. Without a time in
+    the block, today's weekday counts as such a day ("Delivery day:
+    Thursday" in Thursday's e-mail). A date on or before it ("Date:
+    10.12.2026, 14:32"), a time ("Time: 14:32"), a recipient ("Signed by:
+    Alex") or nothing more tell a delivery.
     """
     lines = _block_lines(s, start)
     for begin, end in lines:
         window = parse_time_window(s[begin:end])
         if window is not None and window[0] and window[1]:
             return True
-    named = {_day_named(s, begin, end, today) for begin, end in lines}
+    timed = any(_delivery_time(s, begin, end) for begin, end in lines)
+    named = {
+        _day_named(s, begin, end, today, today_ahead=not timed) for begin, end in lines
+    }
     return _LATER in named and _EARLIER not in named
 
 
@@ -1307,6 +1424,34 @@ def _due_by(s: str, start: int, today: date | None) -> bool:
         return False
     day = _DEADLINE_DAY_RE.match(s, lead.end())
     return day is not None and _day_named(s, day.start(), day.end(), today) == _LATER
+
+
+def _window_near(
+    s: str,
+    text: str,
+    clause_start: int,
+    clause_end: int,
+    lang: str | None,
+    *,
+    timed: bool,
+) -> bool:
+    """Return True when a time window comes with a participle and its agent.
+
+    In its sentence ("Delivered by DPD on Thursday, your driver Sam arrives
+    10:49-11:49") or, unless ``timed`` (that sentence gives a delivery
+    time), in the next one ("Delivered by DPD. Your driver Sam arrives
+    10:49-11:49."). Opening hours and a line of other dates don't count.
+    """
+    spans = [(clause_start, clause_end)]
+    if not timed and (following := _next_sentence(s, text, clause_end, lang)):
+        spans.append(following)
+    for start, end in spans:
+        if _skip_eta_line(s[start:end]):
+            continue
+        window = parse_time_window(text[start:end])
+        if window is not None and window[0] and window[1]:
+            return True
+    return False
 
 
 def _expected_delivery(
@@ -1334,7 +1479,21 @@ def _expected_delivery(
     "was expected on Monday and delivered by our partner today at 14:32"
     were delivered. A deadline is a forecast too ("Delivered by Monday",
     "Zugestellt bis Montag"), and so is an agent given as a label among
-    labels of a delivery to come (see ``_labelled_forecast``).
+    labels of a delivery to come (see ``_labelled_forecast``), in table
+    cells too ("Delivered by | DPD", see ``_agent_cell``).
+
+    In doubt, the delivery is still to come: the next news corrects a
+    delivery to come, not a false delivery. Without a past auxiliary, an
+    arrival or a past expectation before it, a time window in its sentence,
+    or in the next one when it gives no time, makes it a forecast
+    ("Delivered by DPD on Thursday, your driver Sam arrives 10:49-11:49").
+    Without a time either, a weekday is the coming one, today's included,
+    and today is still to come: "Delivered by DPD on Monday.", "Entregue
+    pela DPD na segunda-feira.", "Delivered by DPD today.". With a time, a
+    weekday is the last one, unless something tells the parcel is still to
+    come: "Delivered by DPD on Monday at 14:32". Yesterday, a date on or
+    before the e-mail's and a weekday placed in the past ("last Monday",
+    "lundi dernier") tell a delivery.
     """
     if _due_by(s, match.end, today):
         return True
@@ -1346,22 +1505,24 @@ def _expected_delivery(
     cue = _forecast_cue(tokens)
     # A label: the clause above tells whether it's a forecast.
     above = not tokens and _forecast_above(s, text, clause_start, clause_end, lang)
-    # The phrase found may hold the auxiliary: "was delivered". Without one,
-    # a weekday is the last one unless something tells the parcel is still
-    # to come: "Delivered by DPD on Monday at 14:32".
-    past = _after_past_auxiliary(_tokens_before(s, lead, match.end)[:-1], lang) or not (
-        cue or above or _told_coming(s, text, lang)
-    )
-    if _day_named(s, match.end, clause_end, today, past=past) == _LATER:
+    # The phrase found may hold the auxiliary: "was delivered".
+    auxiliary = _after_past_auxiliary(_tokens_before(s, lead, match.end)[:-1], lang)
+    done = auxiliary or _told_done(tokens)
+    timed = _delivery_time(s, match.end, clause_end)
+    if not done and _window_near(s, text, clause_start, clause_end, lang, timed=timed):
+        return True
+    bare = not (done or timed)
+    past = auxiliary or not (bare or cue or above or _told_coming(s, text, lang))
+    if _day_named(s, match.end, clause_end, today, past=past, coming=bare) == _LATER:
         return True
     if _delivered_at(s, match, lead, clause_end, lang, today, past=past):
         return False
     if cue is not None:
         return cue
-    if above or (
-        _AGENT_LABEL_RE.match(s, agent.end())
-        and _labelled_forecast(s, match.start, today)
-    ):
+    labelled = _AGENT_LABEL_RE.match(s, agent.end()) is not None or (
+        not (tokens or done) and _agent_cell(s, match, agent.end(), clause_end)
+    )
+    if above or (labelled and _labelled_forecast(s, match.start, today)):
         return True
     return _role_footer(s, match)
 
@@ -3969,6 +4130,49 @@ def _onward_eta(doc: _Doc, match: _KindMatch) -> Eta | None:
     return None
 
 
+def _participle_eta(doc: _Doc) -> Eta | None:
+    """Return the day a participle with its agent gives a delivery to come.
+
+    The words after the agent date it, further from the participle than
+    ``find_eta`` reads, or after a participle it doesn't anchor on:
+    "Delivered by our partner on Sunday", "Zugestellt durch unseren Partner
+    am Dienstag", "Livré par GLS lundi" (see ``_expected_delivery``).
+    """
+    s, text, lang = doc.folded, doc.text, doc.language
+    excluded = [
+        found.span()
+        for found in phrase_regex(KIND_EXCLUSIONS[MailKind.DELIVERED]).finditer(s)
+    ]
+    for found in phrase_regex(AGENT_PARTICIPLES).finditer(s):
+        start, end = found.span()
+        if _DELIVERY_AGENT_RE.match(s, end) is None or any(
+            low <= start and end <= high for low, high in excluded
+        ):
+            continue
+        clause_start, clause_end = _clause(s, text, start, end, lang)
+        tokens = _tokens_before(s, clause_start, start)
+        if (
+            (clause_end < len(s) and s[clause_end] == "?")
+            or _conditional_regex().search(s, clause_start, start)
+            or _negated(tokens)
+            or _future(tokens)
+            or not _expected_delivery(
+                s,
+                text,
+                _KindMatch(MailKind.DELIVERED, start, end),
+                clause_start,
+                clause_end,
+                lang,
+                doc.sender_today,
+            )
+        ):
+            continue
+        eta = parse_eta(text[end:clause_end], doc.date, doc.tz, lang)
+        if eta is not None:
+            return eta
+    return None
+
+
 def _anchor_eta(
     doc: _Doc, matches: list[_KindMatch], subject: list[_KindMatch]
 ) -> Eta | None:
@@ -4078,6 +4282,7 @@ def _eta(doc: _Doc, kind: MailKind, matches: list[_KindMatch]) -> Eta | None:
             _without_handovers(doc.subject, subject), doc.date, doc.tz, doc.language
         )
         or _anchor_eta(doc, matches, subject)
+        or _participle_eta(doc)
     )
     if (
         eta is not None

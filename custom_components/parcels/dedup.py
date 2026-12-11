@@ -2595,8 +2595,14 @@ def apply_contribution(
     if stems and parcel.state.tracking_number:
         for oid in stems & parcel.origins.keys():
             parcel.origins[oid].by_reference = True
-    if parcel.archived is not None and not keep and not parcel.state.terminal:
-        # News about an archived parcel that isn't finished brings it back.
+    if (
+        parcel.archived is not None
+        and not keep
+        and not parcel.state.terminal
+        and not parcel.not_mine
+    ):
+        # News about an archived parcel that isn't finished brings it back,
+        # unless someone said it isn't for the home.
         parcel.archived = None
     _record_orders(data, parcel, now, origin.id, contribution.order_placed)
     for pid, why in held:
@@ -2711,13 +2717,17 @@ def merge_parcels(
     """Merge parcels into ``target_id``; the others are deleted.
 
     The result is archived only when every parcel was, unless
-    ``keep_archived`` keeps the target's own state. Inferred deliveries are
-    dropped: they were guesses about one of the parcels. With
-    ``keep_inferred``, only the others' are.
+    ``keep_archived`` keeps the target's own state, or when one of them isn't
+    for the home. Inferred deliveries are dropped: they were guesses about
+    one of the parcels. With ``keep_inferred``, only the others' are.
     """
     target = data.parcels[target_id]
     others = [data.parcels[pid] for pid in dict.fromkeys(other_ids) if pid != target_id]
-    if not keep_archived and any(
+    not_mine = [parcel for parcel in (target, *others) if parcel.not_mine]
+    if not_mine:
+        target.not_mine = True
+        target.archived = target.archived or not_mine[0].archived or now
+    elif not keep_archived and any(
         parcel.archived is None for parcel in (target, *others)
     ):
         target.archived = None
@@ -2950,6 +2960,7 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
                 private=parcel.private,
                 archived=parcel.archived,
                 delivery_rejected=parcel.delivery_rejected,
+                not_mine=parcel.not_mine,
                 auto_merged=replace(flag) if flag is not None else None,
                 lost=lost,
                 kept_origins=tuple(
@@ -3027,6 +3038,7 @@ def revive_shell(
         private=shell.private,
         archived=shell.archived,
         delivery_rejected=shell.delivery_rejected,
+        not_mine=shell.not_mine,
     )
     data.parcels[parcel.id] = parcel
     return parcel.id, True
@@ -3395,6 +3407,29 @@ def archive_parcel(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel:
         parcel.archived = now
         parcel.updated = now
     parcel.drop_codes()
+    return parcel
+
+
+def mark_not_mine(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel:
+    """Archive a parcel that isn't for the home: news doesn't bring it back."""
+    parcel = archive_parcel(data, parcel_id, now)
+    if not parcel.not_mine:
+        parcel.not_mine = True
+        parcel.updated = now
+    return parcel
+
+
+def unarchive_parcel(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel:
+    """Bring back an archived parcel, also one said not to be for the home.
+
+    Its delivery codes went with the archive.
+    """
+    parcel = data.parcels[parcel_id]
+    if parcel.archived is None and not parcel.not_mine:
+        raise DedupError("not_archived")
+    parcel.archived = None
+    parcel.not_mine = False
+    parcel.touch(now)
     return parcel
 
 
@@ -4106,7 +4141,12 @@ def _auto_merge(
     joining_open = other.archived is None
     moving = sorted(other.origins.values(), key=lambda origin: (origin.time, origin.id))
     merge_parcels(data, target.id, (other.id,), now, keep_archived=True)
-    if target.archived is not None and joining_open and not target.state.terminal:
+    if (
+        target.archived is not None
+        and joining_open
+        and not target.state.terminal
+        and not target.not_mine
+    ):
         target.archived = None
     if earlier is not None:
         target.auto_merged = _grown(earlier, target, {origin.id for origin in moving})
@@ -5105,6 +5145,7 @@ def _side(parcel: Parcel, origins: Collection[str]) -> Parcel:
         events=[event for event in parcel.events if event.origin in kept],
         private=parcel.private,
         delivery_rejected=parcel.delivery_rejected,
+        not_mine=parcel.not_mine,
     )
 
 
@@ -7337,7 +7378,11 @@ def undo_delivery(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel:
     else:
         raise DedupError("no_delivery_to_undo")
     parcel.touch(now)
-    if parcel.archived is not None and not parcel.state.terminal:
+    if (
+        parcel.archived is not None
+        and not parcel.state.terminal
+        and not parcel.not_mine
+    ):
         parcel.archived = None
     return parcel
 

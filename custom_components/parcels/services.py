@@ -53,6 +53,7 @@ SERVICE_REPROCESS = "reprocess"
 SERVICE_SPLIT = "split"
 SERVICE_TEST_LIVE_ACTIVITY = "test_live_activity"
 SERVICE_TRUST_SENDER = "trust_sender"
+SERVICE_UNARCHIVE = "unarchive"
 SERVICE_UNDO_DELIVERY = "undo_delivery"
 SERVICE_UNDO_MERGE = "undo_merge"
 SERVICE_UNDO_RETURN_PICKED_UP = "undo_return_picked_up"
@@ -339,6 +340,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_ARCHIVE,
         _parcel_service(lambda engine, pid: engine.archive(pid)),
+        PARCEL_SCHEMA,
+    )
+    register(
+        DOMAIN,
+        SERVICE_UNARCHIVE,
+        _parcel_service(lambda engine, pid: engine.unarchive(pid)),
         PARCEL_SCHEMA,
     )
     register(

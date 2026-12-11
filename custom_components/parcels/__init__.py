@@ -30,6 +30,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .alerts import AttentionAlerts
 from .assist import async_setup_sentences
+from .buttons import NotificationButtons
 from .cards import async_register_frontend
 from .const import (
     CONF_ENTRY_TYPE,
@@ -133,12 +134,14 @@ async def _async_setup_hub(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         reminders = engine.reminders = NumberReminders(hass, entry, engine)
         alerts = engine.alerts = AttentionAlerts(hass, entry, engine)
         notices = engine.notices = ParcelNotices(hass, entry, engine)
+        buttons = engine.buttons = NotificationButtons(hass, entry, engine)
         tracker = engine.tracker = SeventeenTrackSync(engine)
         parcelapp = engine.parcelapp = ParcelAppSync(engine)
         widgets = engine.widgets = WidgetRefresh(hass, engine)
         entry.runtime_data = engine
         await hass.config_entries.async_forward_entry_setups(entry, HUB_PLATFORMS)
         forwarded = True
+        await buttons.async_start()
         await notifier.async_start()
         await reminders.async_start()
         await alerts.async_start()
@@ -210,6 +213,8 @@ async def _async_stop_engine(engine: ParcelsEngine) -> None:
         await engine.reminders.async_stop()
     if engine.notifier is not None:
         await engine.notifier.async_stop()
+    if engine.buttons is not None:
+        await engine.buttons.async_stop()
     await engine.async_stop()
 
 

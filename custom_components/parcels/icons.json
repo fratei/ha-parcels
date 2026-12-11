@@ -73,6 +73,9 @@
     "archive": {
       "service": "mdi:archive-arrow-down-outline"
     },
+    "unarchive": {
+      "service": "mdi:archive-arrow-up-outline"
+    },
     "undo_merge": {
       "service": "mdi:call-split"
     },

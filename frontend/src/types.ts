@@ -121,6 +121,12 @@ export interface ReturnWindow {
   report: boolean;
 }
 
+/** A shop's page of an order: Amazon's per order, Leroy Merlin's orders page without one. */
+export interface OrderLink {
+  url: string;
+  order: string | null;
+}
+
 export interface Parcel {
   id: string;
   merchant: string | null;
@@ -132,6 +138,12 @@ export interface Parcel {
   carrier_name: string | null;
   tracking_number: string | null;
   tracking_url: string | null;
+  /** The carrier's page to change the delivery; null without one or when restricted. */
+  manage_url: string | null;
+  /** Where the courier shows on a map on the day; null without one or when restricted. */
+  live_url: string | null;
+  /** The shop's pages of its orders; empty when restricted. */
+  order_links: OrderLink[];
   status: ParcelStatus;
   status_time: string | null;
   /**
@@ -206,6 +218,8 @@ export interface Parcel {
   auto_merged: AutoMerged | null;
   provisional: boolean;
   archived: boolean;
+  /** Archived with a notification's Not mine button; Undo brings it back. False when restricted. */
+  not_mine: boolean;
   origins: string[];
   /** Packages sent together share this ID (the shipment's first parcel ID); null when alone. */
   shipment_group: string | null;

@@ -398,6 +398,7 @@ def _without(parcel: Parcel | None, oid: str) -> Parcel | None:
         private=parcel.private,
         archived=parcel.archived,
         delivery_rejected=parcel.delivery_rejected,
+        not_mine=parcel.not_mine,
     )
 
 

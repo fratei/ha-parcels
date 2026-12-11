@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Coroutine, Iterable, Mapping
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 import json
@@ -58,6 +58,7 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
+from .buttons import offers
 from .const import (
     CONF_HEADS_UP,
     CONF_HEADS_UP_TIME,
@@ -113,6 +114,7 @@ class Delivery:
     window: str | None
     attempt: bool
     sort: time
+    parcel_id: str = ""
 
 
 def _clean(value: Any) -> str:
@@ -144,9 +146,13 @@ def delivery_tomorrow(parcel: Parcel, tomorrow: date) -> Delivery | None:
     ):
         window = window_text(eta)
         start = eta.window_start or eta.window_end or time.max
-        return Delivery(_name(parcel), window, attempt=False, sort=start)
+        return Delivery(
+            _name(parcel), window, attempt=False, sort=start, parcel_id=parcel.id
+        )
     if state.status is S.ATTEMPTED and state.next_attempt == tomorrow:
-        return Delivery(_name(parcel), None, attempt=True, sort=time.max)
+        return Delivery(
+            _name(parcel), None, attempt=True, sort=time.max, parcel_id=parcel.id
+        )
     return None
 
 
@@ -205,9 +211,19 @@ def heads_up_message(deliveries: list[Delivery]) -> str:
     return f"{text} {verb} expected tomorrow."
 
 
-def heads_up_payload(kind: DeviceKind, message: str, url: str) -> dict[str, Any]:
-    """Return the heads-up for a device: a tap opens the Parcels page."""
+def heads_up_payload(
+    kind: DeviceKind,
+    message: str,
+    url: str,
+    actions: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Return the heads-up for a device: a tap opens the Parcels page.
+
+    ``actions`` are its buttons, about a single parcel (see :mod:`.buttons`).
+    """
     data: dict[str, Any] = {"tag": TAG}
+    if actions:
+        data["actions"] = [dict(action) for action in actions]
     if kind is DeviceKind.ANDROID:
         data["clickAction"] = url
         data["notification_icon"] = ICON
@@ -240,10 +256,20 @@ def return_message(
 
 
 def return_payload(
-    kind: DeviceKind, parcel_id: str, title: str, message: str, url: str
+    kind: DeviceKind,
+    parcel_id: str,
+    title: str,
+    message: str,
+    url: str,
+    actions: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Return a return reminder for a device: a tap opens the parcel's details."""
+    """Return a return reminder for a device: a tap opens the parcel's details.
+
+    ``actions`` are its buttons (see :mod:`.buttons`).
+    """
     data: dict[str, Any] = {"tag": f"{RETURN_TAG_PREFIX}{parcel_id}"}
+    if actions:
+        data["actions"] = [dict(action) for action in actions]
     if kind is DeviceKind.ANDROID:
         data["clickAction"] = url
         data["notification_icon"] = RETURN_ICON
@@ -464,10 +490,21 @@ class ParcelNotices:
                 )
             ]
         url = notifier.page_url()
+        by_id = {parcel.id: parcel for parcel in parcels}
         for device, found in due:
-            payload = heads_up_payload(device.kind, heads_up_message(found), url)
+            alone = (
+                [parcel]
+                if len(found) == 1 and (parcel := by_id.get(found[0].parcel_id))
+                else []
+            )
+            actions = notifier.buttons(offers("heads_up", alone, TAG, muting), device)
+            payload = heads_up_payload(
+                device.kind, heads_up_message(found), url, actions
+            )
             if await notifier.async_notify(device.service, device.kind, payload):
                 sent[device.service] = today.isoformat()
+            else:
+                notifier.forget_buttons(actions)
         return tomorrow_start
 
     async def _async_return_reminders(self, now: datetime) -> datetime | None:
@@ -541,15 +578,21 @@ class ParcelNotices:
         owners = frozenset(parcel.state.owners)
         title, message = return_message(parcel, window, today)
         url = notifier.parcel_url(parcel.id)
+        offer = offers(
+            "return", [parcel], f"{RETURN_TAG_PREFIX}{parcel.id}", notifier.muting()
+        )
         told = False
         for device in phones:
             if parcel.private and device.persons.isdisjoint(owners):
                 continue
-            payload = return_payload(device.kind, parcel.id, title, message, url)
-            told = (
-                await notifier.async_notify(device.service, device.kind, payload)
-                or told
+            actions = notifier.buttons(offer, device)
+            payload = return_payload(
+                device.kind, parcel.id, title, message, url, actions
             )
+            if await notifier.async_notify(device.service, device.kind, payload):
+                told = True
+            else:
+                notifier.forget_buttons(actions)
         if told:
             key = f"{parcel.id}:{window.last_day.isoformat()}"
             self._returned[key] = dt_util.utcnow().isoformat()

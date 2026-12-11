@@ -27,35 +27,40 @@ A compact Today / Next card, Assist's answer to what arrives today, and deliveri
 - [Ask Assist what arrives today](https://github.com/fratei/ha-parcels/issues/13) (M)
 - [Deliveries in the phone's calendar](https://github.com/fratei/ha-parcels/issues/16) (M)
 
-## Later
+## 0.4.0 – Links and buttons
 
-### Deadlines
+Links to manage a delivery and open its order, buttons on notifications, and quiet hours. Shipped in [0.4.0](https://github.com/fratei/ha-parcels/releases/tag/v0.4.0):
 
-Pickup reminders, and customs and import fees.
+- [Manage-delivery links](https://github.com/fratei/ha-parcels/issues/6) (S–M)
+- [Buttons on notifications](https://github.com/fratei/ha-parcels/issues/10) (S–M)
+- [Quiet hours, muting per status and time-sensitive notifications](https://github.com/fratei/ha-parcels/issues/29) (S)
+
+## 0.4.1 – Doorbell and nobody home
+
+A delivery seen by the doorbell or a camera, and an alert when a parcel comes with nobody home. Planned next:
+
+- [Doorbell and camera delivery evidence](https://github.com/fratei/ha-parcels/issues/19) (M)
+- [Nobody-home alert](https://github.com/fratei/ha-parcels/issues/7) (S–M)
+
+## 0.5.0 – Pickups and deadlines
+
+Pickup reminders, customs fees, help when a parcel didn't arrive, the original e-mail and sharing a parcel. Planned after 0.4.1:
 
 - [Pickup reminders and a counter view](https://github.com/fratei/ha-parcels/issues/1) (S–M)
 - [Customs and import fees](https://github.com/fratei/ha-parcels/issues/3) (M)
-
-### Act on a delivery
-
-Reschedule, redirect or chase a delivery from Parcels, and control what notifies.
-
-- [Manage-delivery links](https://github.com/fratei/ha-parcels/issues/6) (S–M)
-- [Nobody-home alert](https://github.com/fratei/ha-parcels/issues/7) (S–M)
 - ["Not received" helper](https://github.com/fratei/ha-parcels/issues/8) (S–M)
-- [Actions on iPad and Android notifications](https://github.com/fratei/ha-parcels/issues/10) (S–M)
 - [Open the original e-mail](https://github.com/fratei/ha-parcels/issues/11) (S)
 - [Share a parcel](https://github.com/fratei/ha-parcels/issues/12) (S)
-- [Quiet hours, muting per status and time-sensitive notifications](https://github.com/fratei/ha-parcels/issues/29) (S)
+
+## Later
 
 ### Home Assistant everywhere
 
-Blueprints, device triggers, community cards and cameras.
+Blueprints, device triggers and community cards.
 
 - [Announcements and automation blueprints](https://github.com/fratei/ha-parcels/issues/14) (S)
 - [Device triggers](https://github.com/fratei/ha-parcels/issues/17) (M)
 - [Community parcel card compatibility](https://github.com/fratei/ha-parcels/issues/18) (M)
-- [Doorbell and camera delivery evidence](https://github.com/fratei/ha-parcels/issues/19) (M)
 
 ### Sources and history
 

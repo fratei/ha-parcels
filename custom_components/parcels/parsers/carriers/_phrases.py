@@ -1749,9 +1749,10 @@ LAST_LEG_DONE_PHRASES: Final[tuple[str, ...]] = (
     "verzorgde",
 )
 # What tells that an e-mail's parcel is still to come: it was sent, or it's
-# on its way (ONWARD_PHRASES too). "Delivered by DPD on Tuesday", without
-# "was", is then next Tuesday's; without them, last Tuesday's ("Delivered by
-# DPD on Monday at 14:32"). EXPECTED_WORDS, these labels and FORECAST_WORDS
+# on its way (ONWARD_PHRASES too). "Delivered by DPD on Tuesday at 14:32",
+# without "was", is then next Tuesday's; without them, last Tuesday's
+# ("Delivered by DPD on Monday at 14:32"). Without a time, such a weekday is
+# always the coming one. EXPECTED_WORDS, these labels and FORECAST_WORDS
 # but SHOULD_WORDS tell the same, unless compared ("as expected").
 COMING_PHRASES: Final[tuple[str, ...]] = (
     "on its way",
@@ -2050,6 +2051,72 @@ DELIVERY_AGENT_WORDS: Final[frozenset[str]] = frozenset(
         "dai",
         "dagli",
         "door",
+    }
+)
+# Participles of a delivery that take its agent right after them, with
+# their feminine and plural forms: "Entregues pelos CTT", "Entregada por
+# SEUR", "Delivered by DPD", "Zugestellt von DPD", "Livrée par GLS",
+# "Consegnati da BRT", "Bezorgd door PostNL". The words after the agent may
+# give the day of a delivery still to come.
+AGENT_PARTICIPLES: Final[tuple[str, ...]] = (
+    "entregue",
+    "entregues",
+    "entregado",
+    "entregada",
+    "entregados",
+    "entregadas",
+    "delivered",
+    "zugestellt",
+    "geliefert",
+    "livre",
+    "livree",
+    "livres",
+    "livrees",
+    "consegnato",
+    "consegnata",
+    "consegnati",
+    "consegnate",
+    "bezorgd",
+    "afgeleverd",
+    "geleverd",
+)
+# Words that place a weekday in the past, right before it ("na passada
+# segunda-feira", "el pasado lunes", "last Monday", "am vergangenen Montag",
+# "lo scorso lunedì", "afgelopen maandag") or right after it ("segunda-feira
+# passada", "el lunes pasado", "Monday last week", "Montag letzter Woche",
+# "lundi dernier", "lunedì scorso", "maandag vorige week").
+PAST_WEEKDAY_LEADS: Final[frozenset[str]] = frozenset(
+    {
+        "passada",
+        "passado",
+        "pasado",
+        "last",
+        "past",
+        "vergangenen",
+        "vergangener",
+        "letzten",
+        "letzter",
+        "vorigen",
+        "voriger",
+        "scorso",
+        "scorsa",
+        "afgelopen",
+        "vorige",
+    }
+)
+PAST_WEEKDAY_TAILS: Final[frozenset[str]] = frozenset(
+    {
+        "passada",
+        "passado",
+        "pasado",
+        "last",
+        "letzter",
+        "dernier",
+        "passe",
+        "scorso",
+        "scorsa",
+        "passato",
+        "vorige",
     }
 )
 # A partner the user collects the parcel from, after it was handed over:

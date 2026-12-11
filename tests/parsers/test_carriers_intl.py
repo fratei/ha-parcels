@@ -9,6 +9,7 @@ import pytest
 from custom_components.parcels.const import MailKind
 from custom_components.parcels.parsers.base import Eta, MailMessage, SenderVerdict
 from custom_components.parcels.parsers.carriers import parse_carrier
+from custom_components.parcels.parsers.normalize import html_to_text
 
 from .test_carriers_common import (
     LISBON,
@@ -535,7 +536,10 @@ DHL_DE = SenderVerdict(domain="dhl.de", authenticated=True, known=True)
 INTERNATIONAL = "CO402173968DE"
 
 
-def _dhl_notice(body: str, subject: str = "Your DHL shipment") -> MailMessage:
+def _dhl_notice(
+    body: str, subject: str = "Your DHL shipment", *, day: int = 4
+) -> MailMessage:
+    """Build a DHL e-mail of ``day`` December 2026, a Friday by default."""
     return MailMessage(
         message_id="<20261204094600.intl@dhl.de>",
         provider_id="test",
@@ -544,7 +548,7 @@ def _dhl_notice(body: str, subject: str = "Your DHL shipment") -> MailMessage:
         sender="noreply@dhl.de",
         sender_name="DHL",
         subject=subject,
-        date=datetime(2026, 12, 4, 9, 46, tzinfo=UTC),
+        date=datetime(2026, 12, day, 9, 46, tzinfo=UTC),
         text=f"Hello Alex,\n\n{body}\n",
     )
 
@@ -1035,9 +1039,7 @@ def test_hand_over_to_a_depot_or_a_local_carrier_is_no_delivery(line: str) -> No
     "line",
     [
         "Your parcel {n}\nDelivered by DPD on Monday at 14:32",
-        "Your parcel {n}\nDelivered by our partner on Sunday",
         "Ihre Sendung {n}\nZugestellt von DPD am Montag um 14:32 Uhr",
-        "Ihre Sendung {n}\nZugestellt durch unseren Partner am Dienstag",
         "A sua encomenda {n}\nEntregue pelo estafeta na segunda-feira às 14:32",
         "Tu envío {n}\nEntregado por SEUR el lunes a las 14:32",
         "Delivered by DPD on Monday at 14:32. Parcel {n}.\nHow was your delivery?",
@@ -1072,12 +1074,195 @@ def test_hand_over_to_a_depot_or_a_local_carrier_is_no_delivery(line: str) -> No
 def test_a_weekday_after_a_bare_participle_is_the_last_one(
     line: str, subject: str
 ) -> None:
-    """Without words that the parcel is still to come, a weekday is last week's.
+    """With a time and without words that the parcel is still to come, a
+    weekday is last week's.
 
     The subject, the e-mail's own footer, a comparison and another parcel
     don't tell it. The e-mail is Friday 4 December's.
     """
     message = _dhl_notice(line.format(n=INTERNATIONAL), subject=subject)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+def _table(*rows: tuple[str, str]) -> str:
+    """Return the text of an HTML table of labels and values, as Parcels reads it."""
+    cells = "".join(
+        f"<tr><td>{label}</td><td>{value}</td></tr>" for label, value in rows
+    )
+    return html_to_text(f"<table>{cells}</table>")[0]
+
+
+@pytest.mark.parametrize(
+    ("line", "sent", "day"),
+    [
+        ("Parcel {n}\nDelivered by DPD on Monday.", 4, 7),
+        ("Today's the day! Delivered by DPD on Thursday. Parcel {n}.", 10, 10),
+        (
+            "Delivered by DPD on Thursday, your driver Sam arrives 10:49\u201311:49."
+            " Parcel {n}.",
+            10,
+            10,
+        ),
+        ("Delivered by DPD on Monday. Want it on another day? Parcel {n}.", 4, 7),
+        ("Delivered by DPD on Monday. Want it on another day? Parcel {n}.", 7, 7),
+        ("Encomenda {n}\nEntregue pela DPD na segunda-feira.", 4, 7),
+        ("Envío {n}\nEntregado por SEUR el lunes.", 4, 7),
+        ("Parcel {n}\nStatus: Delivered by DPD on Monday", 4, 7),
+        (_table(("Parcel", "{n}"), ("Status", "Delivered by DPD on Monday")), 4, 7),
+        (
+            _table(
+                ("Parcel", "{n}"), ("Delivered by", "DPD"), ("Delivery day", "Monday")
+            ),
+            4,
+            7,
+        ),
+        ("Your parcel {n}\nDelivered by our partner on Sunday", 4, 6),
+        ("Ihre Sendung {n}\nZugestellt durch unseren Partner am Dienstag", 4, 8),
+        ("Parcel {n}\nDelivered by DPD today.", 4, 4),
+    ],
+)
+def test_a_weekday_without_a_time_after_a_bare_participle_is_to_come(
+    line: str, sent: int, day: int
+) -> None:
+    """Without a time or a past marker, a weekday is the coming one, today's
+    included, and today is still to come: in doubt, not delivered.
+
+    So too after a status label or in table cells ("Delivered by | DPD" over
+    "Delivery day | Monday"), under a subject that tells nothing. The
+    e-mails are of Friday 4, Monday 7 and Thursday 10 December; the day
+    named is the expected one.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), "Update", day=sent)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    expected = result.shipments[0].eta
+    assert expected is not None
+    assert expected.start == date(2026, 12, day)
+
+
+@pytest.mark.parametrize(
+    ("line", "day"),
+    [
+        ("Your parcel {n}\nDelivered by DPD on Monday.", 7),
+        ("Your parcel {n}\nDelivered by DPD on Friday.", 4),
+        ("A sua encomenda {n}\nEntregue pela DPD na segunda-feira.", 7),
+        ("A sua encomenda {n}\nEntregue pelo estafeta na sexta-feira.", 4),
+        ("As suas encomendas {n}\nEntregues pelos CTT na segunda-feira.", 7),
+        ("Tus envíos {n}\nEntregados por SEUR el lunes.", 7),
+        ("Tu envío {n}\nEntregado por SEUR el viernes.", 4),
+        ("Ihre Sendung {n}\nZugestellt von DPD am Montag.", 7),
+        ("Ihre Sendung {n}\nZugestellt durch DPD am Freitag.", 4),
+        ("Votre colis {n}\nLivré par GLS lundi.", 7),
+        ("Votre commande {n}\nLivrée par GLS lundi.", 7),
+        ("Votre colis livré par GLS vendredi. Colis {n}.", 4),
+        ("La tua spedizione {n}\nConsegnata da BRT lunedì.", 7),
+        ("I tuoi pacchi {n}\nConsegnati da BRT lunedì.", 7),
+        ("Il tuo pacco {n}\nConsegnato da BRT venerdì.", 4),
+        ("Je pakket {n}\nBezorgd door PostNL op maandag.", 7),
+        ("Je pakket {n}\nBezorgd door PostNL op vrijdag.", 4),
+        ("Parcel: {n}\nDelivered by: DPD\nDelivery day: Friday", 4),
+    ],
+)
+def test_a_bare_participle_without_a_time_is_to_come_in_every_language(
+    line: str, day: int
+) -> None:
+    """A weekday ahead, or today's, without a time, is when it's expected.
+
+    In every language, with feminine and plural forms, and in a label block
+    without a time. The e-mail is Friday 4 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), "Update")
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    expected = result.shipments[0].eta
+    assert expected is not None
+    assert expected.start == date(2026, 12, day)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (
+            "Parcel {n}\nDelivered by DPD on Monday between 10:00 and 12:00.",
+            eta("2026-12-07", "10:00", "12:00"),
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD. Your driver Sam arrives 10:49\u201311:49.",
+            None,
+        ),
+    ],
+)
+def test_a_window_makes_a_bare_participle_a_forecast(
+    line: str, expected: Eta | None
+) -> None:
+    """A time window in the participle's sentence, or in the next one when it
+    gives no time, is a delivery to come, in that slot of the day it names.
+
+    The e-mail is Friday 4 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), "Update")
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    assert [shipment.eta for shipment in result.shipments] == [expected]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Your parcel {n} was delivered by DPD on Monday.",
+        "Your parcel {n}\nDelivered by DPD on Monday at 14:32.",
+        "Your parcel {n}\nDelivered by DPD on Monday at 2pm.",
+        "Your parcel {n}\nDelivered by DPD on Friday at 08:10.",
+        "Your parcel {n}\nDelivered by DPD last Monday.",
+        "Your parcel {n}\nDelivered by DPD on Monday, 30 November.",
+        "Your parcel {n}\nDelivered by DPD yesterday.",
+        "A sua encomenda {n} foi entregue pela DPD na segunda-feira.",
+        "A sua encomenda {n}\nEntregue pela DPD na segunda-feira às 14:32.",
+        "A sua encomenda {n}\nEntregue pela DPD na segunda-feira passada.",
+        "A sua encomenda {n}\nEntregue pela DPD ontem.",
+        "Tu envío {n} ha sido entregado por SEUR el lunes.",
+        "Tu envío {n}\nEntregado por SEUR el lunes a las 14:32.",
+        "Tu envío {n}\nEntregado por SEUR el lunes pasado.",
+        "Tu envío {n}\nEntregado por SEUR ayer.",
+        "Ihre Sendung {n} wurde zugestellt von DPD am Montag.",
+        "Ihre Sendung {n}\nZugestellt von DPD am Montag um 14:32 Uhr.",
+        "Ihre Sendung {n}\nZugestellt von DPD am Montag um 14 Uhr.",
+        "Ihre Sendung {n}\nZugestellt von DPD am vergangenen Montag.",
+        "Ihre Sendung {n}\nZugestellt von DPD gestern.",
+        "Votre colis {n} a été livré par GLS lundi.",
+        "Votre colis livré par GLS lundi à 14h32. Colis {n}.",
+        "Votre colis livré par GLS lundi dernier. Colis {n}.",
+        "Votre colis livré par GLS hier. Colis {n}.",
+        "La tua spedizione {n} è stata consegnata da BRT lunedì.",
+        "La tua spedizione {n}\nConsegnata da BRT lunedì alle 14:32.",
+        "La tua spedizione {n}\nConsegnata da BRT lunedì scorso.",
+        "La tua spedizione {n}\nConsegnata da BRT ieri.",
+        "Je pakket {n} is bezorgd door PostNL op maandag.",
+        "Je pakket {n}\nBezorgd door PostNL op maandag om 14:32.",
+        "Je pakket {n}\nBezorgd door PostNL afgelopen maandag.",
+        "Je pakket {n}\nBezorgd door PostNL gisteren.",
+        "Parcel {n}\nStatus: Delivered",
+        "Parcel {n}\nStatus: Delivered on 04.12.2026",
+        "Parcel {n}\nStatus: Delivered at 14:32",
+        "Parcel: {n}\nDelivered by: DPD\nDelivery day: Friday\nTime: 08:10",
+        _table(
+            ("Parcel", "{n}"), ("Delivered by", "DPD"), ("Date", "04.12.2026, 08:10")
+        ),
+    ],
+)
+def test_a_past_marker_or_a_time_keeps_a_bare_participle_delivered(line: str) -> None:
+    """A past auxiliary, a time, a date on or before the e-mail's day, a
+    weekday placed in the past and yesterday tell a delivery.
+
+    In every language, and after a status label, in a label block or in
+    table cells. The e-mail is Friday 4 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), "Update")
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.DELIVERED

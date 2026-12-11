@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.3.0"
+VERSION: Final = "0.4.0"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1
@@ -68,6 +68,12 @@ CONF_MUTED_CARRIERS: Final = "muted_carriers"
 # A heads-up the evening before a delivery (see notices.py): off by default.
 CONF_HEADS_UP: Final = "heads_up"
 CONF_HEADS_UP_TIME: Final = "heads_up_time"
+# Quiet hours for every notification but Live Activities (see
+# interruptions.py): while unset, the cut-off to the start time.
+CONF_QUIET_START: Final = "quiet_start"
+CONF_QUIET_END: Final = "quiet_end"
+# Statuses whose news doesn't notify (see muting.py).
+CONF_MUTED_STATUSES: Final = "muted_statuses"
 
 DEFAULT_START_TIME: Final = "08:00:00"
 DEFAULT_CUTOFF_TIME: Final = "22:00:00"

@@ -29,6 +29,7 @@ interface DetailsHost {
   _renderActions(parcel: Parcel): TemplateResult;
   _renderStatus(): TemplateResult;
   _undoDelivery(): void;
+  _unarchive(): void;
   _undoMerge(): void;
   _keepMerge(): void;
   _keepInferred(): void;
@@ -52,6 +53,82 @@ function dialog(parcel: Parcel = MARKED): DetailsHost {
   host._parcelId = parcel.id;
   return host;
 }
+
+describe("a parcel's pages", () => {
+  const TRACKING = "https://tracking.dpd.pt/pt?reference=01234567890128";
+  const MANAGE = "https://www.dpdgroup.com/pt/mydpd/";
+  const ORDER = "https://www.amazon.es/your-orders/order-details?orderID=302-1234567-1234567";
+  const ORDERS = "https://www.leroymerlin.pt/area-de-cliente/seguir-encomenda/";
+  const LINKED = makeParcel({
+    id: "p1",
+    merchant: "Amazon",
+    carrier: "dpd",
+    carrier_name: "DPD",
+    tracking_number: "01234567890128",
+    tracking_url: TRACKING,
+    manage_url: MANAGE,
+    live_url: MANAGE,
+    order_numbers: ["302-1234567-1234567"],
+    order_links: [
+      { url: ORDER, order: "302-1234567-1234567" },
+      { url: ORDERS, order: null },
+    ],
+  });
+
+  test("open the carrier's change page and the shop's orders, in new tabs", () => {
+    const html = renderText(dialog(LINKED)._renderView(LINKED));
+    assert.match(html, new RegExp(`href="${MANAGE}" target="_blank" rel="noopener noreferrer" data-manage`));
+    // The live map is myDPD's page too: one link for both.
+    assert.doesNotMatch(html, /data-live/);
+    assert.match(html, /302-1234567-1234567\s*<a class="link" href="[^"]+orderID=302-1234567-1234567"[^>]*>\s*Open order/);
+    assert.match(html, new RegExp(`href="${ORDERS}"[^>]*>\\s*Open your orders`));
+  });
+
+  test("a page that is the tracking page isn't repeated", () => {
+    const same = { ...LINKED, manage_url: TRACKING, live_url: TRACKING, order_links: [] };
+    const html = renderText(dialog(same)._renderView(same));
+    assert.doesNotMatch(html, /data-manage|data-live|data-order-link/);
+    assert.match(html, /302-1234567-1234567/);
+  });
+
+  test("someone else's private parcel shows none", () => {
+    const hidden = { ...LINKED, restricted: true };
+    const html = renderText(dialog(hidden)._renderView(hidden));
+    assert.doesNotMatch(html, /data-manage|data-live|data-order-link|amazon\.es|dpdgroup/);
+  });
+});
+
+describe("a parcel archived as not for this home", () => {
+  const NOT_MINE = makeParcel({ id: "p1", merchant: "Example Shop", archived: true, not_mine: true });
+
+  test("is brought back through parcels.unarchive", async () => {
+    const host = dialog(NOT_MINE);
+    const html = renderText(host._renderView(NOT_MINE));
+    assert.match(html, /Archived as not for this home, with a notification's Not mine button\./);
+    assert.match(html, /data-unarchive aria-label="Bring back Example Shop"/);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    const undo = listener(host._renderView(NOT_MINE), "data-unarchive");
+    assert.equal(undo, host._unarchive);
+    (undo as () => void).call(host);
+    await Promise.resolve();
+    assert.deepEqual(calls, [["parcels", "unarchive", { parcel_id: "p1" }, undefined, false]]);
+  });
+
+  test("isn't offered for a parcel archived otherwise, nor on someone's private parcel", () => {
+    for (const parcel of [
+      { ...NOT_MINE, not_mine: false },
+      { ...NOT_MINE, restricted: true },
+    ]) {
+      assert.doesNotMatch(renderText(dialog(parcel)._renderView(parcel)), /data-unarchive/);
+    }
+  });
+});
 
 describe("a delivery marked by hand", () => {
   test("can be undone from the parcel's details", () => {

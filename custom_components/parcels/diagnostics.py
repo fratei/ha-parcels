@@ -66,6 +66,8 @@ async def async_get_config_entry_diagnostics(
         result["attention_alerts"] = alerts.diagnostics() if alerts else None
         notices = getattr(runtime, "notices", None)
         result["notices"] = notices.diagnostics() if notices else None
+        buttons = getattr(runtime, "buttons", None)
+        result["notification_buttons"] = buttons.diagnostics() if buttons else None
         widgets = getattr(runtime, "widgets", None)
         result["widget_reloads"] = widgets.diagnostics() if widgets else None
         tracker = getattr(runtime, "tracker", None)

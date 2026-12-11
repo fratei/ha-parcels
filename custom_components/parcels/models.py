@@ -1038,6 +1038,9 @@ class Parcel:
     auto_merged: AutoMerge | None = None
     # The user undid an inferred delivery: don't infer one again.
     delivery_rejected: bool = False
+    # A user said the parcel isn't for the home: it stays archived, whatever
+    # news comes, until someone brings it back.
+    not_mine: bool = False
     _state: ParcelState | None = field(default=None, repr=False, compare=False)
     _state_day: date | None = field(default=None, repr=False, compare=False)
 
@@ -1090,6 +1093,7 @@ class Parcel:
                 "archived": dt_to_str(self.archived),
                 "auto_merged": self.auto_merged.as_dict() if self.auto_merged else None,
                 "delivery_rejected": self.delivery_rejected,
+                "not_mine": self.not_mine,
             }
         )
 
@@ -1108,6 +1112,7 @@ class Parcel:
             archived=stored_dt(data.get("archived")),
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
+            not_mine=bool(data.get("not_mine", False)),
         )
 
 
@@ -2317,6 +2322,7 @@ class ParcelShell:
     private: bool = False
     archived: datetime | None = None
     delivery_rejected: bool = False
+    not_mine: bool = False
     auto_merged: AutoMerge | None = None
     lost: bool = False
     kept_origins: tuple[Origin, ...] = ()
@@ -2335,6 +2341,7 @@ class ParcelShell:
                 "private": self.private,
                 "archived": dt_to_str(self.archived),
                 "delivery_rejected": self.delivery_rejected,
+                "not_mine": self.not_mine,
                 "auto_merged": self.auto_merged.as_dict() if self.auto_merged else None,
                 "lost": self.lost,
                 "kept_origins": [origin.as_dict() for origin in self.kept_origins],
@@ -2356,6 +2363,7 @@ class ParcelShell:
             private=bool(data.get("private", False)),
             archived=stored_dt(data.get("archived")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
+            not_mine=bool(data.get("not_mine", False)),
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
             lost=bool(data.get("lost", False)),
             kept_origins=tuple(

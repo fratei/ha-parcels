@@ -19,6 +19,7 @@ import type {
   LeftAt,
   MergeSuggestion,
   OrderInfo,
+  OrderLink,
   OriginInfo,
   Parcel,
   ParcelDetails,
@@ -82,6 +83,15 @@ function list<T>(value: unknown, convert: (item: unknown) => T | null): T[] {
     }
   }
   return result;
+}
+
+/** A shop's page of an order, only when its link is a safe https: one. */
+function orderLink(value: unknown): OrderLink | null {
+  if (!isObj(value)) {
+    return null;
+  }
+  const url = safeHttpsUrl(value.url);
+  return url ? { url, order: str(value.order) } : null;
 }
 
 function inferredReason(value: unknown): InferredReason | null {
@@ -205,6 +215,9 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     carrier_name: str(raw.carrier_name),
     tracking_number: str(raw.tracking_number),
     tracking_url: str(raw.tracking_url),
+    manage_url: safeHttpsUrl(raw.manage_url),
+    live_url: safeHttpsUrl(raw.live_url),
+    order_links: list(raw.order_links, orderLink),
     // Unknown statuses are kept as sent; the cards treat them like an active status.
     status: text(raw.status) as ParcelStatus,
     status_time: str(raw.status_time),
@@ -239,6 +252,7 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     auto_merged: autoMerged(raw.auto_merged),
     provisional: raw.provisional === true,
     archived: raw.archived === true,
+    not_mine: raw.not_mine === true,
     origins: strs(raw.origins),
     shipment_group: id(raw.shipment_group),
     restricted: raw.restricted === true,

@@ -136,6 +136,19 @@ DEVICES: dict[str, dict[str, str]] = {
 }
 
 
+# What makes news of a parcel out for delivery time-sensitive.
+URGENT = {"interruption-level": "time-sensitive"}
+URGENT_ANDROID = {"priority": "high", "ttl": 0}
+
+
+def quiet_keys(data: dict[str, Any]) -> set[str]:
+    """Return what makes a notification quiet."""
+    keys = {"silent", "alert_once"} & data.keys()
+    if data.get("push") == {"interruption-level": "passive"}:
+        keys.add("push")
+    return keys
+
+
 def at(hour: int, minute: int = 0, day: date = DAY) -> datetime:
     """Return a wall-clock time in Lisbon."""
     return datetime.combine(day, time(hour, minute), tzinfo=TZ)
@@ -241,9 +254,14 @@ def note(
     icon: str,
     *,
     quiet: bool = False,
+    urgent: bool | None = None,
 ) -> dict[str, Any]:
-    """Return the payload of an iPad's or an Android phone's notification."""
+    """Return the payload of an iPad's or an Android phone's notification.
+
+    News of a parcel out for delivery is time-sensitive unless it's quiet.
+    """
     data: dict[str, Any]
+    urgent = (icon == OUT) if urgent is None else urgent
     if kind == "android":
         data = {
             "tag": tag,
@@ -253,10 +271,14 @@ def note(
         }
         if quiet:
             data["alert_once"] = True
+        elif urgent:
+            data |= {"priority": "high", "ttl": 0}
     else:
         data = {"tag": tag, "url": link}
         if quiet:
             data["push"] = {"interruption-level": "passive"}
+        elif urgent:
+            data["push"] = {"interruption-level": "time-sensitive"}
     return {"title": title, "message": message, "data": data}
 
 
@@ -806,7 +828,11 @@ async def test_routing(env: Env, hass: HomeAssistant) -> None:
         {
             "title": "Amazon",
             "message": message,
-            "data": {"tag": tag_of(parcel), "url": link_of(parcel)},
+            "data": {
+                "tag": tag_of(parcel),
+                "url": link_of(parcel),
+                "push": {"interruption-level": "time-sensitive"},
+            },
         }
     ]
     assert android.take() == [
@@ -818,6 +844,8 @@ async def test_routing(env: Env, hass: HomeAssistant) -> None:
                 "clickAction": link_of(parcel),
                 "notification_icon": OUT,
                 "color": ORANGE,
+                "priority": "high",
+                "ttl": 0,
             },
         }
     ]
@@ -1499,7 +1527,8 @@ async def test_undoing_a_delivery_replaces_its_notification_quietly(
     await env.goto(at(9))
     env.change(parcel, S.OUT_FOR_DELIVERY)
     await env.settle()
-    assert heard() == [(tag, f"Out for delivery{SEP}DPD", None)]
+    urgent = None if kind == "android" else {"interruption-level": "time-sensitive"}
+    assert heard() == [(tag, f"Out for delivery{SEP}DPD", urgent)]
     await env.goto(at(10, 42))
     hand(mark_delivered)
     await env.settle()
@@ -2350,7 +2379,7 @@ async def test_news_after_a_merge_alerts_again(env: Env, combined: bool) -> None
         await env.settle()
         for phone in phones:
             [payload] = phone.take()
-            assert not {"silent", "push", "alert_once"} & payload["data"].keys()
+            assert not quiet_keys(payload["data"])
 
 
 async def test_two_parcels_merged_at_once_keep_one_notification(env: Env) -> None:
@@ -3158,7 +3187,7 @@ async def test_switches(env: Env, hass: HomeAssistant) -> None:
         {
             "title": "Amazon",
             "message": message,
-            "data": {"tag": tag_of(parcel), "url": link_of(parcel)},
+            "data": {"tag": tag_of(parcel), "url": link_of(parcel), "push": URGENT},
         }
     ]
 
@@ -4573,7 +4602,11 @@ async def test_pin_leads_what_a_package_may_hold(env: Env) -> None:
         pinned(activity(tag, "Amazon", shown, short, 3, OUT, 0.9, silent=True), iphone)
     ]
     assert ipad.take() == [
-        {"title": "Amazon", "message": plain, "data": {"tag": tag, "url": link_of(box)}}
+        {
+            "title": "Amazon",
+            "message": plain,
+            "data": {"tag": tag, "url": link_of(box), "push": URGENT},
+        }
     ]
     assert android.take() == [
         {
@@ -4584,6 +4617,7 @@ async def test_pin_leads_what_a_package_may_hold(env: Env) -> None:
                 "clickAction": link_of(box),
                 "notification_icon": OUT,
                 "color": ORANGE,
+                **URGENT_ANDROID,
             },
         }
     ]
@@ -4758,6 +4792,7 @@ async def test_colour_follows_the_status(
         None,
     ]
     key = status in {S.OUT_FOR_DELIVERY, S.READY_FOR_PICKUP, S.ATTEMPTED, S.EXCEPTION}
+    out = status is S.OUT_FOR_DELIVERY
     assert [payload["data"] for payload in android.take()] == (
         [
             {
@@ -4765,6 +4800,7 @@ async def test_colour_follows_the_status(
                 "clickAction": link_of(parcel),
                 "notification_icon": icon,
                 "color": colour,
+                **(URGENT_ANDROID if out else {}),
             }
         ]
         if key
@@ -4772,7 +4808,15 @@ async def test_colour_follows_the_status(
     )
     # An iPad notification has no colour.
     assert [payload["data"] for payload in ipad.take()] == (
-        [{"tag": tag_of(parcel), "url": link_of(parcel)}] if key else []
+        [
+            {
+                "tag": tag_of(parcel),
+                "url": link_of(parcel),
+                **({"push": URGENT} if out else {}),
+            }
+        ]
+        if key
+        else []
     )
 
     await env.goto(at(10))
@@ -4863,7 +4907,7 @@ async def test_tapping_opens_the_parcel(env: Env, hass: HomeAssistant) -> None:
     link = f"{path}&parcel={first.id}"
     assert [payload["data"]["url"] for payload in iphone.take()] == [link]
     assert [payload["data"] for payload in ipad.take()] == [
-        {"tag": tag_of(first), "url": link}
+        {"tag": tag_of(first), "url": link, "push": URGENT}
     ]
     assert [payload["data"] for payload in android.take()] == [
         {
@@ -4871,6 +4915,7 @@ async def test_tapping_opens_the_parcel(env: Env, hass: HomeAssistant) -> None:
             "clickAction": link,
             "notification_icon": OUT,
             "color": ORANGE,
+            **URGENT_ANDROID,
         }
     ]
     assert (persistent(hass) or "").endswith(f"[Open Parcels]({path})")
@@ -5490,7 +5535,7 @@ async def test_a_step_back_reversed_soon_after_is_quiet(env: Env) -> None:
         {
             "title": "Decathlon",
             "message": out,
-            "data": {"tag": tag, "url": link_of(parcel)},
+            "data": {"tag": tag, "url": link_of(parcel), "push": URGENT},
         }
     ]
     (notification,) = android.take()
@@ -5594,8 +5639,7 @@ async def test_a_devices_first_news_of_a_parcel_alerts_though_it_flips_back(
     assert ipad.take() == []
     (notification,) = other.take()
     assert notification["message"] == f"Out for delivery 15:00{DASH}19:00{SEP}CTT"
-    assert "push" not in notification["data"]
-    assert "alert_once" not in notification["data"]
+    assert not quiet_keys(notification["data"])
 
     await env.goto(at(11, 10))
     env.change(parcel, S.IN_TRANSIT, sent=at(11, 10), eta=tomorrow, label="ctt.pt")
@@ -6045,7 +6089,7 @@ async def test_news_after_a_dismissal_comes_as_notifications(
         {
             "title": "Amazon",
             "message": f"Out for delivery{SEP}DPD",
-            "data": {"tag": news_tag(parcel), "url": link_of(parcel)},
+            "data": {"tag": news_tag(parcel), "url": link_of(parcel), "push": URGENT},
         }
     ]
 
@@ -6242,8 +6286,7 @@ async def test_news_a_dismissed_activity_showed_comes_once_the_status_changed(
     )
     await env.settle()
     data = {"tag": news_tag(parcel), "url": link_of(parcel)}
-    if minute < 45:
-        data["push"] = {"interruption-level": "passive"}
+    data["push"] = {"interruption-level": "passive"} if minute < 45 else URGENT
     assert phone.take() == [
         {
             "title": "Decathlon",
@@ -6460,7 +6503,7 @@ async def test_news_reaches_an_iphone_that_sends_no_token(env: Env) -> None:
         {
             "title": "Amazon",
             "message": out,
-            "data": {"tag": news_tag(parcel), "url": link_of(parcel)},
+            "data": {"tag": news_tag(parcel), "url": link_of(parcel), "push": URGENT},
         }
     ]
 
@@ -6884,7 +6927,7 @@ async def test_news_that_cant_be_notified_after_a_dismissal_is_retried(
         {
             "title": "Amazon",
             "message": f"Out for delivery{SEP}DPD",
-            "data": {"tag": news_tag(parcel), "url": link_of(parcel)},
+            "data": {"tag": news_tag(parcel), "url": link_of(parcel), "push": URGENT},
         }
     ]
 

@@ -53,7 +53,6 @@ from custom_components.parcels.parsers.returns import (
     NOTE_PICKUP_NEXT_WORKING_DAY,
     NOTE_RETURN_RECEIVED,
 )
-from custom_components.parcels.parsers.tracking import tracking_url
 from custom_components.parcels.store import apply_retention
 from custom_components.parcels.views import Viewer, return_json
 
@@ -781,7 +780,8 @@ def test_return_json() -> None:
         "carrier": "ctt_expresso",
         "carrier_name": CARRIER_NAMES["ctt_expresso"],
         "tracking_number": CTT_1,
-        "tracking_url": tracking_url("ctt_expresso", CTT_1),
+        "tracking_url": "https://www.ctt.pt/feapl_2/app/open/objectSearch/"
+        f"objectSearch.jspx?lang=def&objects={CTT_1}",
         "day": "2026-11-11",
         "pickup": "2026-11-11",
         "pickup_rule": "assumed",

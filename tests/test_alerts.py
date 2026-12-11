@@ -26,6 +26,7 @@ from custom_components.parcels.models import Parcel, ParcelEvent, Source
 from custom_components.parcels.notifier import Notifier
 from custom_components.parcels.workdays import WorkingDays
 
+from .test_buttons import add_buttons, amazon_parcel, titles
 from .test_notifier import ALEX, DAY, SAM, Env, Phone, at, on, window
 
 S = ParcelStatus
@@ -442,3 +443,54 @@ async def test_alerts_off_by_default(
     finally:
         await found.alerts.async_stop()
         await found.notifier.async_stop()
+
+
+async def test_alerts_have_buttons(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A late parcel's alert offers to mark it delivered, manage it or open
+    its order; a delay's, to manage it, open its order or say it isn't
+    for the home.
+
+    Open order goes to administrators only, as the parcel has no owner.
+    """
+    world = await make_world(hass, freezer)
+    buttons = await add_buttons(world.env)
+    try:
+        amazon_parcel(world.env, eta=on(YESTERDAY), when=at(9, day=YESTERDAY))
+        await world.changed()
+        await world.env.goto(at(8))
+        [[alex], [pixel], [sam]] = world.take()
+        assert (
+            titles(alex)
+            == titles(pixel)
+            == [
+                "Mark delivered",
+                "Manage delivery",
+                "Open order",
+            ]
+        )
+        assert titles(sam) == ["Mark delivered", "Manage delivery"]
+
+        await world.env.goto(at(9))
+        delayed = amazon_parcel(
+            world.env, when=at(8), number=1, order="405-7654321-7654321"
+        )
+        delayed.events.append(
+            ParcelEvent(
+                time=at(9),
+                source=Source.PARSER,
+                status=S.IN_TRANSIT,
+                kind=MailKind.DELAYED,
+                eta=on(DAY + timedelta(days=1)),
+            )
+        )
+        delayed.touch(at(9))
+        await world.changed()
+        [[alex], _, _] = world.take()
+        assert alex["title"] == "Parcel delayed"
+        assert titles(alex) == ["Manage delivery", "Open order", "Not mine"]
+    finally:
+        await buttons.async_stop()
+        await world.alerts.async_stop()
+        await world.notifier.async_stop()

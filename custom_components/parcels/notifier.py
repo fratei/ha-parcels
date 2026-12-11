@@ -223,6 +223,7 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util, slugify
 
+from .buttons import Offer, offers
 from .const import (
     CARRIER_NAMES,
     CONF_COLLAPSE_THRESHOLD,
@@ -248,6 +249,12 @@ from .const import (
 )
 from .customer_returns import linked_parcels, order_index, pickup_today
 from .dedup import boxes_of_day
+from .interruptions import (
+    NO_QUIET_HOURS,
+    QuietHours,
+    mark_time_sensitive,
+    time_sensitive,
+)
 from .models import (
     Parcel,
     ParcelsData,
@@ -461,6 +468,8 @@ class _Device:
     service: str
     kind: DeviceKind
     persons: frozenset[str]
+    # The Home Assistant user the companion app signed in as.
+    user_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,6 +487,9 @@ class _Options:
     pin: bool
     path: str
     muting: Muting = field(default_factory=Muting)
+    # None unless read from the hub options: the start time and the cut-off
+    # alone tell when status news may go.
+    quiet: QuietHours = field(default_factory=lambda: QuietHours(*NO_QUIET_HOURS))
 
     @classmethod
     def from_entry(cls, entry: ConfigEntry) -> _Options:
@@ -500,6 +512,7 @@ class _Options:
             pin=options.get(CONF_PIN_ON_LOCK_SCREEN) is True,
             path=str(options.get(CONF_DASHBOARD_PATH) or DEFAULT_DASHBOARD_PATH),
             muting=Muting.from_options(options),
+            quiet=QuietHours.from_options(options),
         )
 
 
@@ -523,6 +536,11 @@ class _Context:
     def in_window(self) -> bool:
         """Return True between the start time and the cut-off."""
         return self.start <= self.now < self.cutoff
+
+    @property
+    def quiet(self) -> bool:
+        """Return True during quiet hours: notifications wait."""
+        return self.options.quiet.quiet(self.now)
 
 
 class _Result(StrEnum):
@@ -1441,16 +1459,26 @@ def _end_payload(tag: str) -> dict[str, Any]:
 
 
 def _key_payload(
-    content: _Content, tag: str, kind: DeviceKind, *, quiet: bool = False
+    content: _Content,
+    tag: str,
+    kind: DeviceKind,
+    *,
+    quiet: bool = False,
+    urgent: bool = False,
+    actions: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Return a normal notification for an iPad, an Android phone, or an iPhone.
 
     An iPhone gets one for an activity the user dismissed, or whose token
     didn't come. Android tints the icon with the status colour; iOS
     notifications have no colour. A ``quiet`` one replaces the last without
-    an alert: passive on iOS, and on Android while the last still shows.
+    an alert: passive on iOS, and on Android while the last still shows. An
+    ``urgent`` one is time-sensitive (see :mod:`.interruptions`). ``actions``
+    are its buttons (see :mod:`.buttons`).
     """
     data: dict[str, Any] = {"tag": tag}
+    if actions:
+        data["actions"] = [dict(action) for action in actions]
     if kind is DeviceKind.ANDROID:
         data["clickAction"] = content.url
         data["notification_icon"] = content.icon
@@ -1461,6 +1489,8 @@ def _key_payload(
         data["url"] = content.url
         if quiet:
             data["push"] = {"interruption-level": "passive"}
+    if urgent and not quiet:
+        mark_time_sensitive(data, android=kind is DeviceKind.ANDROID)
     return {"title": content.title, "message": content.message, "data": data}
 
 
@@ -1726,6 +1756,9 @@ def _new_day() -> dict[str, Any]:
         # the status its notification had told: once unmuted, the parcel's
         # notification comes back quietly.
         "muted": {},
+        # Each parcel whose news a muted status held from a device today, with
+        # that status: once unmuted, the news comes quietly.
+        "hushed": {},
         # Each parcel's news status (":later" once it moved to a later day),
         # when it left the statuses it held, and whether news is now quiet.
         "held": {},
@@ -1893,6 +1926,7 @@ def _sanitize_day(raw: Mapping[str, Any]) -> dict[str, Any]:
     day["alias"] = _statuses_by_device(raw.get("alias"))
     day["clear"] = _ids_by_device(raw.get("clear"))
     day["muted"] = _statuses_by_device(raw.get("muted"))
+    day["hushed"] = _statuses_by_device(raw.get("hushed"))
     day["held"] = _sanitize_held(raw.get("held"))
     return day
 
@@ -2132,6 +2166,9 @@ class Notifier:
         # quietly, as they are now: one merged into each took its own along,
         # and changed its title.
         self._resend: dict[str, set[str]] = {}
+        # The news of a parcel a device's user acted on with a button, by
+        # device: it comes quietly (see note_tapped).
+        self._tapped: dict[str, dict[str, str]] = {}
         self._merged_day: str | None = None
         self._saved = json.dumps(self._data, sort_keys=True)
 
@@ -2315,8 +2352,12 @@ class Notifier:
         return list(_recipients(self._discover_devices(), options).values())
 
     def notification_window(self, day: date) -> tuple[datetime, datetime]:
-        """Return a day's start time and cut-off, as UTC."""
-        return _window(day, _Options.from_entry(self.entry))
+        """Return when a day's notifications may go, outside quiet hours, as UTC."""
+        return _Options.from_entry(self.entry).quiet.window(day)
+
+    def quiet_now(self) -> bool:
+        """Return True during quiet hours."""
+        return _Options.from_entry(self.entry).quiet.quiet(dt_util.utcnow())
 
     def parcel_url(self, parcel_id: str) -> str:
         """Return the dashboard path that opens a parcel's details."""
@@ -2333,6 +2374,45 @@ class Notifier:
     def muting(self) -> Muting:
         """Return the shops and carriers whose parcels don't notify."""
         return _Options.from_entry(self.entry).muting
+
+    def buttons(self, offer: Offer | None, device: _Device) -> list[dict[str, Any]]:
+        """Return a notification's buttons for a device (see :mod:`.buttons`)."""
+        source = getattr(self._host, "buttons", None)
+        if offer is None or source is None:
+            return []
+        return source.actions(offer, device, android=device.kind is DeviceKind.ANDROID)
+
+    def forget_buttons(self, actions: Iterable[Mapping[str, Any]]) -> None:
+        """Forget the buttons of a notification that didn't go."""
+        if (source := getattr(self._host, "buttons", None)) is not None:
+            source.forget(actions)
+
+    def reply_payload(
+        self, device: _Device, tag: str, parcel: Parcel, message: str
+    ) -> dict[str, Any]:
+        """Return a quiet notification, in a tapped one's place, of what a tap did."""
+        content = _Content(
+            title=_title(parcel.state),
+            message=message,
+            critical="",
+            progress=0,
+            progress_max=1,
+            icon=ICONS.get(parcel.state.status, DEFAULT_ICON),
+            color=COLORS.get(parcel.state.status, DEFAULT_COLOR),
+            relevance=0.0,
+            when=None,
+            status="",
+            url=self.parcel_url(parcel.id),
+        )
+        return _key_payload(content, tag, device.kind, quiet=True)
+
+    @callback
+    def note_tapped(self, device_id: str, parcel: Parcel) -> None:
+        """Note that a device's user acted on a parcel with a button.
+
+        That device then hears of the parcel's news quietly, once.
+        """
+        self._tapped.setdefault(device_id, {})[parcel.id] = parcel.state.status.value
 
     async def async_notify(
         self, service: str, kind: DeviceKind, payload: dict[str, Any]
@@ -2554,6 +2634,7 @@ class Notifier:
                 persons=frozenset(
                     persons.get(user_id, ()) if isinstance(user_id, str) else ()
                 ),
+                user_id=user_id if isinstance(user_id, str) and user_id else None,
             )
         return {device.device_id: device for device in by_service.values()}
 
@@ -2887,17 +2968,26 @@ class Notifier:
         device: _Device,
         parcels: dict[str, Parcel],
     ) -> None:
-        """Take the notifications of muted parcels off a device.
+        """Take the notifications of muted and archived parcels off a device.
 
         A muted shop's or carrier's parcel ends its iPhone activity as it
-        leaves the board; its notification goes too, on iPads, Android phones
-        and iPhones alike. Once unmuted, its notification comes back quietly
-        (see _async_notify_key).
+        leaves the board, and so does an archived one, also one archived as
+        not for the home; its notification goes too, on iPads, Android phones
+        and iPhones alike. Once unmuted or brought back, its notification
+        comes back quietly (see _async_notify_key).
         """
         notified = day["notified"].get(device.device_id, {})
+        stored = self._host.data.parcels
         for parcel_id, status in list(notified.items()):
             parcel = parcels.get(parcel_id)
-            if parcel is None or not ctx.options.muting.mutes(parcel.state):
+            archived = (
+                parcel is None
+                and (kept := stored.get(parcel_id)) is not None
+                and kept.archived is not None
+            )
+            if not archived and (
+                parcel is None or not ctx.options.muting.mutes(parcel.state)
+            ):
                 continue
             owner = _tag_owner(day, device.device_id, parcel_id)
             tag = (
@@ -2913,6 +3003,34 @@ class Notifier:
                 day["muted"].setdefault(device.device_id, {})[parcel_id] = status
             elif result is _Result.FAILED:
                 self._retry(ctx.now)
+
+    async def _async_hush(
+        self,
+        ctx: _Context,
+        day: dict[str, Any],
+        device: _Device,
+        parcel: Parcel,
+        tag: str,
+    ) -> None:
+        """Hold the news of a muted status from a device.
+
+        What the device was told of the parcel no longer holds, so it's taken
+        off. Once the status is unmuted, its news comes quietly, as a muted
+        shop's does (see _async_notify_key).
+        """
+        notified = day["notified"].get(device.device_id, {})
+        if parcel.id in notified:
+            result = await self._async_send(
+                device.service, device.kind, _end_payload(tag)
+            )
+            if result is _Result.FAILED:
+                self._retry(ctx.now)
+            if result is not _Result.SENT:
+                return
+            del notified[parcel.id]
+        day["hushed"].setdefault(device.device_id, {})[parcel.id] = (
+            parcel.state.status.value
+        )
 
     def _merged_news(self, parcel: Parcel, device_id: str) -> bool:
         """Return whether a device was told of a parcel's news before a merge.
@@ -3717,20 +3835,37 @@ class Notifier:
         """
         notified = day["notified"].get(device.device_id, {})
         muted = day["muted"].get(device.device_id, {})
+        hushed = day["hushed"].get(device.device_id, {})
+        tapped = self._tapped.get(device.device_id, {})
+        status = parcel.state.status.value
         quiet = (
             (parcel.id in self._flipping and _told(day, device.device_id, parcel.id))
             or _undone(day, device.device_id, parcel)
             or self._merged_news(parcel, device.device_id)
-            or notified.get(parcel.id) == parcel.state.status.value
+            or notified.get(parcel.id) == status
             or parcel.id in muted
+            or hushed.get(parcel.id) == status
+            or tapped.get(parcel.id) == status
         )
-        payload = _key_payload(content, tag, device.kind, quiet=quiet)
+        actions = self.buttons(
+            offers(status, [parcel], tag, ctx.options.muting), device
+        )
+        payload = _key_payload(
+            content,
+            tag,
+            device.kind,
+            quiet=quiet,
+            urgent=time_sensitive(parcel.state, ctx.today),
+            actions=actions,
+        )
         result = await self._async_send(device.service, device.kind, payload)
+        if result is not _Result.SENT:
+            self.forget_buttons(actions)
         if result is _Result.SENT:
-            day["notified"].setdefault(device.device_id, {})[parcel.id] = (
-                parcel.state.status.value
-            )
+            day["notified"].setdefault(device.device_id, {})[parcel.id] = status
             muted.pop(parcel.id, None)
+            hushed.pop(parcel.id, None)
+            tapped.pop(parcel.id, None)
             self._up_to_date(parcel.id, device.device_id)
             self._resend.get(device.device_id, set()).discard(parcel.id)
             return True
@@ -3754,8 +3889,11 @@ class Notifier:
         hasn't sent a new activity's token 5 minutes after its start; news
         that one of the iPhone's activities already showed that day isn't sent
         again, until the parcel's status changes. Once that news is sent, the
-        activity shows it quietly when its token comes.
+        activity shows it quietly when its token comes. Such news waits for
+        the end of quiet hours, and a muted status's news doesn't go.
         """
+        if ctx.quiet:
+            return
         if record["running"]:
             started = _parse_dt(record["started"])
             if (
@@ -3777,13 +3915,12 @@ class Notifier:
                 or self._due_again(device.device_id, parcel)
             ):
                 continue
+            tag = _news_tag(_tag_owner(day, device.device_id, parcel.id))
+            if ctx.options.muting.mutes_news(parcel.state):
+                await self._async_hush(ctx, day, device, parcel, tag)
+                continue
             if await self._async_notify_key(
-                ctx,
-                day,
-                device,
-                parcel,
-                content_of(parcel),
-                _news_tag(_tag_owner(day, device.device_id, parcel.id)),
+                ctx, day, device, parcel, content_of(parcel), tag
             ):
                 sent = True
             else:
@@ -3802,9 +3939,10 @@ class Notifier:
         """Notify an iPad or an Android phone of key changes of today's parcels.
 
         Each return pickup gets one notification while it waits. An inferred
-        delivery isn't news, so it notifies no one.
+        delivery isn't news, so it notifies no one. News waits for the end of
+        quiet hours, and a muted status's news doesn't go.
         """
-        if not ctx.in_window or not self.live_activities_enabled:
+        if not ctx.in_window or ctx.quiet or not self.live_activities_enabled:
             return
         board = [
             parcel
@@ -3821,20 +3959,17 @@ class Notifier:
                 or self._due_again(device.device_id, parcel)
             ):
                 continue
+            tag = _parcel_tag(_tag_owner(day, device.device_id, parcel.id))
+            if ctx.options.muting.mutes_news(parcel.state):
+                await self._async_hush(ctx, day, device, parcel, tag)
+                continue
             content = _parcel_content(
                 parcel,
                 ctx,
                 possibly.get(parcel.id, ()),
                 holds=_holds(riding.get(parcel.id, ())),
             )
-            await self._async_notify_key(
-                ctx,
-                day,
-                device,
-                parcel,
-                content,
-                _parcel_tag(_tag_owner(day, device.device_id, parcel.id)),
-            )
+            await self._async_notify_key(ctx, day, device, parcel, content, tag)
         for item in pickups:
             entry = item.entry
             sent = day["notified"].get(device.device_id, {})
@@ -3925,6 +4060,9 @@ class Notifier:
             ctx.cutoff,
             _local_at(tomorrow, time(0, 0)),
             _window(tomorrow, ctx.options)[0],
+            # Status news held during quiet hours goes as they end.
+            ctx.options.quiet.window(ctx.today)[0],
+            ctx.options.quiet.window(tomorrow)[0],
             *self._wake_points,
         ]
         if self._retry_at is not None:

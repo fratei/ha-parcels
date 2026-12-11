@@ -120,6 +120,13 @@ archive:
       selector:
         text:
 
+unarchive:
+  fields:
+    parcel_id:
+      required: true
+      selector:
+        text:
+
 undo_merge:
   fields:
     parcel_id:

@@ -61,6 +61,7 @@ from .const import (
     CONF_LOOKBACK_DAYS,
     CONF_MUTED_CARRIERS,
     CONF_MUTED_SHOPS,
+    CONF_MUTED_STATUSES,
     CONF_NOTIFY_PERSONS,
     CONF_OWNER,
     CONF_PARCEL_APP_ADD,
@@ -73,6 +74,8 @@ from .const import (
     CONF_PIN_ON_LOCK_SCREEN,
     CONF_PROVIDER,
     CONF_PURGE_DAYS,
+    CONF_QUIET_END,
+    CONF_QUIET_START,
     CONF_SEVENTEENTRACK,
     CONF_START_TIME,
     CONF_TEST_DEVICE,
@@ -107,9 +110,11 @@ from .const import (
     PROVIDER_MICROSOFT,
     AIMode,
 )
+from .interruptions import QuietHours, valid_quiet_hours
 from .mail.errors import MailApiDisabled, MailAuthError, MailError, MailNoMailbox
 from .mail.oauth import create_client
 from .models import merchant_key
+from .muting import MUTABLE_STATUSES
 from .parcelapp.api import (
     ErrorKind,
     ParcelAppError,
@@ -148,6 +153,7 @@ HUB_DEFAULTS: dict[str, Any] = {
     CONF_HEADS_UP_TIME: DEFAULT_HEADS_UP_TIME,
     CONF_MUTED_SHOPS: [],
     CONF_MUTED_CARRIERS: [],
+    CONF_MUTED_STATUSES: [],
     CONF_SEVENTEENTRACK: DEFAULT_SEVENTEENTRACK,
     CONF_TEST_MODE: False,
     CONF_ARCHIVE_DAYS: DEFAULT_ARCHIVE_DAYS,
@@ -225,6 +231,9 @@ def _hub_fields(shops: list[str]) -> dict[Any, Any]:
         probatio.Required(
             CONF_CUTOFF_TIME, default=DEFAULT_CUTOFF_TIME
         ): TimeSelector(),
+        # Unset, quiet hours run from the cut-off to the start time.
+        probatio.Optional(CONF_QUIET_START): TimeSelector(),
+        probatio.Optional(CONF_QUIET_END): TimeSelector(),
         probatio.Required(
             CONF_COLLAPSE_THRESHOLD, default=DEFAULT_COLLAPSE_THRESHOLD
         ): NumberSelector(
@@ -259,6 +268,14 @@ def _hub_fields(shops: list[str]) -> dict[Any, Any]:
                 multiple=True,
                 mode=SelectSelectorMode.DROPDOWN,
                 translation_key="carrier",
+            )
+        ),
+        probatio.Optional(CONF_MUTED_STATUSES): SelectSelector(
+            SelectSelectorConfig(
+                options=[status.value for status in MUTABLE_STATUSES],
+                multiple=True,
+                mode=SelectSelectorMode.LIST,
+                translation_key=CONF_MUTED_STATUSES,
             )
         ),
         probatio.Required(
@@ -533,6 +550,9 @@ class HubOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is None:
             values = {**HUB_DEFAULTS, **self.config_entry.options}
+            quiet = QuietHours.from_options(values)
+            values.setdefault(CONF_QUIET_START, quiet.start.strftime("%H:%M:%S"))
+            values.setdefault(CONF_QUIET_END, quiet.end.strftime("%H:%M:%S"))
         else:
             values = dict(user_input)
             options = self._options(user_input)
@@ -596,6 +616,11 @@ class HubOptionsFlow(OptionsFlow):
                 for code in _names(user_input.get(CONF_MUTED_CARRIERS))
                 if code in CARRIER_NAMES
             ],
+            CONF_MUTED_STATUSES: [
+                status.value
+                for status in MUTABLE_STATUSES
+                if status.value in _names(user_input.get(CONF_MUTED_STATUSES))
+            ],
             CONF_SEVENTEENTRACK: bool(user_input[CONF_SEVENTEENTRACK]),
             CONF_TEST_MODE: test_mode,
             CONF_ARCHIVE_DAYS: int(user_input[CONF_ARCHIVE_DAYS]),
@@ -604,6 +629,9 @@ class HubOptionsFlow(OptionsFlow):
         }
         if test_device:
             options[CONF_TEST_DEVICE] = test_device
+        for key in (CONF_QUIET_START, CONF_QUIET_END):
+            if value := user_input.get(key):
+                options[key] = _time_value(value).strftime("%H:%M:%S")
         if ai_task := user_input.get(CONF_AI_TASK):
             options[CONF_AI_TASK] = ai_task
         options.update(self._parcel_app_options(user_input))
@@ -649,13 +677,19 @@ class HubOptionsFlow(OptionsFlow):
         start = _time_value(options[CONF_START_TIME])
         if cutoff != time(0, 0) and cutoff <= start:
             errors[CONF_CUTOFF_TIME] = "cutoff_before_start"
-        heads_up = _time_value(options[CONF_HEADS_UP_TIME])
+        # Unset, quiet hours run from the cut-off to the start time.
+        quiet = QuietHours.from_options(options)
+        quiet_set = [
+            key for key in (CONF_QUIET_START, CONF_QUIET_END) if key in options
+        ]
+        if quiet_set and not valid_quiet_hours(quiet.start, quiet.end):
+            errors[quiet_set[0]] = "quiet_hours_midnight"
         if (
             options[CONF_HEADS_UP]
-            and CONF_CUTOFF_TIME not in errors
-            and (heads_up < start or (cutoff != time(0, 0) and heads_up >= cutoff))
+            and not errors.keys() & {CONF_CUTOFF_TIME, CONF_QUIET_START, CONF_QUIET_END}
+            and not quiet.allows(_time_value(options[CONF_HEADS_UP_TIME]))
         ):
-            errors[CONF_HEADS_UP_TIME] = "heads_up_outside_day"
+            errors[CONF_HEADS_UP_TIME] = "heads_up_in_quiet_hours"
         if options[CONF_PURGE_DAYS] <= options[CONF_ARCHIVE_DAYS]:
             errors[CONF_PURGE_DAYS] = "purge_before_archive"
         if ai_task := options.get(CONF_AI_TASK):

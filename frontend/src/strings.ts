@@ -228,6 +228,9 @@ export const STRINGS = {
   keepInferredFailed: "Couldn't keep the delivery: {message}",
   handDeliveredNotice: "Marked delivered by hand. Undo if it hasn't arrived.",
   undoHandDeliveredLabel: "Undo marking {title} delivered",
+  notMineNotice:
+    "Archived as not for this home, with a notification's Not mine button. Undo brings it back.",
+  undoNotMineLabel: "Bring back {title}",
   /** A shop's shipped e-mail without a tracking number: the note under the chip. */
   awaitingNumber: "No tracking number from the shop",
   awaitingNumberLabel: "no tracking number from the shop",
@@ -398,6 +401,10 @@ export const STRINGS = {
   carrier: "Delivered by",
   notKnownYet: "Not known yet",
   trackOnline: "Track on the carrier's site",
+  manageDelivery: "Manage delivery",
+  trackLive: "Track live",
+  openOrder: "Open order",
+  openOrders: "Open your orders",
   opensInNewTab: "(opens in a new tab)",
   trackingNumber: "Tracking number",
   copy: "Copy",

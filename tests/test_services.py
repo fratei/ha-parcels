@@ -587,7 +587,10 @@ async def test_update_bad_input(
 async def test_mark_delivered_and_archive(
     hass: HomeAssistant, engine: ParcelsEngine
 ) -> None:
-    """A parcel can be marked delivered now, then archived."""
+    """A parcel can be marked delivered now, archived, and brought back.
+
+    Bringing back one archived as not the home's lets news reopen it again.
+    """
     parcel_id = await add(hass, CTT_NUMBER)
 
     await call(hass, "mark_delivered", {"parcel_id": parcel_id})
@@ -597,6 +600,14 @@ async def test_mark_delivered_and_archive(
 
     await call(hass, "archive", {"parcel_id": parcel_id})
     assert parcel.archived == dt_util.utcnow()
+    await call(hass, "unarchive", {"parcel_id": parcel_id})
+    assert parcel.archived is None
+    await refused(hass, "unarchive", {"parcel_id": parcel_id}, "not_archived")
+    engine.not_mine(parcel_id)
+    assert parcel.not_mine
+    await call(hass, "unarchive", {"parcel_id": parcel_id})
+    assert parcel.archived is None
+    assert not parcel.not_mine
     await refused(hass, "archive", {"parcel_id": "p_missing"}, "unknown_parcel")
     await refused(hass, "mark_delivered", {"parcel_id": "p_missing"}, "unknown_parcel")
 
@@ -1717,6 +1728,7 @@ async def test_sender_bad_input(
         ("update", {"private": False}),
         ("mark_delivered", {}),
         ("archive", {}),
+        ("unarchive", {}),
         ("undo_merge", {}),
         ("undo_delivery", {}),
         ("split", {"origins": ["man:p_1"]}),

@@ -51,6 +51,7 @@ from .dedup import (
     split_problem,
 )
 from .estimates import Estimate, Estimator
+from .links import carrier_links, parcel_links
 from .models import (
     FILL_ORIGIN_SUFFIX,
     FilteredItem,
@@ -73,7 +74,6 @@ from .models import (
 )
 from .parsers.codes import strip_codes
 from .parsers.senders import is_free_mail, lookup, organizational_domain
-from .parsers.tracking import tracking_url
 from .return_window import (
     ReturnWindow,
     has_return_reminder,
@@ -334,6 +334,7 @@ def parcel_json(
     eta = state.eta
     restricted = not viewer.can_see(parcel)
     awaiting = awaiting_number(parcel)
+    links = parcel_links(parcel, state)
     result: dict[str, Any] = {
         "id": parcel.id,
         "merchant": state.merchant,
@@ -342,7 +343,13 @@ def parcel_json(
         "carrier": state.carrier,
         "carrier_name": state.carrier_name,
         "tracking_number": state.tracking_number,
-        "tracking_url": state.tracking_url,
+        # The carrier's and the shop's pages (see links.py).
+        "tracking_url": links.tracking,
+        "manage_url": links.manage,
+        "live_url": links.live,
+        "order_links": [
+            {"url": link.url, "order": link.order} for link in links.orders
+        ],
         "status": state.status.value,
         "status_time": dt_to_str(state.status_time),
         "eta_start": eta.start.isoformat() if eta else None,
@@ -382,6 +389,8 @@ def parcel_json(
         "auto_merged": parcel.auto_merged.as_dict() if parcel.auto_merged else None,
         "provisional": state.provisional,
         "archived": parcel.archived is not None,
+        # Archived with a notification's Not mine: Undo brings it back.
+        "not_mine": parcel.not_mine,
         "origins": splittable_origins(parcel),
         "shipment_group": shipment,
         "name": state.name,
@@ -419,6 +428,10 @@ def parcel_json(
             carrier_name=None,
             tracking_number=None,
             tracking_url=None,
+            manage_url=None,
+            live_url=None,
+            order_links=[],
+            not_mine=False,
             pickup_point=None,
             pickup_code=None,
             has_code=False,
@@ -533,7 +546,7 @@ def return_json(
         "carrier": carrier,
         "carrier_name": CARRIER_NAMES.get(carrier, carrier) if carrier else None,
         "tracking_number": number,
-        "tracking_url": tracking_url(carrier, number) if number else None,
+        "tracking_url": carrier_links(carrier, number).tracking if number else None,
         "day": entry.day.isoformat(),
         "pickup": pickup[0].isoformat() if pickup else None,
         "pickup_rule": pickup[1].value if pickup else None,

@@ -32,6 +32,7 @@ from custom_components.parcels.notifier import Notifier
 from custom_components.parcels.parsers.base import Eta
 from custom_components.parcels.return_window import set_return_reminder
 
+from .test_buttons import ORDER_PAGE, add_buttons, amazon_parcel, titles
 from .test_notifier import (
     ALEX,
     DAY,
@@ -407,3 +408,63 @@ async def test_no_return_reminder_turned_on_on_the_last_day(world: World) -> Non
 
     await env.goto(at(8, day=date(2026, 6, 21)))
     assert returns(world.alex) == []
+
+
+async def test_buttons_of_a_heads_up_and_a_return_reminder(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A heads-up about one parcel has its buttons; about several, none.
+
+    A return reminder opens the order, for administrators as the parcel has
+    no owner.
+    """
+    world = await make_world(hass, freezer)
+    buttons = await add_buttons(world.env)
+    env = world.env
+    try:
+        amazon_parcel(env, eta=on(NEXT_DAY))
+        await world.changed()
+        await env.goto(at(19))
+        heads_up = [
+            payload
+            for payload in world.alex.take_all()
+            if payload["data"].get("tag") == TAG
+        ]
+        assert [titles(payload) for payload in heads_up] == [
+            ["Manage delivery", "Open order", "Mute this shop"]
+        ]
+        [sams] = [
+            payload
+            for payload in world.sam.take_all()
+            if payload["data"].get("tag") == TAG
+        ]
+        assert titles(sams) == ["Manage delivery"]
+
+        amazon_parcel(
+            env,
+            eta=on(NEXT_DAY + timedelta(days=1)),
+            number=1,
+            order="405-7654321-7654321",
+        )
+        env.parcel(eta=on(NEXT_DAY + timedelta(days=1)), merchant="Zalando")
+        await env.goto(at(19, day=NEXT_DAY))
+        heads_up = [
+            payload
+            for payload in world.alex.take_all()
+            if payload["data"].get("tag") == TAG
+        ]
+        assert [titles(payload) for payload in heads_up] == [[]]
+
+        delivered = amazon_parcel(env, S.DELIVERED, when=at(10), number=1)
+        set_return_reminder(env.host.data, delivered, True, at(18))
+        await world.changed()
+        await env.goto(at(8, day=date(2026, 7, 16)))
+        [reminder] = returns(world.alex)
+        assert reminder["data"]["actions"] == [
+            {"action": "URI", "title": "Open order", "uri": ORDER_PAGE}
+        ]
+        assert "actions" not in returns(world.sam)[0]["data"]
+    finally:
+        await buttons.async_stop()
+        await world.notices.async_stop()
+        await world.notifier.async_stop()

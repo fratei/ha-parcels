@@ -30,6 +30,7 @@ from custom_components.parcels.dedup import (
     keep_apart,
     manual_origin_id,
     mark_delivered,
+    mark_not_mine,
     merge_parcels,
     message_shells,
     order_parcels,
@@ -39,6 +40,7 @@ from custom_components.parcels.dedup import (
     remove_owner_from,
     restore_cancellations,
     split_parcel,
+    unarchive_parcel,
     undo_auto_merge,
     undo_delivery,
     update_parcel,
@@ -1443,6 +1445,62 @@ def test_reapplying_replaces_the_events() -> None:
     parcel = data.parcels[again.parcel_id]
     assert len(parcel.events) == 1
     assert parcel.state.status is S.IN_TRANSIT
+
+
+def test_news_doesnt_bring_back_a_parcel_that_isnt_mine() -> None:
+    """Archived as not the home's, a parcel stays archived whatever comes.
+
+    News, a merge with an open parcel and an undone delivery leave it
+    archived; bringing it back does, once, and news can bring it back again
+    after a later archive.
+    """
+    data = ParcelsData()
+    pid = apply_contribution(
+        data, contribution("msg:a#0", carrier="dpd", number=DPD), T0
+    ).parcel_id
+    parcel = mark_not_mine(data, pid, at(days=1))
+    assert parcel.archived == at(days=1)
+    assert parcel.not_mine
+    apply_contribution(
+        data,
+        contribution(
+            "msg:b#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            time=at(days=2),
+            carrier="dpd",
+            number=DPD,
+        ),
+        at(days=2),
+    )
+    assert data.parcels[pid].archived == at(days=1)
+    other = apply_contribution(
+        data, contribution("msg:c#0", merchant="Shop", orders=["#7"]), at(days=2)
+    ).parcel_id
+    merged = merge_parcels(data, other, [pid], at(days=3))
+    assert merged.not_mine
+    assert merged.archived == at(days=1)
+    mark_delivered(data, merged.id, at(days=3, hours=1))
+    undo_delivery(data, merged.id, at(days=3, hours=2))
+    assert merged.archived == at(days=1)
+
+    assert unarchive_parcel(data, merged.id, at(days=4)) is merged
+    assert merged.archived is None
+    assert not merged.not_mine
+    with pytest.raises(DedupError, match="not_archived"):
+        unarchive_parcel(data, merged.id, at(days=4))
+    archive_parcel(data, merged.id, at(days=5))
+    apply_contribution(
+        data,
+        contribution(
+            "msg:d#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            time=at(days=6),
+            carrier="dpd",
+            number=DPD,
+        ),
+        at(days=6),
+    )
+    assert merged.archived is None
 
 
 def test_news_brings_back_an_archived_parcel() -> None:

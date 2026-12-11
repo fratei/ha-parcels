@@ -81,6 +81,7 @@ HUB_INPUT: dict[str, Any] = {
     "heads_up_time": "19:30:00",
     "muted_shops": ["Example Shop"],
     "muted_carriers": ["dpd"],
+    "muted_statuses": ["delivered"],
     "seventeentrack": False,
     "test_mode": False,
     "archive_days": 7,
@@ -532,8 +533,8 @@ async def test_hub_options(
         ({"test_mode": True}, {"test_device": "test_device_required"}),
         ({"cutoff_time": "07:30:00"}, {"cutoff_time": "cutoff_before_start"}),
         ({"archive_days": 30}, {"purge_days": "purge_before_archive"}),
-        ({"heads_up_time": "21:00:00"}, {"heads_up_time": "heads_up_outside_day"}),
-        ({"heads_up_time": "07:00:00"}, {"heads_up_time": "heads_up_outside_day"}),
+        ({"heads_up_time": "21:00:00"}, {"heads_up_time": "heads_up_in_quiet_hours"}),
+        ({"heads_up_time": "07:00:00"}, {"heads_up_time": "heads_up_in_quiet_hours"}),
     ],
 )
 async def test_hub_options_errors(
@@ -552,6 +553,58 @@ async def test_hub_options_errors(
     assert result["errors"] == errors
     assert set(errors.values()) <= set(STRINGS["options"]["error"])
     assert hub_entry.options == HUB_DEFAULTS
+
+
+def _suggested(result: Any) -> dict[str, Any]:
+    """Return the values a form shows."""
+    return {
+        str(key): (key.description or {}).get("suggested_value")
+        for key in result["data_schema"].schema
+    }
+
+
+async def test_hub_options_quiet_hours(
+    hass: HomeAssistant, hub_entry: MockConfigEntry
+) -> None:
+    """Quiet hours show the cut-off and the start time until set.
+
+    They must run through midnight, and the heads-up must go outside them,
+    also after the cut-off.
+    """
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    shown = _suggested(result)
+    assert (shown["quiet_start"], shown["quiet_end"]) == ("22:00:00", "08:00:00")
+
+    for changes, errors in (
+        (
+            {"quiet_start": "13:00:00", "quiet_end": "15:00:00"},
+            {"quiet_start": "quiet_hours_midnight"},
+        ),
+        (
+            {"quiet_start": "19:00:00", "quiet_end": "07:00:00"},
+            {"heads_up_time": "heads_up_in_quiet_hours"},
+        ),
+    ):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], HUB_INPUT | changes
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == errors
+        assert set(errors.values()) <= set(STRINGS["options"]["error"])
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        HUB_INPUT
+        | {"quiet_start": "23:00", "quiet_end": "06:30", "heads_up_time": "22:30:00"},
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert hub_entry.options["quiet_start"] == "23:00:00"
+    assert hub_entry.options["quiet_end"] == "06:30:00"
+
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    shown = _suggested(result)
+    assert (shown["quiet_start"], shown["quiet_end"]) == ("23:00:00", "06:30:00")
 
 
 async def test_hub_options_heads_up_and_muting(
@@ -588,6 +641,7 @@ async def test_hub_options_heads_up_and_muting(
             "heads_up": False,
             "muted_shops": [" Zalando ", "zalando", ""],
             "muted_carriers": ["gls"],
+            "muted_statuses": ["delivered", "out_for_delivery"],
         },
     )
     await hass.async_block_till_done()
@@ -597,6 +651,7 @@ async def test_hub_options_heads_up_and_muting(
     assert hub_entry.options["heads_up_time"] == "19:00:00"
     assert hub_entry.options["muted_shops"] == ["Zalando"]
     assert hub_entry.options["muted_carriers"] == ["gls"]
+    assert hub_entry.options["muted_statuses"] == ["out_for_delivery", "delivered"]
 
 
 @pytest.mark.parametrize("start", ["08:00:00", "00:00:00", "23:30:00"])

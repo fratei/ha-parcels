@@ -33,7 +33,7 @@ not, the page and the sensors are told when a delivery window is missed
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine, Iterable, Mapping
+from collections.abc import Coroutine, Iterable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 import json
 import logging
@@ -60,6 +60,7 @@ from .attention import (
     next_change,
     todays_window,
 )
+from .buttons import offers
 from .const import CONF_ATTENTION_ALERTS, DEFAULT_ATTENTION_ALERTS, SIGNAL_DATA_UPDATED
 from .models import Parcel, dt_from_str, dt_to_str, local_date, one_day
 from .muting import Muting
@@ -146,10 +147,21 @@ def alert_message(parcel: Parcel, concern: Concern, today: date) -> tuple[str, s
 
 
 def alert_payload(
-    kind: DeviceKind, token: str, *, title: str, message: str, url: str
+    kind: DeviceKind,
+    token: str,
+    *,
+    title: str,
+    message: str,
+    url: str,
+    actions: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Return an alert for a device: a tap opens the parcel's details."""
+    """Return an alert for a device: a tap opens the parcel's details.
+
+    ``actions`` are its buttons (see :mod:`.buttons`).
+    """
     data: dict[str, Any] = {"tag": f"{TAG_PREFIX}{token}"}
+    if actions:
+        data["actions"] = [dict(action) for action in actions]
     if kind is DeviceKind.ANDROID:
         data["clickAction"] = url
         data["notification_icon"] = ICON
@@ -472,13 +484,24 @@ class AttentionAlerts:
         token = record["token"] if record is not None else secrets.token_hex(8)
         title, message = alert_message(parcel, concern, today)
         url = notifier.parcel_url(parcel.id)
+        offer = offers(
+            concern.reason, [parcel], f"{TAG_PREFIX}{token}", notifier.muting()
+        )
         sent: dict[str, str] = {}
         for device in devices:
+            actions = notifier.buttons(offer, device)
             payload = alert_payload(
-                device.kind, token, title=title, message=message, url=url
+                device.kind,
+                token,
+                title=title,
+                message=message,
+                url=url,
+                actions=actions,
             )
             if await notifier.async_notify(device.service, device.kind, payload):
                 sent[device.service] = device.kind.value
+            else:
+                notifier.forget_buttons(actions)
         self._data[parcel.id] = {
             "at": dt_to_str(dt_util.utcnow()),
             "key": concern.key,

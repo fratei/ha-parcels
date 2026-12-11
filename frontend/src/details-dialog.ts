@@ -87,6 +87,8 @@ import { baseStyles, dialogStyles } from "./styles.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type {
   CustomerReturn,
+  OrderInfo,
+  OrderLink,
   Parcel,
   ParcelDetails,
   ReturnWindow,
@@ -830,6 +832,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       ${!restricted && parcel.auto_merged ? this._renderMergeNotice(parcel) : nothing}
       ${!restricted && parcel.inferred ? this._renderInferredNotice(parcel) : nothing}
       ${!restricted && parcel.delivered_by_hand ? this._renderHandNotice(parcel) : nothing}
+      ${!restricted && parcel.not_mine ? this._renderNotMineNotice(parcel) : nothing}
       ${!restricted && parcel.awaiting_number ? this._renderAwaitingNotice(parcel) : nothing}
       ${!restricted && parcel.attention.length ? this._renderAttentionNotice(parcel) : nothing}
       ${!restricted && parcel.provisional
@@ -1157,6 +1160,24 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     </div>`;
   }
 
+  /** Archived with a notification's Not mine button: Undo brings it back. */
+  private _renderNotMineNotice(parcel: Parcel): TemplateResult {
+    return html`<div class="alert" data-not-mine>
+      <ha-icon icon="mdi:package-variant-remove" aria-hidden="true"></ha-icon>
+      <span class="grow">${STRINGS.notMineNotice}</span>
+      <button
+        type="button"
+        class="btn"
+        data-unarchive
+        aria-label=${fmt(STRINGS.undoNotMineLabel, { title: parcelTitle(parcel) })}
+        aria-disabled=${this._busy ? "true" : "false"}
+        @click=${this._unarchive}
+      >
+        ${STRINGS.undo}
+      </button>
+    </div>`;
+  }
+
   /**
    * A shop's shipped e-mail came without a tracking number: the shop's order
    * page (only its owners get the link), and the form to add the number.
@@ -1213,6 +1234,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const window = formatWindow(parcel.window_start, parcel.window_end, locale);
     const carrier = carrierLabel(parcel);
     const url = parcel.restricted ? null : safeHttpsUrl(parcel.tracking_url);
+    // The carrier's other pages, when they aren't its tracking page.
+    const manage = parcel.restricted ? null : safeHttpsUrl(parcel.manage_url);
+    const live = parcel.restricted ? null : safeHttpsUrl(parcel.live_url);
     const number = parcel.tracking_number?.trim() ?? "";
     const orders = this._details?.orders ?? [];
     const packages = shipmentPackages(this.snapshot?.parcels ?? [], parcel);
@@ -1267,6 +1291,28 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                   ${STRINGS.trackOnline}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
                   <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
                 </a>`
+              : nothing}${manage && manage !== url
+              ? html`<a
+                  class="link"
+                  href=${manage}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-manage
+                >
+                  ${STRINGS.manageDelivery}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
+                  <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
+                </a>`
+              : nothing}${live && live !== url && live !== manage
+              ? html`<a
+                  class="link"
+                  href=${live}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-live
+                >
+                  ${STRINGS.trackLive}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
+                  <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
+                </a>`
               : nothing}`,
           )
         : nothing}
@@ -1304,23 +1350,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       ${parcel.merchant ? row(STRINGS.merchant, parcel.merchant) : nothing}
       ${parcel.seller ? row(STRINGS.seller, parcel.seller) : nothing}
       ${name ? row(STRINGS.parcelAppName, name) : nothing}
-      ${orders.length
-        ? row(
-            STRINGS.orders,
-            html`<ul>
-              ${orders.map(
-                (order) =>
-                  html`<li>
-                    ${order.number}${order.placed_at
-                      ? ` · ${formatDateTime(order.placed_at, locale)}`
-                      : ""}
-                  </li>`,
-              )}
-            </ul>`,
-          )
-        : parcel.order_numbers.length
-          ? row(STRINGS.orders, parcel.order_numbers.join(", "))
-          : nothing}
+      ${this._renderOrders(parcel, orders, row)}
       ${parcel.references.length ? row(STRINGS.references, parcel.references.join(", ")) : nothing}
       ${parcel.items.length
         ? row(
@@ -1335,6 +1365,52 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       ${code ? row(STRINGS.pickupCode, code) : nothing}
       ${parcel.restricted ? nothing : row(STRINGS.parcelId, parcel.id)}
     </dl>`;
+  }
+
+  /**
+   * The parcel's orders, each with its shop's page when it has one; a shop
+   * whose page isn't per order, as Leroy Merlin's, links its orders page.
+   */
+  private _renderOrders(
+    parcel: Parcel,
+    orders: OrderInfo[],
+    row: (label: string, value: unknown) => TemplateResult,
+  ): TemplateResult | typeof nothing {
+    const locale = this.locale;
+    const links = parcel.restricted ? [] : parcel.order_links;
+    if (!orders.length && !links.length) {
+      return parcel.order_numbers.length
+        ? row(STRINGS.orders, parcel.order_numbers.join(", "))
+        : nothing;
+    }
+    const shown = orders.length
+      ? orders.map((order) => ({ number: order.number, placed: order.placed_at }))
+      : parcel.order_numbers.map((number) => ({ number, placed: null }));
+    const pages = links.filter((link) => link.order === null);
+    return row(
+      STRINGS.orders,
+      html`<ul>
+        ${shown.map((order) => {
+          const page = links.find((link) => link.order === order.number);
+          return html`<li>
+            ${order.number}${order.placed ? ` · ${formatDateTime(order.placed, locale)}` : ""}
+            ${page ? this._renderOrderLink(page, STRINGS.openOrder) : nothing}
+          </li>`;
+        })}
+        ${pages.map((page) => html`<li>${this._renderOrderLink(page, STRINGS.openOrders)}</li>`)}
+      </ul>`,
+    );
+  }
+
+  /** A shop's page of an order, in a new tab. */
+  private _renderOrderLink(page: OrderLink, label: string): TemplateResult | typeof nothing {
+    const link = safeHttpsUrl(page.url);
+    return link
+      ? html`<a class="link" href=${link} target="_blank" rel="noopener noreferrer" data-order-link>
+          ${label}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
+          <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
+        </a>`
+      : nothing;
   }
 
   /** A return of this parcel's items: how far it is and its day; a tap shows the return. */
@@ -1837,6 +1913,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   }
 
   /** Takes back a delivery marked by hand, kept or inferred. */
+  private _unarchive(): void {
+    this._parcelService("unarchive", {});
+  }
+
   private _undoDelivery(): void {
     this._parcelService("undo_delivery", {});
   }

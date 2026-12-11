@@ -428,6 +428,25 @@ describe("normalizeParcel", () => {
     for (const link of ["http://shop.example.com/order/1", "https://user:secret@shop.example.com/", 7, ""]) {
       assert.equal(normalizeParcel({ id: "p1", awaiting_number: true, order_link: link })?.order_link, null);
     }
+    const linked = normalizeParcel({
+      id: "p1",
+      manage_url: "http://www.dpdgroup.com/pt/mydpd/",
+      live_url: "https://user:secret@www.dpdgroup.com/pt/mydpd/",
+      order_links: [
+        { url: "https://www.amazon.es/your-orders/order-details?orderID=1", order: "1" },
+        { url: "javascript:alert(1)", order: "2" },
+        { url: "https://www.leroymerlin.pt/area-de-cliente/seguir-encomenda/", order: 3 },
+        "https://www.amazon.es/",
+      ],
+      not_mine: "yes",
+    });
+    assert.equal(linked?.manage_url, null);
+    assert.equal(linked?.live_url, null);
+    assert.deepEqual(linked?.order_links, [
+      { url: "https://www.amazon.es/your-orders/order-details?orderID=1", order: "1" },
+      { url: "https://www.leroymerlin.pt/area-de-cliente/seguir-encomenda/", order: null },
+    ]);
+    assert.equal(linked?.not_mine, false);
     assert.equal(normalizeParcel({ id: "p1", collect_by: "2026-02-30" })?.collect_by, null);
     assert.equal(normalizeParcel({ id: "p1", eta_source: 3 })?.eta_source, null);
     assert.equal(normalizeParcel({ id: "p1", eta_source: "" })?.eta_source, null);

@@ -46,6 +46,8 @@
           "archive_days": "Archive delivered parcels after",
           "collapse_threshold": "Combine Live Activities above",
           "cutoff_time": "Cut-off time",
+          "quiet_start": "Quiet hours start",
+          "quiet_end": "Quiet hours end",
           "excluded_devices": "Excluded devices",
           "item_names_on_lock_screen": "Show item names on the lock screen and in calendars",
           "notify_persons": "People to notify",
@@ -62,6 +64,7 @@
           "heads_up_time": "Heads-up time",
           "muted_shops": "Muted shops",
           "muted_carriers": "Muted carriers",
+          "muted_statuses": "Muted statuses",
           "purge_days": "Delete delivered parcels after",
           "seventeentrack": "Live status from 17TRACK",
           "start_time": "Start time",
@@ -74,6 +77,8 @@
           "archive_days": "Days after delivery. Archived parcels stay visible in past weeks.",
           "collapse_threshold": "When more packages than this are expected on the same day, they share one Live Activity. Return pickups count; orders that one of the day's packages may hold don't.",
           "cutoff_time": "Remaining Live Activities end at this time; 00:00 is midnight, at the end of the day. Undelivered parcels stay in the persistent notification.",
+          "quiet_start": "From this time, Parcels' phone notifications wait: news of a parcel on iPads, Android phones and iPhones without its Live Activity, alerts, the heads-up, reminders and the replies to buttons. What still holds when quiet hours end goes then. Quiet hours run through midnight, from the cut-off to the start time unless you change them; 00:00 to 00:00 is none. Live Activities keep their own start and cut-off times, and the persistent notification doesn't wait.",
+          "quiet_end": "When quiet hours end, and the notifications that waited go.",
           "excluded_devices": "Companion app devices that never get Live Activities, such as a shared tablet.",
           "item_names_on_lock_screen": "Live Activities are visible on the lock screen, and calendar links in your calendar apps. When off, they show merchant, carrier, status and time window only (and the delivery PIN in Live Activities, if that option is on). Also decides whether the get_deliveries action and Assist's AI tool get item names; spoken answers never say them.",
           "notify_persons": "The companion app devices of these people get Live Activities.",
@@ -85,11 +90,12 @@
           "parcel_app_owner": "The person whose Parcel account the key belongs to. Deliveries from Parcel become their parcels.",
           "parcel_app_postcode": "Sent only for carriers that Parcel can't follow without it, such as Paack. In Portugal, NNNN-NNN.",
           "pin_on_lock_screen": "While a parcel is out for delivery or ready for pickup, its iPhone Live Activity shows the delivery PIN or pickup code. Anyone who can see the phone can read it.",
-          "attention_alerts": "A phone notification when a parcel is late, has had no news for some working days, missed its delivery window or is delayed: once per change, between the start time and the cut-off, while phone notifications are on. Private parcels alert their owners only.",
+          "attention_alerts": "A phone notification when a parcel is late, has had no news for some working days, missed its delivery window or is delayed: once per change, outside quiet hours, while phone notifications are on. Private parcels alert their owners only.",
           "heads_up": "A phone notification listing tomorrow's deliveries that have an expected day from their shop or carrier, not estimates: once per evening, while phone notifications are on. Private parcels go to their owners only.",
-          "heads_up_time": "When the heads-up goes, between the start time and the cut-off. If nothing is expected tomorrow by then, it goes once the first delivery for tomorrow is known, until the cut-off.",
+          "heads_up_time": "When the heads-up goes, outside quiet hours. If nothing is expected tomorrow by then, it goes once the first delivery for tomorrow is known, until quiet hours start.",
           "muted_shops": "Their parcels start no Live Activity and send no phone notification, alert, heads-up or reminder to add a tracking number. The page, the persistent notification, the sensors and the calendar still show them, and their return pickups and return reminders still notify. Type a shop's name if it isn't listed.",
           "muted_carriers": "Their parcels start no Live Activity and send no phone notification, alert, heads-up or reminder to add a tracking number. The page, the persistent notification, the sensors and the calendar still show them, and their return pickups and return reminders still notify.",
+          "muted_statuses": "A parcel's news of these statuses sends no notification to iPads, Android phones and iPhones without its Live Activity. Live Activities still show it, and alerts, the heads-up and reminders still go.",
           "purge_days": "Days after delivery. Must be more than the archive period.",
           "seventeentrack": "Sends tracking numbers, never item names or e-mails, to the 17TRACK integration.",
           "start_time": "Live Activities for parcels expected today, and for the day's return pickups, start at this time.",
@@ -125,13 +131,14 @@
       "ai_unknown": "This AI task couldn't be checked. Only local Ollama models on the Home Assistant host are accepted.",
       "ai_unresolvable": "The address of this Ollama server couldn't be checked. Use an Ollama server on the Home Assistant host.",
       "cutoff_before_start": "The cut-off time must be later than the start time, or 00:00 for midnight.",
-      "heads_up_outside_day": "The heads-up time must be between the start time and the cut-off.",
+      "heads_up_in_quiet_hours": "The heads-up time must be outside quiet hours.",
       "no_folders": "Choose at least one folder.",
       "parcel_app_key_invalid": "This doesn't look like a Parcel API key. Copy it from web.parcelapp.net.",
       "parcel_app_key_refused": "Parcel refused this key. Check it at web.parcelapp.net, and that the Parcel account has Premium.",
       "parcel_app_owner_required": "Your mailboxes have owners: choose whose Parcel account this is.",
       "parcel_app_postcode_invalid": "Enter a valid postcode, such as 1000-001 in Portugal.",
       "purge_before_archive": "Use more days than the archive period.",
+      "quiet_hours_midnight": "Quiet hours must run through midnight, as from 22:00 to 07:00. Use 00:00 to 00:00 for none.",
       "test_device_required": "Choose a test device, or turn off test mode."
     }
   },
@@ -193,6 +200,15 @@
         "today": "Today",
         "tomorrow": "Tomorrow",
         "upcoming": "Upcoming"
+      }
+    },
+    "muted_statuses": {
+      "options": {
+        "out_for_delivery": "Out for delivery",
+        "ready_for_pickup": "Ready for pickup",
+        "delivered": "Delivered",
+        "attempted": "Delivery attempted",
+        "exception": "Problem with delivery"
       }
     }
   },
@@ -273,6 +289,9 @@
     },
     "nothing_to_undo": {
       "message": "This parcel has no automatic merge to undo."
+    },
+    "not_archived": {
+      "message": "This parcel isn't archived."
     },
     "unknown_review": {
       "message": "This e-mail isn't waiting for review anymore."
@@ -497,6 +516,16 @@
     "archive": {
       "name": "Archive parcel",
       "description": "Archives a parcel. It leaves the lists and the notifications, and is removed after the retention period.",
+      "fields": {
+        "parcel_id": {
+          "name": "Parcel ID",
+          "description": "The ID of the parcel, from the parcel's details on the Parcels page or the parcels attribute of a Parcels sensor."
+        }
+      }
+    },
+    "unarchive": {
+      "name": "Unarchive parcel",
+      "description": "Brings an archived parcel back to the lists, also one archived with a notification's Not mine button. Its delivery codes don't come back.",
       "fields": {
         "parcel_id": {
           "name": "Parcel ID",

@@ -127,6 +127,7 @@ from .dedup import (
     join_typed_parcels,
     manual_origin_id,
     mark_delivered,
+    mark_not_mine,
     merge_by_hand,
     message_outputs,
     message_shells,
@@ -143,6 +144,7 @@ from .dedup import (
     restore_flag,
     revive_shell,
     split_parcel,
+    unarchive_parcel,
     undo_auto_merge,
     undo_delivery,
     update_parcel,
@@ -223,6 +225,7 @@ from .workdays import WorkingDays
 
 if TYPE_CHECKING:
     from .alerts import AttentionAlerts
+    from .buttons import NotificationButtons
     from .coordinator import MailboxCoordinator
     from .mail import MailClient, MessageMeta
     from .notices import ParcelNotices
@@ -620,6 +623,7 @@ class ParcelsEngine:
         self.widgets: WidgetRefresh | None = None
         self.alerts: AttentionAlerts | None = None
         self.notices: ParcelNotices | None = None
+        self.buttons: NotificationButtons | None = None
         self.ai = AIWorker(self)
         self.workdays = WorkingDays(hass)
         self.mailboxes: dict[str, MailboxRuntime] = {}
@@ -4844,6 +4848,16 @@ class ParcelsEngine:
         """Archive a parcel."""
         self.parcel(parcel_id)
         self._run(archive_parcel, parcel_id, dt_util.utcnow())
+
+    def not_mine(self, parcel_id: str) -> None:
+        """Archive a parcel that isn't for the home; news doesn't bring it back."""
+        self.parcel(parcel_id)
+        self._run(mark_not_mine, parcel_id, dt_util.utcnow())
+
+    def unarchive(self, parcel_id: str) -> None:
+        """Bring back an archived parcel, also one said not to be for the home."""
+        self.parcel(parcel_id)
+        self._run(unarchive_parcel, parcel_id, dt_util.utcnow())
 
     def remove_return(self, return_id: str) -> None:
         """Remove a customer return; its e-mails aren't read again.
