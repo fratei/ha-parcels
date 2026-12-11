@@ -21,17 +21,19 @@ The buttons
 Taps
     mobile_app fires ``mobile_app_notification_action`` as the user the
     companion app signed in as; the iOS app also fires an older event, which
-    isn't listened to, so a tap counts once. A button's action is an opaque
-    token: nothing in it names the parcel. It works for a day, once, from
-    the phone it was sent to, for a user who may still see the parcel, as
-    on the page; muting needs an administrator. Without a user, or without
-    the right, nothing happens. What a tap does shows as other news does:
-    the phone that marked a parcel delivered hears of it quietly, and a
-    parcel that isn't for the home, or whose shop is muted, leaves every
-    phone. A tap once the parcel's status changed, a second tap, or one
-    once the button expired, changes nothing and says so, quietly, in the
-    notification's place; during quiet hours it says nothing (see
-    :mod:`.interruptions`).
+    isn't listened to, so a tap counts once. The event names no device that
+    Parcels can rely on, so a button works for its user, on any of their
+    phones. A button's action is an opaque token: nothing in it names the
+    parcel. It works for a day, once, for the user whose phone it was sent
+    to, while they may still see the parcel, as on the page; muting needs
+    an administrator. Without a user, or without the right, nothing happens.
+    What a tap does shows as other news does: the phone that marked a parcel
+    delivered hears of it quietly, and a parcel that isn't for the home, or
+    whose shop is muted, leaves every phone. A tap once the parcel's status
+    changed, a second tap, or one once the button expired, changes nothing
+    and says so, quietly, in the notification's place; the same tap within
+    two minutes, as when a phone sends it twice, says nothing, nor does a
+    tap during quiet hours (see :mod:`.interruptions`).
 """
 
 from __future__ import annotations
@@ -69,6 +71,8 @@ STATE_KEY: Final = "buttons"
 # How long a button works, and how long after that a tap still hears so.
 LIFETIME: Final = timedelta(hours=24)
 REMEMBER_EXPIRED: Final = timedelta(days=7)
+# The same tap again so soon, as when a phone sends it twice, says nothing.
+REPEAT_QUIET: Final = timedelta(minutes=2)
 _TOKEN_RE: Final = re.compile(r"[0-9a-f]{20}")
 _ACTION_RE: Final = re.compile(rf"{ACTION_PREFIX}([0-9a-f]{{20}})")
 # The most buttons a notification has: Android shows three.
@@ -207,6 +211,9 @@ def _sanitize(raw: Any) -> dict[str, dict[str, Any]]:
         clean = {key: record[key] for key in fields}
         clean["until"] = until
         clean["used"] = record.get("used") is True
+        used_at = record.get("used_at")
+        if isinstance(used_at, str) and dt_from_str(used_at) is not None:
+            clean["used_at"] = used_at
         if isinstance(shop := record.get("shop"), str):
             clean["shop"] = shop
         buttons[token] = clean
@@ -425,11 +432,15 @@ class NotificationButtons:
                 return
             now = dt_util.utcnow()
             if record["used"]:
-                message: str | None = USED
+                used_at = dt_from_str(record.get("used_at") or "")
+                repeated = used_at is not None and now < used_at + REPEAT_QUIET
+                message: str | None = None if repeated else USED
             elif _until(record) <= now:
                 message = EXPIRED
             else:
                 message = await self._async_act(button, record, parcel)
+                if record["used"]:
+                    record["used_at"] = dt_to_str(now)
             if message is not None:
                 await self._async_reply(record, parcel, message)
             self._engine.async_schedule_save()

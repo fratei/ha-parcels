@@ -13,9 +13,10 @@ Quiet hours
     wait.
 Time-sensitive
     News that matters today breaks through a Focus on iPhones and iPads,
-    and rings an Android phone at once: a parcel out for delivery, or one to
-    collect by today (see :func:`time_sensitive`). Each person can turn
-    time-sensitive notifications off for the companion app in iOS Settings.
+    and wakes an Android phone with high priority: a parcel out for
+    delivery, or one to collect by today (see :func:`time_sensitive`). Each
+    person can turn time-sensitive notifications off for the companion app
+    in iOS Settings.
 """
 
 from __future__ import annotations
@@ -151,11 +152,13 @@ def mark_time_sensitive(data: dict[str, Any], *, android: bool) -> None:
     """Make a notification's ``data`` time-sensitive.
 
     On iPhones and iPads it breaks through a Focus (and may be announced);
-    an Android phone rings at once, even after a long while asleep, as the
-    companion app's documentation advises.
+    an Android phone gets it with high priority, which wakes it even after a
+    long while asleep.
     """
     if android:
+        # No ttl: a phone that's off or without a connection gets it when it's
+        # back, as a late notification beats a lost one. (The companion app's
+        # push relay forwards no ttl of 0 anyway.)
         data["priority"] = "high"
-        data["ttl"] = 0
     else:
         data.setdefault("push", {})["interruption-level"] = "time-sensitive"

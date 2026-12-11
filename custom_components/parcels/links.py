@@ -2,36 +2,40 @@
 
 Every pattern here is the carrier's or the shop's own: the comment next to
 it cites the page it comes from, and how it was checked in December 2026.
-LIVE: the URL was opened with a made-up number; CODE or SITE: read from the
-site's own form or script; TEXT: stated on its help pages; ARCHIVE: an
-archived copy of its help pages; INDEX: the site blocks automated reading,
-so the URL is the search engine's copy of an official one. No test or tool
-here opens any of them: a made-up number can show someone else's parcel.
+LIVE: the URL was opened, with a made-up number where it takes one; CODE:
+read from the site's own form or script; TEXT: stated on its help pages;
+ARCHIVE: an archived copy of its help pages; INDEX: the site blocks
+automated reading, so the URL is the search engine's copy of an official
+one. No test or tool here opens any of them: a made-up number can show
+someone else's parcel.
 
 Links are built only from what Parcels keeps: the tracking number, the
-shop's order number and the e-mail's sender. A number that doesn't have
-its carrier's whole format (see
-:func:`.parsers.tracking.validate_tracking_number`) gets no link, so that a
-partial or mistyped number can't show someone else's parcel; a page that
-needs the destination's postcode, which Parcels doesn't keep, is linked
-without the number. Only the hosts listed here are linked to: no shorteners
-or redirectors, and a link taken from an e-mail counts only on its shop's
-own host.
+shop's order number and the e-mail's sender. A carrier's page carries the
+number only when it's in one of the carrier's full formats, with its check
+digit where the format has one (see ``CarrierPages.number``). Any other
+number, partial, mistyped or of a format Parcels can't check, opens the
+carrier's search page instead, where it's typed, so that a link can't show
+someone else's parcel. A page that needs the destination's postcode, which
+Parcels doesn't keep, is linked without the number. Only the hosts listed
+here are linked to: no shorteners or redirectors, and a link taken from an
+e-mail counts only on its shop's own host.
 
 Tracking
-    The carrier's page for the number (see ``CARRIER_PAGES``); for other
-    carriers, the link the parsers kept (see
-    :func:`.parsers.tracking.tracking_url`).
+    The carrier's page for the number, or its search page (see
+    ``CARRIER_PAGES``); for other carriers, the link the parsers kept (see
+    :func:`.parsers.tracking.tracking_url`), for a number in their format
+    (see :func:`.parsers.tracking.validate_tracking_number`).
 Manage delivery
     The carrier's public page to change a delivery (another day, address,
     pickup point or safe place). For CTT and Correos Express that's the
-    tracking page, which offers the changes; for DPD, DHL Express and SEUR
-    a page of their own, where the number is typed. GLS, UPS, FedEx and
-    Paack offer changes only through their own e-mails, text messages or
-    accounts, so they have none.
+    tracking page, which offers the changes, so a number not in a full
+    format has none; for DPD, DHL Express and SEUR a page of their own,
+    where the number is typed. GLS, UPS, FedEx and Paack offer changes only
+    through their own e-mails, text messages or accounts, so they have none.
 Track live
     Where the courier shows on a map on the day of delivery: DPD (myDPD),
-    SEUR (its tracking page) and Amazon (its own "Track package" link).
+    SEUR (its tracking page, for a number in a full format) and Amazon (its
+    own "Track package" link).
 Open order
     Amazon's order details, in the store the order came from (the domain of
     its e-mails), and Leroy Merlin Portugal's orders page: both ask to sign
@@ -52,6 +56,9 @@ from .parsers.tracking import (
     FALLBACK_URL,
     SEARCH_PAGES,
     URL_TEMPLATES,
+    check_digit_ok,
+    correos_express_number,
+    is_s10,
     normalize_tracking_number,
     validate_tracking_number,
 )
@@ -60,7 +67,7 @@ from .parsers.tracking import (
 TRACKING_PAGE: Final = "tracking"
 
 # A DHL Express waybill: ten digits, the last the others modulo 7.
-_DHL_EXPRESS_RE: Final = re.compile(r"\d{10}")
+_DHL_EXPRESS_RE: Final = re.compile(r"[0-9]{10}")
 
 
 def _dhl_express(number: str) -> bool:
@@ -69,96 +76,206 @@ def _dhl_express(number: str) -> bool:
     )
 
 
+def _exact(pattern: str) -> Callable[[str], str | None]:
+    """Take a number that is all of ``pattern``, in ASCII letters and digits."""
+    compiled = re.compile(pattern, re.ASCII)
+
+    def number(value: str) -> str | None:
+        return value if compiled.fullmatch(value) else None
+
+    return number
+
+
+_ALPHANUMERIC: Final = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# A DPD parcel number: 14 digits, sometimes with its check character.
+_DPD_RE: Final = re.compile(r"([0-9]{14})([0-9A-Z])?", re.ASCII)
+
+
+def _mod_37_36_ok(value: str) -> bool:
+    """Return True when ISO 7064 Mod 37,36 accepts letters and digits."""
+    check = 18
+    for char in value:
+        check = (((check or 36) * 2) % 37 + _ALPHANUMERIC.index(char)) % 36
+    return check == 1
+
+
+def _dpd(value: str) -> str | None:
+    """Take a DPD parcel number, as its 14 digits.
+
+    Written with its check character (ISO 7064 Mod 37,36), that character
+    must be right.
+    """
+    match = _DPD_RE.fullmatch(value)
+    if match is None or (match[2] is not None and not _mod_37_36_ok(value)):
+        return None
+    return match[1]
+
+
+def _s10(value: str) -> str | None:
+    """Take a UPU S10 number whose check digit is right."""
+    return value if is_s10(value) else None
+
+
+def _checked(carrier: str, *also: str) -> Callable[[str], str | None]:
+    """Take the carrier's numbers in a format with a check digit, a right one.
+
+    ``also`` adds formats without one that are whole on their own.
+    """
+    whole = tuple(re.compile(pattern, re.ASCII) for pattern in also)
+
+    def number(value: str) -> str | None:
+        if not validate_tracking_number(value, carrier):
+            return None
+        if check_digit_ok(value, carrier) or any(
+            pattern.fullmatch(value) for pattern in whole
+        ):
+            return value
+        return None
+
+    return number
+
+
 @dataclass(frozen=True, slots=True)
 class CarrierPages:
     """A carrier's pages for a parcel.
 
     ``tracking`` takes the number as ``{n}``, or is a page to type it in.
+    ``number`` gives the number as ``tracking`` takes it when it's in one of
+    the carrier's full formats, with its check digit where the format has
+    one, and None for any other; ``search`` is then the page to type it in.
     ``manage`` and ``live`` are pages of their own, or ``TRACKING_PAGE``;
     ``manage_for`` limits ``manage`` to the numbers it takes.
     """
 
     tracking: str
+    number: Callable[[str], str | None] | None = None
+    search: str | None = None
     manage: str | None = None
     live: str | None = None
     manage_for: Callable[[str], bool] | None = None
 
 
-_CTT_TRACKING: Final = (
+_CTT_SEARCH: Final = (
     # LIVE, TEXT: https://www.ctt.pt/feapl_2/app/open/objectSearch/objectSearch.jspx
     # ("Seguir objeto"), for CTT and CTT Expresso alike.
     "https://www.ctt.pt/feapl_2/app/open/objectSearch/objectSearch.jspx"
-    "?lang=def&objects={n}"
 )
+_CTT_TRACKING: Final = _CTT_SEARCH + "?lang=def&objects={n}"
 
 CARRIER_PAGES: Final[dict[str, CarrierPages]] = {
-    # Changing a delivery: "Seguir objeto", then "alterar entrega" (TEXT:
+    # CTT's objects are UPU S10 numbers, with their check digit. Changing a
+    # delivery: "Seguir objeto", then "alterar entrega" (TEXT:
     # https://www.ctt.pt/particulares/receber/seguir-ou-alterar-uma-entrega/
     # alterar-uma-entrega-expresso). Which items may change, the page tells.
-    "ctt": CarrierPages(tracking=_CTT_TRACKING, manage=TRACKING_PAGE),
-    "ctt_expresso": CarrierPages(tracking=_CTT_TRACKING, manage=TRACKING_PAGE),
+    "ctt": CarrierPages(
+        tracking=_CTT_TRACKING,
+        number=_s10,
+        search=_CTT_SEARCH,
+        manage=TRACKING_PAGE,
+    ),
+    "ctt_expresso": CarrierPages(
+        tracking=_CTT_TRACKING,
+        number=_s10,
+        search=_CTT_SEARCH,
+        manage=TRACKING_PAGE,
+    ),
     # LIVE: https://s.correosexpress.com/SeguimientoSinCP/search-es takes
-    # shippingNumber; its "Gestionar entrega" changes the delivery (TEXT:
+    # shippingNumber, and matches a number loosely, so only a shipment
+    # number, or the one a label number holds, both with their check digit,
+    # goes there (see correos_express_number). Its form (CODE:
+    # https://www.correosexpress.es/es/herramientas/localizador-de-envios)
+    # takes the others. Its "Gestionar entrega" changes the delivery (TEXT:
     # https://www.correosexpress.es/es/atencion-al-cliente/seguimiento-envio/
     # gestiona-tu-entrega).
     "correos_express": CarrierPages(
         tracking="https://s.correosexpress.com/SeguimientoSinCP/search-es"
         "?shippingNumber={n}",
+        number=correos_express_number,
+        search="https://www.correosexpress.es/es/herramientas/localizador-de-envios",
         manage=TRACKING_PAGE,
     ),
-    # SITE: GLS Portugal's tracking page fills in the number from match; an
+    # LIVE: GLS Portugal's tracking page fills in the number from match; an
     # international parcel needs nothing more, a domestic one, in Portugal or
     # Spain, the postcode too, typed there (CODE:
-    # https://www.gls-portugal.pt/en/iframe-parcel-tracking-cloned/).
-    # FlexDelivery changes come only through GLS's own e-mails (TEXT:
+    # https://www.gls-portugal.pt/en/iframe-parcel-tracking-cloned/). A GLS
+    # parcel number is eleven digits, or eight letters and digits (INDEX:
+    # https://gls-group.com/FR/en/parcel-tracking), and fourteen digits
+    # between countries (INDEX: format references). FlexDelivery changes
+    # come only through GLS's own e-mails (TEXT:
     # https://gls-group.com/PT/pt/flexdeliveryservice-entrega/).
     "gls": CarrierPages(
-        tracking="https://gls-group.com/PT/pt/receber-envios/seguir-envio/?match={n}"
+        tracking="https://gls-group.com/PT/pt/receber-envios/seguir-envio/?match={n}",
+        number=_exact(
+            r"[0-9]{11}|[0-9]{14}|(?=[0-9A-Z]*[A-Z])(?=[0-9A-Z]*[0-9])[0-9A-Z]{8}"
+        ),
+        search="https://gls-group.com/PT/pt/receber-envios/seguir-envio/",
     ),
     # CODE, TEXT: Paack's page asks for the number and the postcode
     # (https://paack.co/shipments/tracking); changes go through its chat.
     "paack": CarrierPages(tracking="https://paack.co/shipments/tracking"),
-    # LIVE: https://tracking.dpd.pt/pt?reference= (TEXT:
-    # https://www.dpd.com/pt/en/receive-parcels/track/). myDPD changes the
-    # day or the place, without an account, and shows the courier live on
-    # the day (TEXT: https://www.dpd.com/pt/pt/receber-encomenda/,
+    # LIVE: https://tracking.dpd.pt/pt?reference=, for the 14-digit parcel
+    # number (TEXT: https://www.dpd.com/pt/en/receive-parcels/track/), also
+    # when written with its check character (INDEX: format references). myDPD
+    # changes the day or the place, without an account, and shows the
+    # courier live on the day (TEXT: https://www.dpd.com/pt/pt/receber-encomenda/,
     # https://www.dpd.com/pt/pt/ajuda/dicas-e-truques/apoio-mydpd/).
     "dpd": CarrierPages(
         tracking="https://tracking.dpd.pt/pt?reference={n}",
+        number=_dpd,
+        search="https://tracking.dpd.pt/pt",
         manage="https://www.dpdgroup.com/pt/mydpd/",
         live="https://www.dpdgroup.com/pt/mydpd/",
     ),
-    # INDEX: https://www.ups.com/track?loc=pt_PT. My Choice changes need an
-    # account or UPS's own notifications (INDEX:
-    # https://www.ups.com/pt/en/track/change-delivery).
-    "ups": CarrierPages(tracking="https://www.ups.com/track?loc=pt_PT&tracknum={n}"),
-    # INDEX: https://www.fedex.com/fedextrack/?trknbr=. Delivery Manager
-    # only when the sender allows it, through FedEx's own messages (INDEX:
+    # INDEX: https://www.ups.com/track?loc=pt_PT, for 1Z numbers with their
+    # check digit. My Choice changes need an account or UPS's own
+    # notifications (INDEX: https://www.ups.com/pt/en/track/change-delivery).
+    "ups": CarrierPages(
+        tracking="https://www.ups.com/track?loc=pt_PT&tracknum={n}",
+        number=_checked("ups"),
+        search="https://www.ups.com/track?loc=pt_PT",
+    ),
+    # INDEX: https://www.fedex.com/fedextrack/?trknbr=, for FedEx's numbers
+    # with a check digit (12, 15 and 22 digits). Delivery Manager only when
+    # the sender allows it, through FedEx's own messages (INDEX:
     # https://www.fedex.com/en-pt/shipping-tools/deliverymanager.html).
-    "fedex": CarrierPages(tracking="https://www.fedex.com/fedextrack/?trknbr={n}"),
+    "fedex": CarrierPages(
+        tracking="https://www.fedex.com/fedextrack/?trknbr={n}",
+        number=_checked("fedex"),
+        search="https://www.fedex.com/fedextrack/",
+    ),
     # INDEX: https://www.seur.com/livetracking/ with segOnlineIdentificador
     # and segOnlineIdioma; it shows the courier on a map once he has the
-    # parcel (ARCHIVE: https://www.seur.com/es/recibir/seur-predict/).
-    # "Change my delivery" (INDEX:
+    # parcel (ARCHIVE: https://www.seur.com/es/recibir/seur-predict/), and
+    # takes "any identifier associated with the shipment" (INDEX), so only
+    # the 14-digit parcel number of Geopost, SEUR's and DPD's group, goes
+    # there (INDEX: trackers' descriptions; SEUR's site blocks automated
+    # reading). "Change my delivery" (INDEX:
     # https://www.seur.com/en/private/change-my-delivery/).
     "seur": CarrierPages(
         tracking="https://www.seur.com/livetracking/"
         "?segOnlineIdentificador={n}&segOnlineIdioma=es",
+        number=_exact(r"[0-9]{14}"),
+        search="https://www.seur.com/livetracking/",
         manage="https://www.seur.com/en/private/change-my-delivery/",
         live=TRACKING_PAGE,
     ),
-    # LIVE: https://www.dhl.com/pt-pt/home/tracking.html with tracking-id.
-    # On Demand Delivery changes a DHL Express delivery from its 10-digit
+    # LIVE: https://www.dhl.com/pt-pt/home/tracking.html with tracking-id,
+    # for DHL Express waybills (modulo 7), SSCCs (GS1) and JJD numbers. On
+    # Demand Delivery changes a DHL Express delivery from its 10-digit
     # waybill, as a guest (LIVE:
     # https://delivery.dhl.com/prg/waybill.xhtml?ctrycode=PT).
     "dhl": CarrierPages(
         tracking="https://www.dhl.com/pt-pt/home/tracking.html"
         "?submit=1&tracking-id={n}",
+        number=_checked("dhl", r"JJD[0-9]{18}"),
+        search="https://www.dhl.com/pt-pt/home/tracking.html",
         manage="https://delivery.dhl.com/prg/waybill.xhtml?ctrycode=PT",
         manage_for=_dhl_express,
     ),
-    # SITE: MRW's former results page now leads to its tracking page, where
-    # the number is typed (https://www.mrw.es/seguimiento/).
+    # LIVE: MRW's former results page (/seguimiento_envios/
+    # MRW_resultados_consultas.asp) now redirects to its tracking section
+    # (https://www.mrw.es/seguimiento/envio.asp), so the link opens MRW's
+    # tracking page, where the number is typed.
     "mrw": CarrierPages(tracking="https://www.mrw.es/seguimiento/"),
 }
 
@@ -181,7 +298,7 @@ AMAZON_STORES: Final = frozenset(
 )
 AMAZON_ORDER: Final = "https://www.{store}/your-orders/order-details?orderID={order}"
 # An Amazon order number; digital orders ("D01-…") have no parcel.
-AMAZON_ORDER_RE: Final = re.compile(r"\d{3}-\d{7}-\d{7}")
+AMAZON_ORDER_RE: Final = re.compile(r"[0-9]{3}-[0-9]{7}-[0-9]{7}")
 # ARCHIVE: Leroy Merlin's help ("Ver estado da encomenda") links its
 # orders page, which asks to sign in; no page per order is documented.
 LEROY_MERLIN_ORDERS: Final = (
@@ -218,7 +335,7 @@ ALLOWED_HOSTS: Final = _hosts(
         *(
             url
             for pages in CARRIER_PAGES.values()
-            for url in (pages.tracking, pages.manage, pages.live)
+            for url in (pages.tracking, pages.search, pages.manage, pages.live)
             if url and url != TRACKING_PAGE
         ),
         *URL_TEMPLATES.values(),
@@ -281,15 +398,22 @@ def carrier_links(
         if normalized and not validate_tracking_number(normalized, carrier):
             return ParcelLinks()
         return ParcelLinks(tracking=kept)
-    if "{n}" in pages.tracking:
-        if not normalized or not validate_tracking_number(normalized, carrier):
-            return ParcelLinks()
-        tracking = pages.tracking.format(n=quote(normalized, safe=""))
+    if "{n}" not in pages.tracking:
+        linked, tracking = normalized, pages.tracking
+    elif not normalized:
+        return ParcelLinks()
+    elif (linked := pages.number(normalized) if pages.number else None) is not None:
+        tracking = pages.tracking.format(n=quote(linked, safe=""))
     else:
-        tracking = pages.tracking
+        # Not in one of the carrier's full formats: its search page, where
+        # the number is typed.
+        tracking = pages.search
 
     def page(value: str | None) -> str | None:
-        return tracking if value == TRACKING_PAGE else value
+        if value != TRACKING_PAGE:
+            return value
+        # Its tracking page offers it only for the number.
+        return tracking if linked is not None else None
 
     manage = page(pages.manage)
     if pages.manage_for is not None and not (
@@ -316,7 +440,7 @@ def order_links(parcel: Parcel) -> tuple[OrderLink, ...]:
         if store in AMAZON_STORES:
             for order in origin.order_numbers:
                 if AMAZON_ORDER_RE.fullmatch(order) and order not in links:
-                    url = AMAZON_ORDER.format(store=store, order=order)
+                    url = AMAZON_ORDER.format(store=store, order=quote(order))
                     links[order] = OrderLink(url=url, order=order)
         elif store == LEROY_MERLIN_STORE and LEROY_MERLIN_STORE not in links:
             links[LEROY_MERLIN_STORE] = OrderLink(url=LEROY_MERLIN_ORDERS)

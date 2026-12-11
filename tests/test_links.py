@@ -22,6 +22,7 @@ NOW = datetime(2026, 12, 11, 9, tzinfo=UTC)
 CTT = "https://www.ctt.pt/feapl_2/app/open/objectSearch/objectSearch.jspx?lang=def"
 MYDPD = "https://www.dpdgroup.com/pt/mydpd/"
 SEUR = "https://www.seur.com/livetracking/?segOnlineIdentificador="
+CEX = "https://s.correosexpress.com/SeguimientoSinCP/search-es?shippingNumber="
 ODD = "https://delivery.dhl.com/prg/waybill.xhtml?ctrycode=PT"
 AMAZON_TRACK = (
     "https://www.amazon.es/progress-tracker/package?orderId=302-1234567-1234567"
@@ -41,12 +42,27 @@ AMAZON_TRACK = (
         ),
         (
             "correos_express",
-            "4567890123456789",
+            "9314159265358975",
             ParcelLinks(
-                tracking="https://s.correosexpress.com/SeguimientoSinCP/search-es"
-                "?shippingNumber=4567890123456789",
-                manage="https://s.correosexpress.com/SeguimientoSinCP/search-es"
-                "?shippingNumber=4567890123456789",
+                tracking=f"{CEX}9314159265358975",
+                manage=f"{CEX}9314159265358975",
+            ),
+        ),
+        # A label number links the shipment it holds.
+        (
+            "correos_express",
+            "63141592653589701828207",
+            ParcelLinks(
+                tracking=f"{CEX}9314159265358975",
+                manage=f"{CEX}9314159265358975",
+            ),
+        ),
+        (
+            "gls",
+            "00A6Z78A",
+            ParcelLinks(
+                tracking="https://gls-group.com/PT/pt/receber-envios/seguir-envio/"
+                "?match=00A6Z78A"
             ),
         ),
         (
@@ -83,11 +99,11 @@ AMAZON_TRACK = (
         ),
         (
             "seur",
-            "ES12345678",
+            "07334001234567",
             ParcelLinks(
-                tracking=f"{SEUR}ES12345678&segOnlineIdioma=es",
+                tracking=f"{SEUR}07334001234567&segOnlineIdioma=es",
                 manage="https://www.seur.com/en/private/change-my-delivery/",
-                live=f"{SEUR}ES12345678&segOnlineIdioma=es",
+                live=f"{SEUR}07334001234567&segOnlineIdioma=es",
             ),
         ),
         (
@@ -101,10 +117,18 @@ AMAZON_TRACK = (
         ),
         (
             "dhl",
-            "JJD000390007827441",
+            "JJD000390007827441123",
             ParcelLinks(
                 tracking="https://www.dhl.com/pt-pt/home/tracking.html?submit=1"
-                "&tracking-id=JJD000390007827441"
+                "&tracking-id=JJD000390007827441123"
+            ),
+        ),
+        (
+            "dhl",
+            "00340434161234567896",
+            ParcelLinks(
+                tracking="https://www.dhl.com/pt-pt/home/tracking.html?submit=1"
+                "&tracking-id=00340434161234567896"
             ),
         ),
         (
@@ -120,7 +144,7 @@ AMAZON_TRACK = (
     ],
 )
 def test_carrier_links(carrier: str, number: str, expected: ParcelLinks) -> None:
-    """Each carrier's own pages, from the number alone.
+    """Each carrier's own pages, from a number in one of its full formats.
 
     Only a DHL Express waybill can be managed on On Demand Delivery, and
     Paack's and MRW's pages take the number typed in.
@@ -128,23 +152,74 @@ def test_carrier_links(carrier: str, number: str, expected: ParcelLinks) -> None
     assert carrier_links(carrier, number) == expected
 
 
+SEARCH = {
+    "correos_express": ParcelLinks(
+        tracking="https://www.correosexpress.es/es/herramientas/localizador-de-envios"
+    ),
+    "ctt": ParcelLinks(
+        tracking="https://www.ctt.pt/feapl_2/app/open/objectSearch/objectSearch.jspx"
+    ),
+    "seur": ParcelLinks(
+        tracking="https://www.seur.com/livetracking/",
+        manage="https://www.seur.com/en/private/change-my-delivery/",
+    ),
+    "dpd": ParcelLinks(tracking="https://tracking.dpd.pt/pt", manage=MYDPD, live=MYDPD),
+    "gls": ParcelLinks(
+        tracking="https://gls-group.com/PT/pt/receber-envios/seguir-envio/"
+    ),
+    "ups": ParcelLinks(tracking="https://www.ups.com/track?loc=pt_PT"),
+    "fedex": ParcelLinks(tracking="https://www.fedex.com/fedextrack/"),
+    "dhl": ParcelLinks(tracking="https://www.dhl.com/pt-pt/home/tracking.html"),
+}
+
+
 @pytest.mark.parametrize(
     ("carrier", "number"),
     [
         ("correos_express", "00000000000"),
-        ("dpd", "0123456789012"),
-        ("ups", "1Z999AA10123456785"),
-        ("dhl", "1234567890"),
+        ("correos_express", "1234567890"),
+        ("correos_express", "123456789012345"),
+        ("correos_express", "9314159265358976"),
+        ("correos_express", "93141592653589750"),
         ("ctt", "RR123456784PT"),
+        ("ctt", "RR123456785P"),
+        ("ctt", "AB1234567CD"),
+        ("ctt", "RR\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff15PT"),
+        ("seur", "ABC12345"),
+        ("seur", "0123456789"),
+        ("seur", "0733400123456"),
+        ("dpd", "0123456789012"),
+        ("dpd", "012345678901280"),
+        (
+            "dpd",
+            "\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19\uff10\uff11\uff12\uff18",
+        ),
+        ("gls", "123456789012"),
+        ("gls", "12345678"),
+        ("ups", "1Z999AA10123456785"),
+        ("fedex", "123456789013"),
+        ("dhl", "1234567890"),
+        ("dhl", "JJD00039000782744112"),
+        ("dhl", "123456789012"),
     ],
 )
-def test_no_link_for_a_number_that_isnt_whole(carrier: str, number: str) -> None:
-    """A partial or mistyped number could show someone else's parcel.
+def test_a_number_not_in_a_full_format_opens_the_search_page(
+    carrier: str, number: str
+) -> None:
+    """A partial, mistyped or unchecked number could show someone else's parcel.
 
-    An all-zero number, one digit short, a wrong check digit: no link at all,
-    also where the page takes the number typed in.
+    All zeros, a digit short or too many, a wrong check digit, other digits
+    than ASCII ones, or a format without a check digit Parcels can't tell
+    whole: the carrier's search page, where the number is typed, and only
+    the pages that don't take it.
     """
-    assert carrier_links(carrier, number) == ParcelLinks()
+    assert carrier_links(carrier, number) == SEARCH[carrier]
+
+
+def test_no_number_no_link() -> None:
+    """Without a number, a carrier's pages don't show."""
+    assert carrier_links("dpd", None) == ParcelLinks()
+    assert carrier_links("correos_express", "") == ParcelLinks()
 
 
 def test_kept_links() -> None:
@@ -194,8 +269,8 @@ def _parcel(*origins: Origin) -> Parcel:
 def test_order_links() -> None:
     """Amazon's orders open in the store their e-mails came from.
 
-    Newest e-mail first; a digital order, or an order named by another
-    sender, has none. Leroy Merlin's e-mails open its orders page once.
+    Newest e-mail first; a digital order, one in other digits than ASCII
+    ones, or an order named by another sender, has none. Leroy Merlin's e-mails open its orders page once.
     """
     parcel = _parcel(
         Origin(
@@ -203,7 +278,14 @@ def test_order_links() -> None:
             source=Source.PARSER,
             time=NOW,
             label="amazon.de",
-            order_numbers=("302-1234567-1234567", "D01-1234567-1234567"),
+            order_numbers=(
+                "302-1234567-1234567",
+                "D01-1234567-1234567",
+                # In fullwidth digits.
+                "302-1234567-1234567".translate(
+                    {ord(d): ord(d) + 0xFEE0 for d in "0123456789"}
+                ),
+            ),
         ),
         Origin(
             id="o2",

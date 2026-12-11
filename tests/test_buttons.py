@@ -237,7 +237,8 @@ async def test_buttons_of_other_news(
 async def test_mark_delivered_from_a_notification(env: Env) -> None:
     """The tap marks it delivered: the phone that tapped hears of it quietly.
 
-    Other phones hear the news as usual. A second tap says it's done.
+    Other phones hear the news as usual. The same tap sent again soon, as a
+    phone can, says nothing; a second tap later says it's done.
     """
     ipad = env.phone("Alex iPad", ALEX, "ipad")
     pixel = env.phone("Sam Pixel", SAM, "android")
@@ -257,6 +258,9 @@ async def test_mark_delivered_from_a_notification(env: Env) -> None:
     assert sams["message"].startswith("Delivered")
     assert "alert_once" not in sams["data"]
 
+    await tap(env, button(news, "Mark delivered"))
+    assert ipad.take() == []
+    await env.goto(at(9, 33))
     await tap(env, button(news, "Mark delivered"))
     assert ipad.take() == [reply(parcel, "Already done.")]
 
@@ -393,6 +397,9 @@ async def test_mute_this_shop(env: Env) -> None:
     assert ipad.take() == [{"message": END, "data": {"tag": tag_of(parcel)}}]
 
     await tap(env, button(news[tag_of(parcel)], "Mute this shop"))
+    assert ipad.take() == []
+    await env.goto(at(9, 3))
+    await tap(env, button(news[tag_of(parcel)], "Mute this shop"))
     assert ipad.take() == [reply(parcel, "Already done.")]
 
 
@@ -435,6 +442,54 @@ async def test_quiet_hours_hold_news_until_they_end(env: Env) -> None:
     await tap(env, button(news[tag_of(first)], "Mark delivered"))
     assert first.state.status is S.DELIVERED
     assert ipad.take() == []
+
+
+async def test_only_quiet_hours_hold_news(env: Env) -> None:
+    """News goes outside quiet hours, also before the start and after the cut-off.
+
+    Live Activities keep their own start time and cut-off: before the start
+    time an iPhone gets the news with its activity, and after the cut-off as
+    a notification, until quiet hours start.
+    """
+    env.hub(**{CONF_QUIET_START: "23:00:00", CONF_QUIET_END: "07:00:00"})
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    parcel = amazon_parcel(env, eta=on())
+    later = amazon_parcel(
+        env, eta=on(), number=1, order="405-7654321-7654321", merchant="Zalando"
+    )
+    await start(env)
+    await env.goto(at(7, 30))
+    env.change(parcel, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    for phone in (ipad, pixel):
+        [news] = phone.take()
+        assert news["message"].startswith("Out for delivery")
+        assert news["data"]["tag"] == tag_of(parcel)
+    assert iphone.take() == []
+
+    await env.goto(at(8))
+    started = {payload["data"]["tag"]: payload for payload in iphone.take()}
+    assert started[tag_of(parcel)]["message"].startswith("Out for delivery")
+    await env.goto(at(22))
+    iphone.take()
+
+    await env.goto(at(22, 30))
+    env.change(parcel, S.DELIVERED)
+    await env.settle()
+    for phone, tag in ((ipad, tag_of(parcel)), (pixel, tag_of(parcel))):
+        [news] = phone.take()
+        assert news["message"].startswith("Delivered")
+        assert news["data"]["tag"] == tag
+    [news] = iphone.take()
+    assert news["message"].startswith("Delivered")
+    assert news["data"]["tag"] == news_tag(parcel)
+
+    await env.goto(at(23, 30))
+    env.change(later, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    assert iphone.take() == ipad.take() == pixel.take() == []
 
 
 async def test_a_muted_status_sends_no_news(env: Env, hass: HomeAssistant) -> None:
@@ -501,6 +556,7 @@ async def test_a_pickup_to_collect_today_is_time_sensitive(env: Env) -> None:
     assert "push" not in news[tag_of(later)]["data"]
     news = {payload["data"]["tag"]: payload for payload in pixel.take()}
     assert URGENT_ANDROID.items() <= news[tag_of(today)]["data"].items()
+    assert "ttl" not in news[tag_of(today)]["data"]
     assert "priority" not in news[tag_of(later)]["data"]
 
 

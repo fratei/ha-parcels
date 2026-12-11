@@ -1,12 +1,12 @@
 """Tracking numbers: normalisation, check digits, detection and links.
 
-Public API (stable; used by the parsers, the engine and the AI checks):
-``normalize_tracking_number``, ``s10_check_digit``, ``is_s10``,
+Public API (stable; used by the parsers, the engine, the AI checks and the
+links): ``normalize_tracking_number``, ``s10_check_digit``, ``is_s10``,
 ``ups_check_digit_ok``, ``check_digit_ok``, ``validate_tracking_number``,
-``detect_carrier``, ``correos_express_shipment``, ``find_tracking_numbers``,
-``numbers_from_url``, ``path_links`` and ``tracking_url``, plus the tables ``S10_CARRIERS``,
-``CARRIER_PATTERNS``, ``URL_TEMPLATES`` and ``SEARCH_PAGES`` and the pattern
-``PAACK_ID_RE``.
+``detect_carrier``, ``correos_express_shipment``, ``correos_express_number``,
+``find_tracking_numbers``, ``numbers_from_url``, ``path_links`` and
+``tracking_url``, plus the tables ``S10_CARRIERS``, ``CARRIER_PATTERNS``,
+``URL_TEMPLATES`` and ``SEARCH_PAGES`` and the pattern ``PAACK_ID_RE``.
 
 Paack's order IDs ("Ab3dE7gH9_1": nine letters and digits in mixed case,
 "_" and the package number) are the only numbers kept as written: Paack's
@@ -39,18 +39,20 @@ MAX_URL_CHARS = 4096
 CONTEXT_CHARS = 120
 
 _STRIP_RE = re.compile(r"[\s\-.\u00ad\u200b-\u200d\u2010-\u2015\u2060\u2212\ufeff]")
-_S10_RE = re.compile(r"[A-Z]{2}\d{9}[A-Z]{2}")
-_UPS_RE = re.compile(r"1Z[0-9A-Z]{15}\d")
-_SSCC_RE = re.compile(r"00\d{18}")
-_USPS_RE = re.compile(r"9[2-5]\d{20}")
-_FEDEX96_RE = re.compile(r"96\d{20}")
+_S10_RE = re.compile(r"[A-Z]{2}\d{9}[A-Z]{2}", re.ASCII)
+_UPS_RE = re.compile(r"1Z[0-9A-Z]{15}\d", re.ASCII)
+_SSCC_RE = re.compile(r"00\d{18}", re.ASCII)
+_USPS_RE = re.compile(r"9[2-5]\d{20}", re.ASCII)
+_FEDEX96_RE = re.compile(r"96\d{20}", re.ASCII)
 # Correos Express's label number: "6", the shipment's 14 digits, "0182820"
 # and a check digit.
-_CEX_LABEL_RE = re.compile(r"6(\d{14})0182820\d")
+_CEX_LABEL_RE = re.compile(r"6(\d{14})0182820\d", re.ASCII)
+# Its shipment number: "9", 14 digits and a check digit.
+_CEX_SHIPMENT_RE = re.compile(r"9\d{15}", re.ASCII)
 _GENERIC_RE = re.compile(r"[0-9A-Z]{8,35}")
 # Paack's order ID: the shop's reference (nine letters and digits, case
 # significant), "_" and the package number.
-PAACK_ID_RE = re.compile(r"[0-9A-Za-z]{9}_\d{1,2}")
+PAACK_ID_RE = re.compile(r"[0-9A-Za-z]{9}_\d{1,2}", re.ASCII)
 # That reference alone, which Paack's e-mails call the order number.
 PAACK_STEM_RE = re.compile(r"[0-9A-Za-z]{9}")
 _S10_WEIGHTS = (8, 6, 4, 2, 3, 5, 9, 7)
@@ -179,7 +181,7 @@ def _gs1_digit(body: str) -> str:
 
 def _gs1_ok(number: str) -> bool:
     """GS1 mod 10 (weights 3, 1 from the right), as in SSCC and USPS IMpb."""
-    if len(number) < 2 or not number.isdigit():
+    if len(number) < 2 or not (number.isascii() and number.isdigit()):
         return False
     return _gs1_digit(number[:-1]) == number[-1]
 
@@ -197,6 +199,19 @@ def correos_express_shipment(number: str) -> str | None:
     return shipment + _gs1_digit(shipment)
 
 
+def correos_express_number(number: str) -> str | None:
+    """Return the shipment number of a Correos Express shipment or label number.
+
+    A shipment number, "9", 14 digits and its check digit, is itself; a
+    label number gives the shipment it holds (see correos_express_shipment()).
+    Returns None for any other number, also one whose check digit is wrong.
+    """
+    number = normalize_tracking_number(number)
+    if _CEX_SHIPMENT_RE.fullmatch(number) and _gs1_ok(number):
+        return number
+    return correos_express_shipment(number)
+
+
 def number_key_text(value: str) -> str:
     """Return a tracking number as compared for deduplication.
 
@@ -211,13 +226,16 @@ def number_key_text(value: str) -> str:
 def _mod7_ok(number: str) -> bool:
     """DHL Express waybill: the last digit is the others modulo 7."""
     return (
-        len(number) > 1 and number.isdigit() and int(number[:-1]) % 7 == int(number[-1])
+        len(number) > 1
+        and number.isascii()
+        and number.isdigit()
+        and int(number[:-1]) % 7 == int(number[-1])
     )
 
 
 def _fedex12_ok(number: str) -> bool:
     """FedEx Express 12-digit numbers: weights 3, 1, 7, modulo 11."""
-    if len(number) != 12 or not number.isdigit():
+    if len(number) != 12 or not (number.isascii() and number.isdigit()):
         return False
     total = sum(int(d) * _FEDEX_WEIGHTS[i % 3] for i, d in enumerate(number[:11]))
     return total % 11 % 10 == int(number[11])
@@ -229,7 +247,7 @@ def _fedex96_ok(number: str) -> bool:
 
 
 def _compile(pattern: str) -> re.Pattern[str]:
-    return re.compile(f"^(?:{pattern})$")
+    return re.compile(f"^(?:{pattern})$", re.ASCII)
 
 
 # Formats per carrier, matched against normalised numbers, each with its
@@ -749,6 +767,8 @@ def check_digit_ok(number: str, carrier: str | None = None) -> bool:
     often.
     """
     number = normalize_tracking_number(number)
+    if not number.isascii():
+        return False
     if is_s10(number) or ups_check_digit_ok(number):
         return True
     if (_SSCC_RE.fullmatch(number) or _USPS_RE.fullmatch(number)) and _gs1_ok(number):
@@ -767,10 +787,11 @@ def validate_tracking_number(number: str, carrier: str | None = None) -> bool:
     Without a carrier (or with "other") any known format, or the generic
     shape of 8-35 letters and digits with at least six digits, is accepted.
     Formats without a check digit are only checked for length and charset.
-    Paack's order IDs are only valid with the carrier "paack".
+    Paack's order IDs are only valid with the carrier "paack". Numbers are
+    ASCII letters and digits: other digits, such as fullwidth ones, fail.
     """
     number = normalize_tracking_number(number)
-    if not number or len(number) > MAX_NUMBER_CHARS:
+    if not number or len(number) > MAX_NUMBER_CHARS or not number.isascii():
         return False
     if carrier in ("", "other"):
         carrier = None

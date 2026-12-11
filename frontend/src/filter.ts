@@ -103,14 +103,15 @@ function isRecent(parcel: Parcel, { today, timeZone }: FilterContext): boolean {
  * Whether a parcel shows under a filter. Active parcels are on their way;
  * Completed ones were delivered (inferred deliveries too), returned or
  * cancelled; those that need attention are late, past their delivery window,
- * without news for days or delayed.
+ * without news for days or delayed. A parcel that isn't for this home is
+ * neither active nor needs attention.
  */
 export function matchesFilter(parcel: Parcel, filter: ParcelFilter, context: FilterContext): boolean {
   switch (filter) {
     case "active":
-      return isActiveStatus(parcel.status);
+      return isActiveStatus(parcel.status) && !parcel.not_mine;
     case "attention":
-      return needsAttention(parcel, context);
+      return !parcel.not_mine && needsAttention(parcel, context);
     case "completed":
       return !isActiveStatus(parcel.status);
     case "recent":

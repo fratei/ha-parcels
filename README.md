@@ -582,13 +582,15 @@ api.parcel.app, which Parcels contacts itself with your API key.
   you type into the reminder reaches Home Assistant as the companion app's
   `mobile_app_notification_action` event, which the recorder keeps.
 - **Buttons on notifications.** A button that changes something carries an
-  opaque token, valid for a day, that only the phone it was sent to may use;
-  nothing in it names the parcel. A tap reaches Home Assistant as the
-  companion app's `mobile_app_notification_action` event, which the recorder
-  keeps, with that token only. **Open tracking** and **Open order** carry the
-  page's link, with its tracking or order number, through the companion
-  apps' push relay, like the rest of the notification. No button carries a
-  delivery PIN. See [Buttons on notifications](#buttons-on-notifications).
+  opaque token, valid for a day, that only its user may use, on any of their
+  phones; nothing in it names the parcel. A tap reaches Home Assistant as
+  the companion app's `mobile_app_notification_action` event, which the
+  recorder keeps, with that token only. **Open tracking**, **Manage
+  delivery**, **Track live** and **Open order** carry their page's link,
+  with the tracking number, the order number or Amazon's shipment number in
+  it, through Apple's or Google's push service and the companion apps' push
+  relay, like the rest of the notification. No button carries a delivery
+  PIN or code. See [Buttons on notifications](#buttons-on-notifications).
 - **Verified senders.** Parcels checks the `Authentication-Results` header
   that Microsoft or Google adds: an e-mail counts as coming from Amazon, a
   carrier or a shop only when DKIM or DMARC passes for that sender's domain.
@@ -865,7 +867,7 @@ entry.
 | Excluded devices | none | Devices that never get them, such as a shared tablet. |
 | Start time | 08:00 | Live Activities for parcels expected today, and for the day's return pickups, start at this time. A return pickup set before it starts none if Parcels first sees it more than 15 minutes later (see [Return pickups](#return-pickups)). |
 | Cut-off time | 22:00 | Remaining Live Activities end at this time. 00:00 is midnight, at the end of the day. |
-| Quiet hours start and Quiet hours end | the cut-off time to the start time | Parcels' phone notifications wait during them: news of a parcel on iPads, Android phones and iPhones without its Live Activity, alerts, the heads-up, reminders, and the replies to [buttons](#buttons-on-notifications). Live Activities keep their start and cut-off times, and the persistent notification doesn't wait. They run through midnight; 00:00 to 00:00 is none. See [Quiet hours](#quiet-hours). |
+| Quiet hours start and Quiet hours end | the cut-off time to the start time | Parcels' phone notifications wait during them, and only then: news of a parcel on iPads, Android phones and iPhones without its Live Activity, alerts, the heads-up, reminders, and the replies to [buttons](#buttons-on-notifications). Live Activities keep their start and cut-off times, and the persistent notification doesn't wait. They run through midnight; 00:00 to 00:00 is none. Saved as shown while unset, they stay unset. See [Quiet hours](#quiet-hours). |
 | Combine Live Activities above | 3 | With more packages than this on one day, they share one Live Activity. Return pickups count; orders that ride along with a package don't. |
 | Show item names on the lock screen and in calendars | off | When off, the lock screen and [calendar links](#calendar-on-your-phone) show shop, carrier, status and time window only (and the delivery PIN on the lock screen, if that option is on). Also gives item names to the `parcels.get_deliveries` action and to [Assist](#assist)'s AI tool; spoken answers never say them. |
 | Show delivery PINs on the lock screen | off | iPhones' Live Activities also show a parcel's PIN or pickup code while it's out for delivery or ready for pickup. Anyone who can see the iPhone can read it. See [Privacy and safety](#privacy-and-safety). |
@@ -1006,7 +1008,8 @@ add a resource.
   card also adds parcels by tracking number, and its calendar button gives
   you a private link for your phone's calendar (see
   [Calendar on your phone](#calendar-on-your-phone)). Options: `title` (an
-  empty string hides it) and `show_archived` (default `true`).
+  empty string hides it) and `show_archived` (default `true`); a parcel
+  archived as not for this home never shows.
 - **Parcels without a date** (`custom:parcels-list-card`): active parcels that
   don't have a delivery date yet, with an estimate when Parcels has one, as
   "Estimated Fri 11 Dec – Mon 14 Dec", and why one needs attention, as "No
@@ -1157,28 +1160,36 @@ A parcel's details link its carrier's and its shop's own pages, which the
 [buttons](#buttons-on-notifications) open too:
 
 - **Track on the carrier's site**: the carrier's tracking page for the
-  number. GLS's and Paack's pages also ask for the delivery postcode, which
+  number, when the number is in one of the carrier's full formats, with its
+  check digit where the format has one. Any other number, partial, mistyped
+  or of a format Parcels can't check, opens the carrier's search page
+  instead, where you type it, so that a link can't show someone else's
+  parcel. GLS's and Paack's pages also ask for the delivery postcode, which
   Parcels doesn't keep: you type it there.
 - **Manage delivery**: where the carrier lets you change a delivery, to
   another day, address, pickup point or safe place: DPD's myDPD, SEUR's
   "Change my delivery" and DHL Express's On Demand Delivery, where you type
   the number; of DHL's parcels, only Express waybills get it. CTT's and
   Correos Express's tracking pages offer the changes themselves, so their
-  **Manage delivery** button opens the tracking page. GLS, UPS, FedEx and
-  Paack offer changes only through their own e-mails, text messages or
-  accounts.
+  **Manage delivery** opens the tracking page, for a number in a full
+  format. GLS, UPS, FedEx and Paack offer changes only through their own
+  e-mails, text messages or accounts.
 - **Track live**: where the courier shows on a map on the day of delivery:
-  DPD's myDPD, SEUR's tracking page and Amazon's **Track package**.
+  DPD's myDPD, SEUR's tracking page, for a number in a full format, and
+  Amazon's **Track package**. The details show each page once, so they
+  don't show it: DPD's is **Manage delivery**'s page, SEUR's and Amazon's
+  the tracking page. Buttons offer it.
 - **Open order**: Amazon's order details, in the store the order came from,
-  and Leroy Merlin Portugal's orders page. Both ask you to sign in.
+  and Leroy Merlin Portugal's orders page. Both ask you to sign in. The
+  details show it to everyone who may see the parcel, as they show its
+  order numbers; its button goes only to the phones of the parcel's owners.
 
 Each follows a pattern from the carrier's or the shop's own site, cited in
-Parcels' code, and goes to its own address only. A number that doesn't have
-its carrier's whole format gets no link, so that a link can't show someone
-else's parcel. Someone else's private parcel shows none. UPS's, FedEx's,
-SEUR's, myDPD's and Leroy Merlin's sites block automated reading, so their
-patterns could be checked only through search engines or web archives: a
-carrier or a shop that moves a page breaks its link until a later release.
+Parcels' code, and goes to its own address only. Someone else's private
+parcel shows none. UPS's, FedEx's, SEUR's, myDPD's and Leroy Merlin's sites
+block automated reading, so their patterns could be checked only through
+search engines or web archives: a carrier or a shop that moves a page breaks
+its link until a later release.
 
 ### Trusted and ignored senders
 
@@ -1656,7 +1667,7 @@ devices of the people to notify who may see it:
   Android phones get one notification instead.
 - The carrier may come early, so a return whose pickup was set for today
   before the start time starts its activity, and its iPad and Android
-  notification, only within 15 minutes of the start time. If Home Assistant
+  notification, only until 15 minutes after the start time. If Home Assistant
   was down then, or Parcels was updated later that day, it starts none that
   day; the Parcels page and the persistent notification still list it. What
   counts is when the e-mail was sent, not when Parcels read it, so one read
@@ -1748,7 +1759,9 @@ still show it, and [alerts](#needs-attention), the
 [heads-up](#heads-up-the-evening-before) and reminders still go. What a phone
 was told of the parcel before goes, as it no longer holds, and the next
 status that isn't muted notifies as usual. A status unmuted while a parcel
-holds it brings its news back quietly.
+holds it brings its news back, quietly on iPads and iPhones; an Android
+phone may sound once, as Android holds back the sound only of a
+notification that still shows.
 
 ### Quiet hours
 
@@ -1757,24 +1770,42 @@ iPads, Android phones and iPhones without its Live Activity,
 [alerts](#needs-attention), the [heads-up](#heads-up-the-evening-before),
 [return reminders](#return-windows),
 [reminders to add a tracking number](#shipped-without-a-tracking-number) and
-the replies to [buttons](#buttons-on-notifications). They run from **Quiet
-hours start** to **Quiet hours end**, through midnight: from the cut-off to
-the start time, 22:00 to 08:00 by default, unless you set them, as
-notifications waited before 0.4.0. 00:00 to 00:00 is none. When they end, what still holds goes:
-a parcel that went out for delivery and was delivered during them gets one
-notification, that it was delivered. Live Activities keep their own start and
-cut-off times, and the persistent notification in Home Assistant doesn't
-wait. The heads-up time must be outside quiet hours.
+the replies to [buttons](#buttons-on-notifications). Only quiet hours hold
+them back; Live Activities keep their own start and cut-off times. So a
+parcel's news reaches:
+
+- **iPads and Android phones** whenever it's outside quiet hours, also
+  before the start time and after the cut-off.
+- **iPhones** through the parcel's Live Activity from the start time to the
+  cut-off, during quiet hours too, and as a notification when the activity
+  can't show it, as after the user dismissed it, outside quiet hours. From
+  the cut-off, once their activities end, as notifications until quiet
+  hours start. Before the start time, not at all: the Live Activity brings
+  it as it starts.
+
+Alerts, the heads-up, reminders and the replies to buttons reach every
+phone outside quiet hours.
+
+They run from **Quiet hours start** to **Quiet hours end**, through
+midnight: from the cut-off to the start time, 22:00 to 08:00 by default,
+unless you set them, as notifications waited before 0.4.0. Saved as the
+options show them while unset, they stay unset, and go on following the
+cut-off and the start time. 00:00 to 00:00 is none. When they end, what
+still holds goes: a parcel that went out for delivery and was delivered
+during them gets one notification, that it was delivered. Live Activities
+keep their own start and cut-off times, and the persistent notification in
+Home Assistant doesn't wait. The heads-up time must be outside quiet hours.
 
 ### Time-sensitive notifications
 
 News that matters today is time-sensitive: a parcel out for delivery, or one
 ready for pickup, or missed, whose last day to collect is today. On iPhones
-and iPads it shows through a Focus, and may be announced; an Android phone
-rings at once, even after a long while asleep, with the high priority the
-[companion app's documentation](https://companion.home-assistant.io/docs/notifications/critical-notifications/)
-advises. Android then delivers it at once or not at all: a phone that's off
-or without a connection when it goes doesn't get it later. Each person can
+and iPads it shows through a Focus, and may be announced. An Android phone
+gets it with
+[high priority](https://firebase.google.com/docs/cloud-messaging/android-message-priority),
+which wakes it even after a long while asleep, and a phone that's off or
+without a connection gets it when it's back; Do Not Disturb still silences
+it, as it does the Home Assistant app's other notifications. Each person can
 turn time-sensitive notifications off for the Home Assistant app, in the
 iPhone's or iPad's **Settings > Notifications > Home Assistant**. News that
 comes quietly, such as a step back that flips back, is never time-sensitive.
@@ -1811,9 +1842,14 @@ tracking number keep their own buttons.
   takes it back. The phone that tapped hears of the delivery quietly, the
   others as usual.
 - **Not mine** archives a parcel that isn't for this home: its notifications
-  leave every phone, and news doesn't bring it back. Its details on the
-  Parcels page say so, with **Undo**, which brings it back, as
-  `parcels.unarchive` does.
+  leave every phone, news doesn't bring it back, and it leaves the week and
+  **Active**. Its details on the Parcels page say so, with **Undo**, which
+  brings it back, as `parcels.unarchive` does. Merged with one of your
+  parcels, by hand or as Parcels joins their e-mails, it keeps the merged
+  parcel archived as not for this home: bring that back the same way. A
+  parcel brought back comes back with its latest news, as an unmuted one
+  does: quietly on iPads, while an iPhone starts its Live Activity again
+  with its usual sound and an Android phone may sound once.
 - **Mute this shop** adds the parcel's shop, or its marketplace seller, to
   **Muted shops** (see [Muted shops and carriers](#muted-shops-and-carriers));
   remove it there to unmute.
@@ -1821,12 +1857,13 @@ tracking number keep their own buttons.
   open the carrier's or the shop's page.
 
 Mark delivered, Not mine and Mute this shop need the phone unlocked, on
-Android from Android 12. A button works for a day, once, and only from the
-phone it was sent to, for its user, who must still be allowed to see the
-parcel, as on the Parcels page; muting needs an administrator. A tap once
-the parcel's status changed, a second tap, or a tap once the button expired
-changes nothing and says so in the notification's place, quietly, as
-"Already delivered. Nothing changed."; during quiet hours it says nothing.
+Android from Android 12. A button works for a day, once, for its user, on
+any of their phones, while they may still see the parcel, as on the Parcels
+page; muting needs an administrator. A tap once the parcel's status
+changed, a second tap, or a tap once the button expired changes nothing and
+says so in the notification's place, quietly, as "Already delivered.
+Nothing changed."; the same tap within two minutes, as when a phone sends
+it twice, says nothing, nor does a tap during quiet hours.
 
 ## Needs attention
 
@@ -2960,16 +2997,22 @@ actions:
   day" and "Monday". Since 0.4.0, the parcel stays on its way, expected
   that day, in its time window when the e-mail gives one: in doubt, Parcels
   doesn't mark a parcel delivered, as the next news corrects a delivery to
-  come, while nothing corrects a false delivery. A delivery with a time, as
-  in "Delivered by DPD on Monday at 14:32", after "was" or another past
-  word, as in "was delivered", "foi entregue" or "wurde zugestellt",
-  yesterday, a date on or before the e-mail's, or a weekday the e-mail
-  places in the past, as in "last Monday", "segunda-feira passada" or
-  "lundi dernier", is still one. A delivery an e-mail tells only that way,
-  as in "Delivered by our partner on Sunday" sent the Friday after, now
-  waits for the next news: if the parcel came, select **Mark delivered** in
-  its details. For a parcel read before the update, run `parcels.reprocess`
-  with its `parcel_id`.
+  come, while nothing corrects a false delivery. A guess at its time is a
+  forecast too, as in "ETA 14:00", "depois das 14:00" or "después de las
+  14:00". A delivery with a time, also in words, as in "Delivered by DPD
+  on Monday at 14:32", "… at noon" or "às 14 horas", after "was" or
+  another past word, as in "was delivered", "foi entregue" or "wurde
+  zugestellt", with someone who took it or where it was left, as in "…
+  and signed for by Alex", "… left with your neighbour", "… at your safe
+  place" or a photo of it, yesterday, a date on or before the e-mail's, or
+  a weekday the e-mail places in the past, as in "last Monday",
+  "segunda-feira passada" or "lundi dernier", is still one, also with a
+  time window nearby. A service's hours, as in "Customer service: 9:00 -
+  18:00", aren't a delivery's window. A delivery an e-mail tells only that
+  way, as in "Delivered by our partner on Sunday" sent the Friday after,
+  now waits for the next news: if the parcel came, select **Mark
+  delivered** in its details. For a parcel read before the update, run
+  `parcels.reprocess` with its `parcel_id`.
 - **An e-mail about a parcel on its way marked it delivered.** Before
   0.1.31, Parcels read these as a delivery, and fired `parcels_delivered`:
   - the steps of a tracking bar laid out one per line, which list every
@@ -3553,11 +3596,12 @@ actions:
   [quiet hours](#quiet-hours), from the cut-off to the start time unless you
   set them. Live Activities don't wait for them.
 - **A notification's button did nothing.** A button works for a day, once,
-  and only from the phone it was sent to, for the user signed in there, who
-  must still be allowed to see the parcel. A tap that changes nothing says
-  why in the notification's place, except during quiet hours. Mark
-  delivered, Not mine and Mute this shop need the phone unlocked, and an
-  Apple Watch shows the buttons with the Home Assistant Watch app (see
+  for the user signed in on the phone it was sent to, who must still be
+  allowed to see the parcel. A tap that changes nothing says why in the
+  notification's place, except during quiet hours and for the same tap
+  within two minutes. Mark delivered, Not mine and Mute this shop need the
+  phone unlocked, and an Apple Watch shows the buttons with the Home
+  Assistant Watch app (see
   [Buttons on notifications](#buttons-on-notifications)).
 - **A return pickup has no Live Activity.** One set for today before the
   start time starts only within 15 minutes of it, not after a restart or an

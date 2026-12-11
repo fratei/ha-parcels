@@ -1,4 +1,4 @@
-"""Tests for quiet hours."""
+"""Tests for quiet hours and time-sensitive notifications."""
 
 from __future__ import annotations
 
@@ -15,7 +15,11 @@ from custom_components.parcels.const import (
     CONF_QUIET_START,
     CONF_START_TIME,
 )
-from custom_components.parcels.interruptions import QuietHours, valid_quiet_hours
+from custom_components.parcels.interruptions import (
+    QuietHours,
+    mark_time_sensitive,
+    valid_quiet_hours,
+)
 
 TZ = ZoneInfo("Europe/Lisbon")
 DAY = date(2026, 12, 10)
@@ -88,3 +92,18 @@ async def test_when_quiet_hours_hold() -> None:
     assert none.window(DAY) == (at(0), at(0, day=date(2026, 12, 11)))
     assert not none.quiet(at(3))
     assert none.allows(time(3))
+
+
+def test_time_sensitive_has_high_priority_on_android_and_no_ttl() -> None:
+    """Android gets high priority alone: a phone that's off gets it later.
+
+    A ttl of 0 would drop it instead, though the companion app's relay
+    doesn't forward one.
+    """
+    android: dict[str, object] = {"tag": "parcel"}
+    mark_time_sensitive(android, android=True)
+    assert android == {"tag": "parcel", "priority": "high"}
+
+    apple: dict[str, object] = {"tag": "parcel"}
+    mark_time_sensitive(apple, android=False)
+    assert apple == {"tag": "parcel", "push": {"interruption-level": "time-sensitive"}}

@@ -198,7 +198,8 @@ export function layoutWeek(
   const weekEnd = addDays(weekStart, 6);
   const placed: WeekItem[] = [];
   for (const parcel of parcels) {
-    if (parcel.archived && !options.showArchived) {
+    // A parcel that isn't for this home never shows, as in the sensors.
+    if (parcel.not_mine || (parcel.archived && !options.showArchived)) {
       continue;
     }
     const placement = placeParcel(parcel, context);

@@ -1407,7 +1407,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const link = safeHttpsUrl(page.url);
     return link
       ? html`<a class="link" href=${link} target="_blank" rel="noopener noreferrer" data-order-link>
-          ${label}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
+          ${label}<span class="sr-only">${page.order ? ` ${page.order}` : ""} ${STRINGS.opensInNewTab}</span>
           <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
         </a>`
       : nothing;

@@ -84,6 +84,11 @@ describe("a parcel's pages", () => {
     assert.match(html, new RegExp(`href="${ORDERS}"[^>]*>\\s*Open your orders`));
   });
 
+  test("name each order's link with its number", () => {
+    const html = renderText(dialog(LINKED)._renderView(LINKED));
+    assert.match(html, /Open order<span class="sr-only">(?:<!--[^>]*-->)* 302-1234567-1234567(?:<!--[^>]*-->)* \(opens in a new tab\)/);
+  });
+
   test("a page that is the tracking page isn't repeated", () => {
     const same = { ...LINKED, manage_url: TRACKING, live_url: TRACKING, order_links: [] };
     const html = renderText(dialog(same)._renderView(same));
@@ -105,7 +110,7 @@ describe("a parcel archived as not for this home", () => {
     const host = dialog(NOT_MINE);
     const html = renderText(host._renderView(NOT_MINE));
     assert.match(html, /Archived as not for this home, with a notification's Not mine button\./);
-    assert.match(html, /data-unarchive aria-label="Bring back Example Shop"/);
+    assert.match(html, /data-unarchive aria-label="Undo archiving Example Shop as not mine"/);
     const calls: unknown[][] = [];
     host.hass = {
       callService: async (...args: unknown[]) => {

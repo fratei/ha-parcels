@@ -42,6 +42,25 @@ describe("matchesFilter", () => {
     assert.deepEqual(shown("completed", PARCELS), ["delivered", "inferred", "returned", "cancelled"]);
   });
 
+  test("leaves a parcel that isn't for this home out of Active and Needs attention", () => {
+    const stuck = {
+      reason: "stuck",
+      expected: null,
+      since: false,
+      days: 5,
+      last_news: null,
+      window_start: null,
+      window_end: null,
+      at: null,
+    } as const;
+    const parcels: Record<string, Partial<Parcel>> = {
+      mine: { status: "in_transit", attention: [stuck] },
+      notMine: { status: "in_transit", attention: [stuck], archived: true, not_mine: true },
+    };
+    assert.deepEqual(shown("active", parcels), ["mine"]);
+    assert.deepEqual(shown("attention", parcels), ["mine"]);
+  });
+
   test("keeps what changed or is expected this week", () => {
     assert.deepEqual(
       shown("recent", {

@@ -629,13 +629,34 @@ class HubOptionsFlow(OptionsFlow):
         }
         if test_device:
             options[CONF_TEST_DEVICE] = test_device
-        for key in (CONF_QUIET_START, CONF_QUIET_END):
-            if value := user_input.get(key):
-                options[key] = _time_value(value).strftime("%H:%M:%S")
+        options.update(self._quiet_options(user_input))
         if ai_task := user_input.get(CONF_AI_TASK):
             options[CONF_AI_TASK] = ai_task
         options.update(self._parcel_app_options(user_input))
         return options
+
+    def _quiet_options(self, user_input: Mapping[str, Any]) -> dict[str, str]:
+        """Return the quiet hours to store.
+
+        Unset, they follow the cut-off and the start time, and the form shows
+        those: submitted as shown, they stay unset, so that they go on
+        following them.
+        """
+        quiet = {
+            key: _time_value(value).strftime("%H:%M:%S")
+            for key in (CONF_QUIET_START, CONF_QUIET_END)
+            if (value := user_input.get(key))
+        }
+        stored = self.config_entry.options
+        if CONF_QUIET_START in stored or CONF_QUIET_END in stored:
+            return quiet
+        shown = QuietHours.from_options({**HUB_DEFAULTS, **stored})
+        if quiet == {
+            CONF_QUIET_START: shown.start.strftime("%H:%M:%S"),
+            CONF_QUIET_END: shown.end.strftime("%H:%M:%S"),
+        }:
+            return {}
+        return quiet
 
     def _parcel_app_options(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
         """Return the Parcel app options to store: none without a key."""

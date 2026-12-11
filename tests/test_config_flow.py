@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from http import HTTPStatus
 import json
 from pathlib import Path
@@ -34,6 +34,7 @@ from custom_components.parcels.ai import safety
 from custom_components.parcels.ai.safety import AICheck
 from custom_components.parcels.config_flow import HUB_DEFAULTS, mailbox_defaults
 from custom_components.parcels.const import DOMAIN
+from custom_components.parcels.interruptions import QuietHours
 from custom_components.parcels.models import Origin, Parcel, ParcelsData, Source
 
 MICROSOFT_CLIENT_ID = "00000000-0000-0000-0000-000000000000"
@@ -605,6 +606,66 @@ async def test_hub_options_quiet_hours(
     result = await hass.config_entries.options.async_init(hub_entry.entry_id)
     shown = _suggested(result)
     assert (shown["quiet_start"], shown["quiet_end"]) == ("23:00:00", "06:30:00")
+
+
+async def test_hub_options_leave_quiet_hours_unset_as_shown(
+    hass: HomeAssistant, hub_entry: MockConfigEntry
+) -> None:
+    """Saved as the form shows them, unset quiet hours stay unset.
+
+    They go on following the cut-off and the start time, also through a
+    change of those; set once, they stay as set.
+    """
+    for changes in ({}, {"cutoff_time": "20:30:00"}):
+        result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+        shown = _suggested(result)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            HUB_INPUT
+            | changes
+            | {key: shown[key] for key in ("quiet_start", "quiet_end")},
+        )
+        await hass.async_block_till_done()
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert not {"quiet_start", "quiet_end"} & hub_entry.options.keys()
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    shown = _suggested(result)
+    assert (shown["quiet_start"], shown["quiet_end"]) == ("20:30:00", "07:30:00")
+
+    for quiet in (("23:00:00", "06:30:00"), ("23:00:00", "06:30:00")):
+        result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            HUB_INPUT | {"quiet_start": quiet[0], "quiet_end": quiet[1]},
+        )
+        await hass.async_block_till_done()
+        assert hub_entry.options["quiet_start"] == "23:00:00"
+        assert hub_entry.options["quiet_end"] == "06:30:00"
+
+
+async def test_moving_the_start_time_moves_unset_quiet_hours(
+    hass: HomeAssistant, hub_entry: MockConfigEntry
+) -> None:
+    """Never set, quiet hours follow a start time a save moves.
+
+    With the start time moved from 08:00 to 06:00, news at 06:32 goes at
+    once, as before 0.4.0, instead of waiting for 08:00.
+    """
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    shown = _suggested(result)
+    assert (shown["quiet_start"], shown["quiet_end"]) == ("22:00:00", "08:00:00")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        HUB_INPUT
+        | {"start_time": "06:00:00", "cutoff_time": "22:00:00"}
+        | {key: shown[key] for key in ("quiet_start", "quiet_end")},
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert not {"quiet_start", "quiet_end"} & hub_entry.options.keys()
+    quiet = QuietHours.from_options(hub_entry.options)
+    assert (quiet.start, quiet.end) == (time(22), time(6))
+    assert quiet.allows(time(6, 32))
 
 
 async def test_hub_options_heads_up_and_muting(

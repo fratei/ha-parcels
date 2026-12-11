@@ -74,6 +74,7 @@ from .models import (
 )
 from .parsers.codes import strip_codes
 from .parsers.senders import is_free_mail, lookup, organizational_domain
+from .parsers.tracking import tracking_url
 from .return_window import (
     ReturnWindow,
     has_return_reminder,
@@ -546,7 +547,11 @@ def return_json(
         "carrier": carrier,
         "carrier_name": CARRIER_NAMES.get(carrier, carrier) if carrier else None,
         "tracking_number": number,
-        "tracking_url": carrier_links(carrier, number).tracking if number else None,
+        "tracking_url": (
+            carrier_links(carrier, number, tracking_url(carrier, number)).tracking
+            if number
+            else None
+        ),
         "day": entry.day.isoformat(),
         "pickup": pickup[0].isoformat() if pickup else None,
         "pickup_rule": pickup[1].value if pickup else None,

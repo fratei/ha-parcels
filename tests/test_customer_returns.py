@@ -780,8 +780,9 @@ def test_return_json() -> None:
         "carrier": "ctt_expresso",
         "carrier_name": CARRIER_NAMES["ctt_expresso"],
         "tracking_number": CTT_1,
+        # Not a UPU S10 number: CTT's search page, without it.
         "tracking_url": "https://www.ctt.pt/feapl_2/app/open/objectSearch/"
-        f"objectSearch.jspx?lang=def&objects={CTT_1}",
+        "objectSearch.jspx",
         "day": "2026-11-11",
         "pickup": "2026-11-11",
         "pickup_rule": "assumed",
@@ -808,6 +809,24 @@ def test_return_json() -> None:
     restricted = return_json(entry, Viewer(is_admin=False), linked)
     assert restricted["restricted"]
     assert restricted["picked_up"] == _nov(11, 9).isoformat()
+
+
+@pytest.mark.parametrize(
+    ("carrier", "number", "url"),
+    [
+        ("nacex", "123456789012", "https://t.17track.net/en#nums=123456789012"),
+        (
+            "colissimo",
+            "6A12345678901",
+            "https://www.laposte.fr/outils/suivre-vos-envois?code=6A12345678901",
+        ),
+    ],
+)
+def test_a_return_keeps_its_carriers_link(carrier: str, number: str, url: str) -> None:
+    """A carrier without pages of Parcels' own keeps the parsers' link, as for parcels."""
+    entry = _apply(ParcelsData(), "m1", _nov(10), carrier=carrier, number=number)
+    assert entry.tracking_number == number
+    assert return_json(entry, Viewer(is_admin=False), [])["tracking_url"] == url
 
 
 def test_a_private_parcel_makes_its_return_private() -> None:

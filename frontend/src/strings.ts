@@ -230,7 +230,7 @@ export const STRINGS = {
   undoHandDeliveredLabel: "Undo marking {title} delivered",
   notMineNotice:
     "Archived as not for this home, with a notification's Not mine button. Undo brings it back.",
-  undoNotMineLabel: "Bring back {title}",
+  undoNotMineLabel: "Undo archiving {title} as not mine",
   /** A shop's shipped e-mail without a tracking number: the note under the chip. */
   awaitingNumber: "No tracking number from the shop",
   awaitingNumberLabel: "no tracking number from the shop",

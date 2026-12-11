@@ -542,6 +542,16 @@ class _Context:
         """Return True during quiet hours: notifications wait."""
         return self.options.quiet.quiet(self.now)
 
+    @property
+    def day_open(self) -> bool:
+        """Return True while Live Activities or notifications go.
+
+        The day's board is kept up to date then: news reaches iPads and
+        Android phones outside quiet hours, also before the start time and
+        after the cut-off of Live Activities.
+        """
+        return self.in_window or not self.quiet
+
 
 class _Result(StrEnum):
     """The outcome of a notify call."""
@@ -2560,7 +2570,7 @@ class Notifier:
         days: dict[str, Any] = self._data["days"]
         returns = _day_returns(self._host.data, ctx.today)
         placed = self._host.placed_again()
-        if ctx.in_window:
+        if ctx.day_open:
             day = days.setdefault(ctx.key, _new_day())
             self._handover(ctx, day, parcels)
             self._update_board(ctx, day, parcels, returns)
@@ -2821,11 +2831,12 @@ class Notifier:
     ) -> None:
         """Add the parcels and return pickups on the lock screen today; none leave.
 
-        Until the cut-off, a parcel joins once it's expected today, also when
-        its date became today after the start time; one ready for pickup only
-        when that's news (see :meth:`_joins`). A return pickup marked done
-        before it joined stays off, and one set before the start time joins
-        only soon after it (see :meth:`_return_joins`).
+        While the day is open (see :attr:`_Context.day_open`), a parcel joins
+        once it's expected today, also when its date became today after the
+        start time; one ready for pickup only when that's news (see
+        :meth:`_joins`). A return pickup marked done before it joined stays
+        off, and one set before the start time joins only soon after it (see
+        :meth:`_return_joins`).
         """
         board: list[str] = day["board"]
         added = set(board)
@@ -2936,6 +2947,10 @@ class Notifier:
         pickups = self._device_returns(day, returns, device)
         if device.kind is DeviceKind.IPHONE:
             await self._async_live_device(ctx, day, device, parcels, pickups)
+            if ctx.now >= ctx.cutoff:
+                # Its activities ended: news comes as notifications until
+                # quiet hours. Before the start time, its activities bring it.
+                await self._async_key_notifications(ctx, day, device, parcels)
         else:
             await self._async_end_all(ctx, day, device_id, REASON_REMOVED)
             await self._async_key_notifications(ctx, day, device, parcels, pickups)
@@ -3936,14 +3951,19 @@ class Notifier:
         parcels: dict[str, Parcel],
         pickups: Sequence[_DayReturn] = (),
     ) -> None:
-        """Notify an iPad or an Android phone of key changes of today's parcels.
+        """Notify a device of key changes of today's parcels.
 
+        That is an iPad or an Android phone, and an iPhone after the cut-off,
+        once its activities ended: news one of them showed isn't news then.
         Each return pickup gets one notification while it waits. An inferred
         delivery isn't news, so it notifies no one. News waits for the end of
-        quiet hours, and a muted status's news doesn't go.
+        quiet hours, the only times it waits for, and a muted status's news
+        doesn't go.
         """
-        if not ctx.in_window or ctx.quiet or not self.live_activities_enabled:
+        if ctx.quiet or not self.live_activities_enabled:
             return
+        iphone = device.kind is DeviceKind.IPHONE
+        shown = day["shown"].get(device.device_id, {}) if iphone else None
         board = [
             parcel
             for parcel_id in day["board"]
@@ -3954,12 +3974,13 @@ class Notifier:
         entries, possibly, riding = _packages(self._host.data, board, ctx.today)
         for parcel in entries:
             if not (
-                _key_news(day, device.device_id, parcel)
+                _key_news(day, device.device_id, parcel, shown)
                 or _taken_back(day, device.device_id, parcel)
                 or self._due_again(device.device_id, parcel)
             ):
                 continue
-            tag = _parcel_tag(_tag_owner(day, device.device_id, parcel.id))
+            owner = _tag_owner(day, device.device_id, parcel.id)
+            tag = _news_tag(owner) if iphone else _parcel_tag(owner)
             if ctx.options.muting.mutes_news(parcel.state):
                 await self._async_hush(ctx, day, device, parcel, tag)
                 continue

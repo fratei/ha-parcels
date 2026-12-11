@@ -49,9 +49,11 @@ from custom_components.parcels.const import (
 )
 from custom_components.parcels.customer_returns import mark_return_picked_up
 from custom_components.parcels.dedup import (
+    archive_parcel,
     mark_delivered,
     merge_parcels,
     repair_store,
+    unarchive_parcel,
     undo_delivery,
 )
 from custom_components.parcels.models import (
@@ -138,7 +140,7 @@ DEVICES: dict[str, dict[str, str]] = {
 
 # What makes news of a parcel out for delivery time-sensitive.
 URGENT = {"interruption-level": "time-sensitive"}
-URGENT_ANDROID = {"priority": "high", "ttl": 0}
+URGENT_ANDROID = {"priority": "high"}
 
 
 def quiet_keys(data: dict[str, Any]) -> set[str]:
@@ -272,7 +274,7 @@ def note(
         if quiet:
             data["alert_once"] = True
         elif urgent:
-            data |= {"priority": "high", "ttl": 0}
+            data["priority"] = "high"
     else:
         data = {"tag": tag, "url": link}
         if quiet:
@@ -845,7 +847,6 @@ async def test_routing(env: Env, hass: HomeAssistant) -> None:
                 "notification_icon": OUT,
                 "color": ORANGE,
                 "priority": "high",
-                "ttl": 0,
             },
         }
     ]
@@ -962,6 +963,41 @@ async def test_muting_takes_a_parcels_notification_off(
     )
     assert restored["data"]["push"] == {"interruption-level": "passive"}
     assert android["data"]["alert_once"] is True
+
+
+async def test_archiving_takes_a_parcels_notification_off(env: Env) -> None:
+    """Archiving a parcel takes its notification off iPads and Android phones.
+
+    Brought back, its news comes back quietly.
+    """
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Alex Pixel", ALEX, "android")
+    env.hub()
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="gls")
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    out = [(tag_of(parcel), f"Out for delivery{SEP}GLS")]
+    assert summary(ipad.take()) == summary(pixel.take()) == out
+
+    await env.goto(at(9, 30))
+    archive_parcel(env.host.data, parcel.id, dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert not parcel.not_mine
+    assert ipad.take() == pixel.take() == [end(tag_of(parcel))]
+
+    await env.goto(at(10))
+    unarchive_parcel(env.host.data, parcel.id, dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    [restored] = ipad.take()
+    [android] = pixel.take()
+    assert summary([restored]) == summary([android]) == out
+    assert restored["data"]["push"] == {"interruption-level": "passive"}
+    assert android["data"]["alert_once"] is True
+    assert "priority" not in android["data"]
 
 
 async def test_a_delay_without_a_day_drops_the_window(env: Env) -> None:

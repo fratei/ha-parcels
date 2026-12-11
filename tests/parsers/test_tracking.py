@@ -13,6 +13,7 @@ from custom_components.parcels.parsers.tracking import (
     TrackingMatch,
     amazon_logistics_number,
     check_digit_ok,
+    correos_express_number,
     detect_carrier,
     find_tracking_numbers,
     is_s10,
@@ -106,6 +107,41 @@ def test_other_check_digits() -> None:
     assert check_digit_ok("RR123456785PT")
     assert check_digit_ok(UPS)
     assert not check_digit_ok("ABCDEF12345")
+
+
+def _wide(number: str) -> str:
+    """Write a number's digits as fullwidth ones."""
+    return number.translate({ord(d): ord(d) + 0xFEE0 for d in "0123456789"})
+
+
+@pytest.mark.parametrize(
+    ("number", "carrier"),
+    [
+        ("RR123456785PT", "ctt"),
+        ("01234567890128", "dpd"),
+        ("1234567891", "dhl"),
+        ("9314159265358975", "correos_express"),
+        (UPS, "ups"),
+        (DHL_SSCC, None),
+    ],
+)
+def test_numbers_have_ascii_digits(number: str, carrier: str | None) -> None:
+    """Fullwidth digits, or any other than ASCII ones, never make a number valid."""
+    assert validate_tracking_number(number, carrier)
+    assert not validate_tracking_number(_wide(number), carrier)
+    assert not check_digit_ok(_wide(number), carrier)
+    assert not is_s10(_wide(number))
+    assert detect_carrier(_wide(number)) is None
+    assert correos_express_number(_wide(number)) is None
+
+
+def test_correos_express_number() -> None:
+    """A shipment number is itself, a label number gives its shipment's."""
+    assert correos_express_number("9314159265358975") == "9314159265358975"
+    assert correos_express_number("6314 1592 6535 8970 1828 207") == "9314159265358975"
+    assert correos_express_number("9314159265358976") is None
+    assert correos_express_number("931415926535897") is None
+    assert correos_express_number("3230018960612345") is None
 
 
 @pytest.mark.parametrize(

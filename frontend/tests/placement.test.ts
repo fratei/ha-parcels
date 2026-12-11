@@ -184,6 +184,16 @@ describe("layoutWeek", () => {
     );
   });
 
+  test("never shows a parcel that isn't for this home", () => {
+    const parcels = [
+      makeParcel({ id: "active", eta_start: "2026-07-16" }),
+      makeParcel({ id: "notMine", status: "out_for_delivery", eta_start: "2026-07-14", archived: true, not_mine: true }),
+    ];
+    for (const showArchived of [true, false]) {
+      assert.deepEqual(layoutWeek(parcels, MONDAY, ctx, { showArchived }).items.map(itemKey), ["active"]);
+    }
+  });
+
   test("shows archived parcels only when asked to", () => {
     const parcels = [
       makeParcel({ id: "active", eta_start: "2026-07-16" }),
