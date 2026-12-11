@@ -29,11 +29,12 @@ A compact Today / Next card, Assist's answer to what arrives today, and deliveri
 
 ## 0.4.0 – Links and buttons
 
-Links to manage a delivery and open its order, buttons on notifications, and quiet hours. Shipped in [0.4.0](https://github.com/fratei/ha-parcels/releases/tag/v0.4.0):
+Links to manage a delivery and open its order, buttons on notifications, quiet hours, and a plain look for themed dashboards. Shipped in [0.4.0](https://github.com/fratei/ha-parcels/releases/tag/v0.4.0):
 
 - [Manage-delivery links](https://github.com/fratei/ha-parcels/issues/6) (S–M)
 - [Buttons on notifications](https://github.com/fratei/ha-parcels/issues/10) (S–M)
 - [Quiet hours, muting per status and time-sensitive notifications](https://github.com/fratei/ha-parcels/issues/29) (S)
+- [Plain appearance for the Today and list cards](https://github.com/fratei/ha-parcels/issues/30) (S)
 
 ## 0.4.1 – Doorbell and nobody home
 

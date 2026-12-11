@@ -1017,7 +1017,7 @@ add a resource.
   "Estimated Fri 11 Dec – Mon 14 Dec", and why one needs attention, as "No
   news for 5 working days". A missed delivery or a problem without a new
   date isn't listed: the week shows it on its day, and in today once it's
-  late. Option: `title`.
+  late. Options: `title` and `appearance`, as the Today card's.
 - **Parcels review** (`custom:parcels-review-card`): **Needs review** lists the
   e-mails Parcels wasn't sure about, with what it found filled in, to accept,
   edit or dismiss, and to trust or ignore a sender Parcels doesn't know (see
@@ -1060,13 +1060,42 @@ add a resource.
   The card hides while there's nothing today and nothing next, but not in
   the card picker. Options: `title` (default "Today"; an empty string hides
   it), `person` (only that person's parcels and those of no one in
-  particular, such as `person.alex`) and `hide_when_empty` (default `true`;
-  while you edit the dashboard it always shows, and says when it hides).
+  particular, such as `person.alex`), `hide_when_empty` (default `true`;
+  while you edit the dashboard it always shows, and says when it hides)
+  and `appearance` (default `card`; see below).
 
   ```yaml
   type: custom:parcels-today-card
   person: person.alex
   ```
+
+**Plain appearance.** On a dashboard whose blocks have no frame of their
+own, `appearance: plain` shows the Today and list cards without one: no
+background, border, shadow or padding, so the dashboard's header and spacing
+frame them. Each box is a rounded block on a fill, with its status as an
+icon in the status's colour instead of the coloured edge and the tick, and
+the Today card's next delivery is a link in the text colour, underlined only
+while you point at it or it has focus. A theme can match them with
+`parcels-row-background` (the boxes' fill; default: the theme's
+`secondary-background-color`), `parcels-row-radius` (default `16px`) and
+`parcels-accent` (the colour of links and of the focus ring; default: the
+theme's `primary-color`). Details and dialogs keep their look, and the
+default appearance doesn't change. With `title: ""`, a header of the
+dashboard's own can name the card.
+
+```yaml
+type: custom:parcels-today-card
+title: ""
+appearance: plain
+```
+
+In a theme:
+
+```yaml
+parcels-row-background: "#efe8dc"
+parcels-row-radius: 16px
+parcels-accent: "#7a5c2e"
+```
 
 A package that a shop shipped without a tracking number says **No tracking
 number from the shop** on its box, in the week or under **No date yet**, and
@@ -1792,8 +1821,9 @@ parcel's news reaches:
   cut-off, during quiet hours too, and as a notification when the activity
   can't show it, as after the user dismissed it, outside quiet hours. From
   the cut-off, once their activities end, as notifications until quiet
-  hours start. Before the start time, only news held from the evening
-  before, as a notification: the Live Activity brings the day's news as it
+  hours start. Before the start time, only what quiet hours held that no
+  Live Activity shows, as last night's or this morning's delivery, as a
+  notification: the Live Activity brings the rest of the day's news as it
   starts.
 
 Alerts, the heads-up, reminders and the replies to buttons reach every
@@ -1806,10 +1836,12 @@ options show them while unset, they stay unset, and go on following the
 cut-off and the start time. 00:00 to 00:00 is none. When they end, what
 still holds goes, also what they held before midnight: a parcel that went
 out for delivery and was delivered during them gets one notification, that
-it was delivered. One of the evening before gets it on iPhones too, as no
-Live Activity shows it. Live Activities keep their own start and cut-off
-times, and the persistent notification in Home Assistant doesn't wait. The
-heads-up time must be outside quiet hours.
+it was delivered, on iPhones too, as no Live Activity shows it. They release
+it once, as they end: last night's delivery e-mail read after that, or a
+correction that morning of a delivery they released, reaches no phone, and
+the Parcels page and the persistent notification show it. Live Activities
+keep their own start and cut-off times, and the persistent notification in
+Home Assistant doesn't wait. The heads-up time must be outside quiet hours.
 
 ### Time-sensitive notifications
 
@@ -1858,8 +1890,9 @@ tracking number keep their own buttons.
   others as usual.
 - **Not mine** archives a parcel that isn't for this home: its notifications
   leave every phone, news doesn't bring it back, and it leaves the week's
-  days, **Active**, **Needs attention**, `calendar.parcels` and the phone
-  calendars. While it would be in the week shown, or, without a date, in
+  days, **Active**, **Needs attention**, `calendar.parcels`, the phone
+  calendars and returns: it has no return window, so it counts in no
+  sensor and sends no return reminder. While it would be in the week shown, or, without a date, in
   this week, a line under the week names it: "Not for this home: Example
   Shop". Select its name to open its details, which say so, with **Undo**,
   which brings it back, as `parcels.unarchive` does. Merged with one of your
@@ -1989,7 +2022,8 @@ can see the parcel can turn it on, also with `parcels.update` and
 `return_reminder: true`.
 
 `sensor.parcels_return_deadline` gives the last day of the window that
-closes first, among delivered parcels that aren't private.
+closes first, among delivered parcels that aren't private. A parcel archived
+as not for this home has no return window.
 
 ## Assist
 
@@ -3034,8 +3068,12 @@ actions:
   left with your neighbour" or "Entregue pela DPD hoje ao seu vizinho",
   when nothing in the e-mail says the parcel is still to come: not "to you
   or your neighbour", "if you're out, …" or "bei Abwesenheit an einen
-  Nachbarn", nor with "on its way" or a time window. A safe place, a photo
-  or a proof of delivery doesn't count, as forecasts name them too, and a
+  Nachbarn", not a rule or a choice, as "signed for by an adult only",
+  "upon delivery" or "the neighbour you chose", not in quotes, as an
+  instruction, and not with "on its way", a time window or a delivery
+  tomorrow anywhere in the e-mail, unless that's about another parcel, as
+  "Your other parcel is on its way". A safe place, a photo or a proof of
+  delivery doesn't count, as forecasts name them too, and a
   delivery without a day followed by a service's hours, as in "Delivered
   by DPD. Customer service: 9:00 - 18:00.", reads as on its way. A delivery
   an e-mail tells only that way, as in "Delivered by our partner on

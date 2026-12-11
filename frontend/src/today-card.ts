@@ -21,7 +21,7 @@ import { formatDate, formatDateRange, formatWindow } from "./format.ts";
 import { parcelTitle } from "./labels.ts";
 import { defineElement, registerCard } from "./register.ts";
 import { STRINGS, fmt } from "./strings.ts";
-import { baseStyles, chipStyles } from "./styles.ts";
+import { baseStyles, chipStyles, plainStyles } from "./styles.ts";
 import { isEmptyView, isTomorrow, todayView, type NextDelivery, type TodayView } from "./today.ts";
 import type { Snapshot } from "./types.ts";
 
@@ -38,6 +38,7 @@ export class ParcelsTodayCard extends ParcelsChipCard {
   static override styles: CSSResultGroup = [
     baseStyles,
     chipStyles,
+    plainStyles,
     css`
       .list {
         display: flex;
@@ -77,6 +78,20 @@ export class ParcelsTodayCard extends ParcelsChipCard {
         font-style: italic;
         color: var(--secondary-text-color, #727272);
       }
+      :host([appearance="plain"]) .list + .next,
+      :host([appearance="plain"]) .empty + .next {
+        padding-top: 0;
+        border-top: none;
+      }
+      :host([appearance="plain"]) .next .link-btn {
+        padding: 0;
+        color: var(--primary-text-color, #212121);
+        text-decoration: none;
+      }
+      :host([appearance="plain"]) .next .link-btn:hover,
+      :host([appearance="plain"]) .next .link-btn:focus-visible {
+        text-decoration: underline;
+      }
     `,
   ];
 
@@ -111,6 +126,7 @@ export class ParcelsTodayCard extends ParcelsChipCard {
 
   setConfig(config: unknown): void {
     this._config = todayCardConfig(config);
+    this.setAppearance(this._config.appearance);
   }
 
   getCardSize(): number {
@@ -244,6 +260,7 @@ export class ParcelsTodayCard extends ParcelsChipCard {
                     locale,
                     placement,
                     showStatus: true,
+                    statusIcon: this._config.appearance === "plain",
                     members,
                     possibly: this.possiblyFor(members),
                     busy: members.some((member) => this._busyParcels.has(member.id)),

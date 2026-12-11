@@ -592,21 +592,27 @@ export class ParcelsWeekCard extends ParcelsChipCard {
     if (!parcels.length) {
       return nothing;
     }
+    // Keyed, so a name brought back leaves with its button: focus then goes
+    // to the parcel's box, never to another name.
     return html`<p class="later not-mine">
       ${STRINGS.notMineLine}
-      ${parcels.map((parcel, index) => {
-        const title = parcelTitle(parcel);
-        return html`${index ? html`<span aria-hidden="true"> · </span>` : nothing}<button
-            type="button"
-            class="link-btn"
-            title=${STRINGS.notMineOpenTitle}
-            aria-label=${fmt(STRINGS.notMineOpenLabel, { title })}
-            data-not-mine=${parcel.id}
-            @click=${(event: Event) => this.openDetails(parcel, event.currentTarget as HTMLElement)}
-          >
-            ${title}
-          </button>`;
-      })}
+      ${repeat(
+        parcels,
+        (parcel) => parcel.id,
+        (parcel, index) => {
+          const title = parcelTitle(parcel);
+          return html`${index ? html`<span aria-hidden="true"> · </span>` : nothing}<button
+              type="button"
+              class="link-btn"
+              title=${STRINGS.notMineOpenTitle}
+              aria-label=${fmt(STRINGS.notMineOpenLabel, { title })}
+              data-not-mine=${parcel.id}
+              @click=${(event: Event) => this.openDetails(parcel, event.currentTarget as HTMLElement)}
+            >
+              ${title}
+            </button>`;
+        },
+      )}
     </p>`;
   }
 

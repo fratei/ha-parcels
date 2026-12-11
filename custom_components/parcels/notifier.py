@@ -2970,62 +2970,103 @@ class Notifier:
         device: _Device,
         parcels: dict[str, Parcel],
     ) -> None:
-        """Send a device, once, the news quiet hours held through midnight.
+        """Send a device, once, the news quiet hours held, as they end.
 
-        That is the key news of yesterday's parcels the device wasn't told
-        of, and what no longer holds of what it was told: quiet hours that
-        run through midnight end on a day whose parcels are others, and a
-        parcel delivered in the evening joins no later day. It goes once
-        they end, as it would have at their end on the same day, and as a
-        notification on an iPhone too, as no activity shows it. A parcel on
-        today's board is today's, and out for delivery isn't such news: one
-        expected today is on it, and one expected yesterday is old news.
+        The day's board is built once the day opens, and a delivered parcel
+        joins none: one of yesterday's, delivered in the evening or the night,
+        or one of today's, delivered before the day opened. Once quiet hours
+        end, each device gets the key news of those parcels it wasn't told
+        of, and what no longer holds of what it was told of yesterday's ones,
+        as it would at their end within a day: on an iPhone too, as a
+        notification, as no activity shows it. A parcel on today's board is
+        today's, and out for delivery isn't such news: one expected today is
+        on it, and one expected yesterday is old news.
         """
         done: list[str] = day["overnight"]
         if ctx.quiet or not self.live_activities_enabled or device.device_id in done:
             return
         yesterday = ctx.today - timedelta(days=1)
         prev = self._data["days"].get(yesterday.isoformat())
+        boards = set(day["board"])
         sent = True
         if prev is not None:
-            iphone = device.kind is DeviceKind.IPHONE
-            shown = prev["shown"].get(device.device_id, {}) if iphone else None
-            on_today = set(day["board"])
-            board = [
-                parcel
-                for parcel_id in prev["board"]
-                if (parcel := parcels.get(parcel_id)) is not None
-                and _routed(parcel, device, ctx.options)
-                and parcel.state.status not in GONE
-            ]
-            entries, possibly, riding = _packages(self._host.data, board, yesterday)
-            for parcel in entries:
-                if (
-                    parcel.id in on_today
-                    or parcel.state.status is S.OUT_FOR_DELIVERY
-                    or not (
-                        _key_news(prev, device.device_id, parcel, shown)
-                        or _taken_back(prev, device.device_id, parcel)
-                    )
-                ):
-                    continue
-                owner = _tag_owner(prev, device.device_id, parcel.id)
-                tag = _news_tag(owner) if iphone else _parcel_tag(owner)
-                if ctx.options.muting.mutes_news(parcel.state):
-                    await self._async_hush(ctx, prev, device, parcel, tag)
-                    continue
-                content = _parcel_content(
-                    parcel,
-                    ctx,
-                    possibly.get(parcel.id, ()),
-                    holds=_holds(riding.get(parcel.id, ())),
-                )
-                if not await self._async_notify_key(
-                    ctx, prev, device, parcel, content, tag
-                ):
-                    sent = False
+            boards.update(prev["board"])
+            sent = await self._async_release(
+                ctx,
+                prev,
+                device,
+                [parcels.get(parcel_id) for parcel_id in prev["board"]],
+                yesterday,
+                skip=frozenset(day["board"]),
+            )
+        delivered = [
+            parcel
+            for parcel in parcels.values()
+            if parcel.id not in boards
+            and (state := parcel.state).status is S.DELIVERED
+            and state.eta is not None
+            and state.eta.end == ctx.today
+            and state.status_time is not None
+            and state.status_time >= ctx.prev_cutoff
+        ]
+        if delivered and not await self._async_release(
+            ctx, day, device, delivered, ctx.today
+        ):
+            sent = False
         if sent:
             done.append(device.device_id)
+
+    async def _async_release(
+        self,
+        ctx: _Context,
+        record: dict[str, Any],
+        device: _Device,
+        candidates: Iterable[Parcel | None],
+        on: date,
+        skip: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Send a device the held key news of parcels; return False on a failure.
+
+        ``record`` is the state of the day ``on`` that the news goes with, and
+        ``skip`` holds parcels whose news goes with another day.
+        """
+        iphone = device.kind is DeviceKind.IPHONE
+        shown = record["shown"].get(device.device_id, {}) if iphone else None
+        board = [
+            parcel
+            for parcel in candidates
+            if parcel is not None
+            and _routed(parcel, device, ctx.options)
+            and parcel.state.status not in GONE
+        ]
+        entries, possibly, riding = _packages(self._host.data, board, on)
+        sent = True
+        for parcel in entries:
+            if (
+                parcel.id in skip
+                or parcel.state.status is S.OUT_FOR_DELIVERY
+                or not (
+                    _key_news(record, device.device_id, parcel, shown)
+                    or _taken_back(record, device.device_id, parcel)
+                )
+            ):
+                continue
+            owner = _tag_owner(record, device.device_id, parcel.id)
+            tag = _news_tag(owner) if iphone else _parcel_tag(owner)
+            if ctx.options.muting.mutes_news(parcel.state):
+                await self._async_hush(ctx, record, device, parcel, tag)
+                continue
+            content = _parcel_content(
+                parcel,
+                ctx,
+                possibly.get(parcel.id, ()),
+                holds=_holds(riding.get(parcel.id, ())),
+            )
+            if not await self._async_notify_key(
+                ctx, record, device, parcel, content, tag
+            ):
+                sent = False
+        return sent
 
     async def _async_clear(
         self, ctx: _Context, day: dict[str, Any], device: _Device

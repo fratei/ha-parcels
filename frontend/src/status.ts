@@ -20,6 +20,26 @@ export const STATUS_COLORS: Readonly<Record<ParcelStatus, string>> = {
   cancelled: GREY,
 };
 
+/** The icon of each status, as on the lock screen (ICONS in notifier.py). */
+const STATUS_ICONS: Readonly<Partial<Record<ParcelStatus, string>>> = {
+  ordered: "mdi:cart-outline",
+  shipped: "mdi:truck-fast",
+  in_transit: "mdi:truck-fast",
+  out_for_delivery: "mdi:truck-delivery",
+  delivered: "mdi:package-check",
+  ready_for_pickup: "mdi:storefront",
+  attempted: "mdi:alert-circle-outline",
+  exception: "mdi:alert-circle-outline",
+};
+
+/** The icon of a status; others get a closed parcel, as on the lock screen. */
+export function statusIcon(status: string): string {
+  return (
+    (Object.hasOwn(STATUS_ICONS, status) ? STATUS_ICONS[status as ParcelStatus] : undefined) ??
+    "mdi:package-variant-closed"
+  );
+}
+
 /** CSS colour (an HA theme variable with a fallback) for a status; unknown statuses are grey. */
 export function statusColor(status: string): string {
   return Object.hasOwn(STATUS_COLORS, status) ? STATUS_COLORS[status as ParcelStatus] : GREY;

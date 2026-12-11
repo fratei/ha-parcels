@@ -4,6 +4,12 @@
  */
 import { STRINGS } from "./strings.ts";
 
+/**
+ * How the Today and list cards look: as Home Assistant's cards, or plain,
+ * for dashboards that frame their blocks themselves.
+ */
+export type CardAppearance = "card" | "plain";
+
 export interface WeekCardConfig {
   type: string;
   /** undefined: the default title; "": no title. */
@@ -14,6 +20,7 @@ export interface WeekCardConfig {
 export interface ListCardConfig {
   type: string;
   title: string | undefined;
+  appearance: CardAppearance;
 }
 
 export interface ReviewCardConfig {
@@ -28,6 +35,7 @@ export interface TodayCardConfig {
   person: string | null;
   /** The card hides while there's nothing today and nothing next. */
   hide_when_empty: boolean;
+  appearance: CardAppearance;
 }
 
 type RawConfig = Record<string, unknown>;
@@ -54,6 +62,14 @@ function type(config: RawConfig): string {
   return typeof config.type === "string" ? config.type : "";
 }
 
+function appearance(config: RawConfig): CardAppearance {
+  const value = config.appearance ?? "card";
+  if (value !== "card" && value !== "plain") {
+    throw new Error(STRINGS.configAppearance);
+  }
+  return value;
+}
+
 export function weekCardConfig(config: unknown): WeekCardConfig {
   const raw = asObject(config);
   const showArchived = raw.show_archived ?? true;
@@ -65,7 +81,7 @@ export function weekCardConfig(config: unknown): WeekCardConfig {
 
 export function listCardConfig(config: unknown): ListCardConfig {
   const raw = asObject(config);
-  return { type: type(raw), title: title(raw) };
+  return { type: type(raw), title: title(raw), appearance: appearance(raw) };
 }
 
 export function reviewCardConfig(config: unknown): ReviewCardConfig {
@@ -85,7 +101,13 @@ export function todayCardConfig(config: unknown): TodayCardConfig {
   if (typeof hideWhenEmpty !== "boolean") {
     throw new Error(STRINGS.configHideWhenEmpty);
   }
-  return { type: type(raw), title: title(raw), person, hide_when_empty: hideWhenEmpty };
+  return {
+    type: type(raw),
+    title: title(raw),
+    person,
+    hide_when_empty: hideWhenEmpty,
+    appearance: appearance(raw),
+  };
 }
 
 /** The title to show: the configured one, else the default; null for none. */

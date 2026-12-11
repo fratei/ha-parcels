@@ -169,7 +169,13 @@ def _marketplace(parcel: Parcel) -> str:
 
 
 def open_return_window(parcel: Parcel, today: date) -> ReturnWindow | None:
-    """Return a parcel's return window while it's open, until its last day."""
+    """Return a parcel's return window while it's open, until its last day.
+
+    A parcel not for this home has none: it isn't the home's to return, so
+    it counts in no sensor, sends no reminder and shows no window.
+    """
+    if parcel.not_mine:
+        return None
     window = return_window(parcel)
     return window if window is not None and window.last_day >= today else None
 

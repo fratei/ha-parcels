@@ -426,8 +426,9 @@ def return_deadline(parcels: Iterable[Parcel], today: date) -> ReturnDeadline | 
     """Return the parcel whose return window closes first, from today on.
 
     Archived parcels count too: a window outlasts the days before a
-    delivered parcel is archived. Private parcels don't count, as for
-    :func:`next_delivery`. See :mod:`.return_window`.
+    delivered parcel is archived, but not one archived as not for this home.
+    Private parcels don't count, as for :func:`next_delivery`. See
+    :mod:`.return_window`.
     """
     found = sorted(
         (

@@ -40,6 +40,7 @@ export const STRINGS = {
   configShowArchived: "Invalid configuration: \"show_archived\" must be true or false.",
   configPerson: "Invalid configuration: \"person\" must be a person, such as person.alex.",
   configHideWhenEmpty: "Invalid configuration: \"hide_when_empty\" must be true or false.",
+  configAppearance: "Invalid configuration: \"appearance\" must be card or plain.",
 
   previousWeek: "Previous week",
   nextWeek: "Next week",

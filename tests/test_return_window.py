@@ -232,6 +232,19 @@ def test_forgotten_with_the_e_mails() -> None:
     assert REMINDERS_KEY not in data.engine
 
 
+def test_a_parcel_not_for_this_home_has_no_return_window() -> None:
+    """Archived as not for this home, it counts in no sensor and sends no reminder."""
+    mine = delivered(parcel_id="p1")
+    stranger = delivered("Other Shop", parcel_id="p2", at=NOW - timedelta(days=12))
+    stranger.archived = NOW
+    stranger.not_mine = True
+    assert open_return_window(stranger, DAY) is None
+    found = return_deadline([mine, stranger], DAY)
+    assert found is not None
+    assert found.parcel is mine
+    assert found.count == 1
+
+
 def test_return_deadline_is_the_soonest() -> None:
     """The window closing first counts; archived parcels too, private ones not."""
     soon = delivered(parcel_id="p1", at=NOW - timedelta(days=12))

@@ -9,6 +9,7 @@ import {
 } from "lit";
 import { callParcelsService } from "./api.ts";
 import { chipSelector, returnChipSelector } from "./chip.ts";
+import type { CardAppearance } from "./config.ts";
 import { possiblyLine } from "./describe.ts";
 import "./details-dialog.ts";
 import type { DetailsOpenOptions, ParcelsDetailsDialog } from "./details-dialog.ts";
@@ -210,6 +211,15 @@ export abstract class ParcelsChipCard extends ParcelsCardBase {
     this._busyParcels = new Set();
     this._filter = readFilter();
     this._announcement = "";
+  }
+
+  /** Marks the card plain (see plainStyles), or takes the mark off. */
+  protected setAppearance(appearance: CardAppearance): void {
+    if (appearance === "plain") {
+      this.setAttribute("appearance", "plain");
+    } else {
+      this.removeAttribute("appearance");
+    }
   }
 
   override connectedCallback(): void {

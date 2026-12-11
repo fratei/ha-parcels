@@ -488,6 +488,75 @@ export const chipStyles = css`
   }
 `;
 
+/**
+ * The plain appearance of the Today and list cards (appearance: plain), for
+ * dashboards that frame their blocks themselves: no card around them, and
+ * rows as rounded blocks with the status as an icon. A theme can match them
+ * with --parcels-row-background, --parcels-row-radius and --parcels-accent.
+ * Dialogs keep their look.
+ */
+export const plainStyles = css`
+  :host([appearance="plain"]) ha-card {
+    border: none;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  :host([appearance="plain"]) .header {
+    padding: 0 0 8px;
+  }
+  :host([appearance="plain"]) .content,
+  :host([appearance="plain"]) .header + .content,
+  :host([appearance="plain"]) .content:first-child,
+  :host([appearance="plain"]) .banners,
+  :host([appearance="plain"]) .banners:first-child {
+    padding: 0;
+  }
+  :host([appearance="plain"]) ha-card .chip {
+    border-inline-start: none;
+    border-radius: var(--parcels-row-radius, 16px);
+    background: var(--parcels-row-background, var(--secondary-background-color, #f2f2f2));
+  }
+  :host([appearance="plain"]) ha-card .chip.returned {
+    background: transparent;
+  }
+  :host([appearance="plain"]) ha-card .chip.return.done {
+    background: color-mix(
+      in srgb,
+      var(--parcels-row-background, var(--secondary-background-color, #f2f2f2)) 50%,
+      transparent
+    );
+  }
+  :host([appearance="plain"]) ha-card .chip-main {
+    min-height: 48px;
+    padding: 8px 12px;
+  }
+  :host([appearance="plain"]) ha-card .chip-row {
+    gap: 10px;
+  }
+  :host([appearance="plain"]) ha-card button.chip-main:hover {
+    background: color-mix(in srgb, var(--primary-text-color, #212121) 6%, transparent);
+  }
+  :host([appearance="plain"]) ha-card button.chip-main:focus-visible {
+    outline: 2px solid var(--parcels-accent, var(--primary-color, #03a9f4));
+    outline-offset: -2px;
+  }
+  :host([appearance="plain"]) ha-card .merge-note {
+    padding: 0 12px 8px;
+  }
+  :host([appearance="plain"]) ha-card .link-btn,
+  :host([appearance="plain"]) ha-card a {
+    color: var(--parcels-accent, var(--primary-color, #03a9f4));
+  }
+  .status-icon {
+    flex: none;
+    color: var(--chip-color);
+    --mdc-icon-size: 24px;
+  }
+`;
+
 export const dialogStyles = css`
   dialog {
     /* The screen edges the device keeps for itself (status bar, notch, home

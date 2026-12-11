@@ -22,6 +22,8 @@ describe("card configuration", () => {
       { type: "custom:parcels-week-card", title: "Deliveries", show_archived: false },
     );
     assert.equal(listCardConfig({ type: "custom:parcels-list-card", title: null }).title, undefined);
+    assert.equal(listCardConfig({}).appearance, "card");
+    assert.equal(listCardConfig({ appearance: "plain" }).appearance, "plain");
     assert.equal(reviewCardConfig({ type: "custom:parcels-review-card", title: "" }).title, "");
   });
 
@@ -32,6 +34,7 @@ describe("card configuration", () => {
       assert.throws(() => reviewCardConfig(config), { message: STRINGS.configInvalid });
     }
     assert.throws(() => listCardConfig({ title: 5 }), { message: STRINGS.configTitle });
+    assert.throws(() => listCardConfig({ appearance: true }), { message: STRINGS.configAppearance });
     assert.throws(() => weekCardConfig({ show_archived: "no" }), { message: STRINGS.configShowArchived });
   });
 

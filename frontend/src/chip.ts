@@ -16,7 +16,7 @@ import { boxParcel } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
 import type { Placement } from "./placement.ts";
 import { RETURN_COLOR, RETURN_ICON, describeReturn, isReturnDone, returnStateLine, returnTitle } from "./returns.ts";
-import { statusColor } from "./status.ts";
+import { statusColor, statusIcon } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { CustomerReturn, Parcel } from "./types.ts";
 import { safeHttpsUrl } from "./url.ts";
@@ -40,6 +40,8 @@ export interface ChipOptions {
   busy?: boolean;
   /** Extra inline styles, e.g. the position in the week grid. */
   position?: Readonly<Record<string, string>>;
+  /** The status as an icon in its colour, instead of the tick (the plain appearance). */
+  statusIcon?: boolean;
   onOpen: (parcel: Parcel, opener: HTMLElement) => void;
   onUndoMerge: (parcel: Parcel) => void;
   onKeepMerge: (parcel: Parcel) => void;
@@ -236,7 +238,11 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
   // The visible parts; the accessible name is the full description instead.
   const row = html`<span class="chip-row" aria-hidden=${parcel.restricted ? "true" : nothing}>
     ${options.continuesBefore ? html`<span class="cont">‹</span>` : nothing}
-    ${parcel.status === "delivered" ? html`<span class="check">✓</span>` : nothing}
+    ${options.statusIcon
+      ? html`<ha-icon class="status-icon" icon=${statusIcon(parcel.status)} aria-hidden="true"></ha-icon>`
+      : parcel.status === "delivered"
+        ? html`<span class="check">✓</span>`
+        : nothing}
     <span class="chip-text">
       ${flag ? html`<span class="chip-flag">${flag}</span>` : nothing}
       <span class=${classMap({ "chip-title": true, unknown: !parcel.restricted && sellerName(parcel) === null })}

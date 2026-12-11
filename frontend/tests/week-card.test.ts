@@ -3,6 +3,9 @@ import { describe, test } from "node:test";
 
 import "./dom.ts";
 
+import { repeat } from "lit/directives/repeat.js";
+
+import { chipSelector } from "../src/chip.ts";
 import { FILTER_EVENT, PARCEL_FILTERS, type ParcelFilter } from "../src/filter.ts";
 import { ParcelsListCard } from "../src/list-card.ts";
 import { normalizeSnapshot } from "../src/normalize.ts";
@@ -219,6 +222,60 @@ describe("the week card's line for parcels not for this home", () => {
     assert.deepEqual(opened, ["x"]);
   });
 
+  /** The parcels a line's names are keyed to, in order: a keyed name leaves with its parcel. */
+  function keys(value: unknown): unknown[] {
+    const kind = (repeat([], () => "") as unknown as { _$litDirective$: unknown })._$litDirective$;
+    const values = (value as { values: readonly unknown[] }).values;
+    const names = values.find(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        (item as { _$litDirective$?: unknown })._$litDirective$ === kind,
+    ) as { values: [readonly unknown[], (item: unknown, index: number) => unknown] } | undefined;
+    assert.ok(names);
+    const [items, key] = names.values;
+    return items.map((item, index) => key(item, index));
+  }
+
+  test("after Undo, focus goes back to the parcel's box, not to another name", () => {
+    const y = expectedOn("y", TODAY, { archived: true, not_mine: true });
+    const z = expectedOn("z", TODAY, { archived: true, not_mine: true });
+    const card = weekCard([y, z]);
+    assert.deepEqual(keys(line(card)), ["y", "z"]);
+
+    const focused: string[] = [];
+    let close: (() => void) | undefined;
+    const dialog = {
+      open: (_id: string, onClose: () => void) => {
+        close = onClose;
+        return Promise.resolve();
+      },
+    };
+    const box = { focus: () => focused.push("box z") };
+    const host = globalThis as { CSS?: unknown };
+    host.CSS = { escape: (value: string) => value };
+    try {
+      card.renderRoot = {
+        querySelector: (selector: string) =>
+          selector === "parcels-details-dialog" ? dialog : selector === chipSelector("z") ? box : null,
+      };
+      const name = { isConnected: true, focus: () => focused.push("name") };
+      card.openDetails(z, name as unknown as HTMLElement);
+      // Undo brings z back to the week; its name leaves the line with its button.
+      const snapshot = card._snapshots.snapshot;
+      assert.ok(snapshot);
+      card._snapshots.snapshot = { ...snapshot, parcels: [y, { ...z, archived: false, not_mine: false }] };
+      assert.deepEqual(keys(line(card)), ["y"]);
+      const layout = card._layout();
+      assert.ok(layout?.items.some((item) => item.type === "parcel" && item.parcel.id === "z"));
+      name.isConnected = false;
+      close?.();
+      assert.deepEqual(focused, ["box z"]);
+    } finally {
+      delete host.CSS;
+    }
+  });
+
   test("names a late one and one without a date in today's week, each other one in its week", () => {
     const late = expectedOn("y", "2030-03-02", { archived: true, not_mine: true });
     const undated = makeParcel({ id: "z", merchant: "Shop z", archived: true, not_mine: true });
@@ -230,6 +287,23 @@ describe("the week card's line for parcels not for this home", () => {
     assert.equal(plain(line(card)), "Not for this home: Shop n");
     card._weekOffset = -1;
     assert.equal(renderText(line(card)), "");
+  });
+});
+
+describe("the list card's plain appearance", () => {
+  test("marks the card for its frameless look, with each status as an icon", () => {
+    const list = new ParcelsListCard() as unknown as WeekHost & {
+      setConfig(config: unknown): void;
+      getAttribute(name: string): string | null;
+    };
+    list.setConfig({ appearance: "plain" });
+    list._snapshots.snapshot = {
+      ...normalizeSnapshot({ settings: { today: TODAY, time_zone: "Europe/Lisbon" } }),
+      parcels: [makeParcel({ id: "u", merchant: "Shop u", status: "shipped" })],
+    };
+    assert.equal(list.getAttribute("appearance"), "plain");
+    const html = renderText(list.render());
+    assert.match(html, /<ha-icon class="status-icon" icon="mdi:truck-fast" aria-hidden="true">/);
   });
 });
 

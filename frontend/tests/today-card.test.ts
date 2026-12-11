@@ -215,6 +215,8 @@ interface TodayHost {
   render(): unknown;
   getCardSize(): number;
   setConfig(config: unknown): void;
+  getAttribute(name: string): string | null;
+  hasAttribute(name: string): boolean;
   _syncHidden(): void;
   _shouldHide(): boolean;
   dispatchEvent(event: Event): boolean;
@@ -235,20 +237,44 @@ function card(
 }
 
 describe("parcels-today-card", () => {
-  test("its options: a title, a person and whether it hides", () => {
+  test("its options: a title, a person, whether it hides and how it looks", () => {
     assert.deepEqual(todayCardConfig({ type: "custom:parcels-today-card" }), {
       type: "custom:parcels-today-card",
       title: undefined,
       person: null,
       hide_when_empty: true,
+      appearance: "card",
     });
     assert.equal(todayCardConfig({ person: SAM, hide_when_empty: false }).person, SAM);
+    assert.equal(todayCardConfig({ appearance: "plain" }).appearance, "plain");
     assert.throws(() => todayCardConfig({ person: "sam" }), {
       message: STRINGS.configPerson,
     });
     assert.throws(() => todayCardConfig({ hide_when_empty: "yes" }), {
       message: STRINGS.configHideWhenEmpty,
     });
+    assert.throws(() => todayCardConfig({ appearance: "flat" }), {
+      message: STRINGS.configAppearance,
+    });
+  });
+
+  test("plain: marked for its frameless look, with each status as an icon", () => {
+    const parcels = [
+      on("out", TODAY, { status: "out_for_delivery" }),
+      on("done", TODAY, { status: "delivered", status_time: "2030-03-06T09:00:00+00:00" }),
+    ];
+    const host = card(parcels, { appearance: "plain" });
+    assert.equal(host.getAttribute("appearance"), "plain");
+    const plain = renderText(host.render());
+    assert.match(plain, /<ha-icon class="status-icon" icon="mdi:truck-delivery" aria-hidden="true">/);
+    assert.match(plain, /<ha-icon class="status-icon" icon="mdi:package-check" aria-hidden="true">/);
+    assert.doesNotMatch(plain, /class="check"/);
+
+    host.setConfig({});
+    assert.equal(host.hasAttribute("appearance"), false);
+    const framed = renderText(host.render());
+    assert.doesNotMatch(framed, /status-icon/);
+    assert.match(framed, /<span class="check">✓<\/span>/);
   });
 
   test("shows today's boxes and the next delivery, whose title opens it", () => {

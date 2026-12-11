@@ -16,7 +16,7 @@ import { shipmentBoxes, type ShipmentBox } from "./groups.ts";
 import { undatedParcels } from "./parcels.ts";
 import { defineElement, registerCard } from "./register.ts";
 import { STRINGS, fmt } from "./strings.ts";
-import { baseStyles, chipStyles } from "./styles.ts";
+import { baseStyles, chipStyles, plainStyles } from "./styles.ts";
 import type { Snapshot } from "./types.ts";
 
 export class ParcelsListCard extends ParcelsChipCard {
@@ -27,6 +27,7 @@ export class ParcelsListCard extends ParcelsChipCard {
   static override styles: CSSResultGroup = [
     baseStyles,
     chipStyles,
+    plainStyles,
     css`
       .list {
         display: flex;
@@ -68,6 +69,7 @@ export class ParcelsListCard extends ParcelsChipCard {
 
   setConfig(config: unknown): void {
     this._config = listCardConfig(config);
+    this.setAppearance(this._config.appearance);
   }
 
   getCardSize(): number {
@@ -156,6 +158,7 @@ export class ParcelsListCard extends ParcelsChipCard {
               locale,
               showStatus: true,
               showEstimate: true,
+              statusIcon: this._config.appearance === "plain",
               members,
               possibly: this.possiblyFor(members),
               busy: members.some((member) => this._busyParcels.has(member.id)),

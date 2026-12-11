@@ -1065,6 +1065,38 @@ async def test_a_delivery_held_through_midnight_goes_when_quiet_hours_end(
     assert iphone.take() == ipad.take() == pixel.take() == []
 
 
+async def test_a_delivery_before_the_day_opens_goes_when_quiet_hours_end(
+    env: Env,
+) -> None:
+    """A parcel of today delivered during quiet hours gets one notification.
+
+    The day's board is built once the day opens, and a delivered parcel joins
+    none: its delivery goes once quiet hours end, on the news tag of an
+    iPhone, as no activity shows it.
+    """
+    env.hub()
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    await env.start()
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    await env.goto(at(7, 30))
+    env.change(parcel, S.DELIVERED, when=at(7, 30))
+    await env.settle()
+    assert iphone.take() == ipad.take() == pixel.take() == []
+
+    await env.goto(at(8))
+    delivered = f"Delivered {CHECK} 07:30{SEP}DPD"
+    assert (
+        summary(ipad.take()) == summary(pixel.take()) == [(tag_of(parcel), delivered)]
+    )
+    assert summary(iphone.take()) == [(news_tag(parcel), delivered)]
+    await env.goto(at(12))
+    assert iphone.take() == ipad.take() == pixel.take() == []
+
+
 async def test_news_held_on_both_sides_of_midnight_goes_when_quiet_hours_end(
     env: Env,
 ) -> None:
