@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final
 
@@ -148,6 +148,8 @@ class Line:
     window_end: time | None = None
     # Packages of one shipment are named once (see views.shipment_groups).
     packages: int = 1
+    # Those packages, the line's parcel first.
+    members: tuple[Parcel, ...] = ()
 
 
 @dataclass(slots=True)
@@ -253,16 +255,17 @@ def answer(
             continue
         key = (groups.get(parcel.id, parcel.id), line.kind)
         if (first := named.get(key)) is None:
-            named[key] = line
+            named[key] = replace(line, members=(parcel,))
             continue
         earlier = min(first, line, key=_sort_key)
-        named[key] = Line(
-            earlier.parcel,
-            earlier.kind,
-            earlier.day,
-            earlier.window_start,
-            earlier.window_end,
-            first.packages + 1,
+        members = (*first.members, parcel)
+        named[key] = replace(
+            earlier,
+            packages=first.packages + 1,
+            members=(
+                earlier.parcel,
+                *(member for member in members if member is not earlier.parcel),
+            ),
         )
     result.lines = sorted(named.values(), key=_sort_key)
     return result
@@ -270,18 +273,22 @@ def answer(
 
 def line_json(line: Line, *, items: bool, number: bool = True) -> dict[str, Any]:
     """Return a named parcel as data: no PIN, items only with ``items`` and
-    the tracking number only with ``number``.
+    the tracking numbers of its packages only with ``number``.
     """
     state = line.parcel.state
     eta = state.eta
     data: dict[str, Any] = {
         "id": line.parcel.id,
-        "name": parcel_title(line.parcel),
+        "name": parcel_title(line.parcel, number=number),
         "shop": _clean(state.merchant),
         "carrier": carrier_label(state),
     }
     if number:
-        data["tracking_number"] = state.tracking_number
+        numbers: list[str] = []
+        for member in line.members or (line.parcel,):
+            if (found := member.state.tracking_number) and found not in numbers:
+                numbers.append(found)
+        data["tracking_numbers"] = numbers
     data |= {
         "status": state.status.value,
         "kind": line.kind,

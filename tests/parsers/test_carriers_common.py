@@ -1325,3 +1325,53 @@ def test_a_clock_still_to_come_on_the_senders_new_day_is_the_evening_before(
     [shipment] = result.shipments
     assert shipment.event_time == datetime(2026, 11, 30, 18, 40, tzinfo=LISBON)
     assert not shipment.timeless
+
+
+@pytest.mark.parametrize(
+    ("parser", "sender", "text", "point", "code"),
+    [
+        (
+            "gls",
+            "noreply@gls-group.eu",
+            "Your parcel 12345679972 is ready for collection at GLS ParcelShop Sol"
+            " PIN 4829 until 17 December.",
+            "GLS ParcelShop Sol",
+            "4829",
+        ),
+        (
+            "ups",
+            "mcinfo@ups.com",
+            "Your package 1Z9W8R371139971011 is ready for pickup at UPS Access Point"
+            " Sol PIN 482913 until 17 December.",
+            "UPS Access Point Sol",
+            "482913",
+        ),
+        (
+            "ctt",
+            "notificacoes@ctt.pt",
+            "O objeto RR123456785PT está disponível para levantamento.\n"
+            "Ponto de recolha: Papelaria Sol (código 482913)\nPode levantar até 17/12.",
+            "Papelaria Sol",
+            None,
+        ),
+    ],
+)
+def test_a_pickup_points_name_stops_at_its_code(
+    parser: str, sender: str, text: str, point: str, code: str | None
+) -> None:
+    """A code right after a pickup point's name isn't part of it: the name
+    shows where the code must not, and the code is read on its own.
+    """
+    domain = sender.partition("@")[2]
+    message = _message(
+        f"Olá Alex,\n\n{text}\n",
+        "Your parcel is ready for pickup",
+        sender=sender,
+        sender_name=parser.upper(),
+    )
+    verdict = SenderVerdict(domain=domain, authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, parser)
+    assert result is not None
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    [shipment] = result.shipments
+    assert (shipment.pickup_point, shipment.pickup_code) == (point, code)

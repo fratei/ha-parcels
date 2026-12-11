@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import date, datetime
 import hmac
 from http import HTTPStatus
+import re
 import secrets
 from typing import Any, Final
 
@@ -47,6 +48,9 @@ REFRESH: Final = "PT1H"
 LINE_OCTETS: Final = 75
 UID_DOMAIN: Final = "parcels.home-assistant"
 CRLF: Final = "\r\n"
+# Control characters, which TEXT values can't hold (RFC 5545, 3.3.11), but
+# for the tab and the line breaks that are escaped.
+_CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 
 # -- Tokens -------------------------------------------------------------------
@@ -123,10 +127,19 @@ def base_url(hass: HomeAssistant) -> str | None:
         return None
 
 
-def feed_json(hass: HomeAssistant, feed: dict[str, str] | None) -> dict[str, Any]:
-    """Return a user's feed as the page shows it: its path and full URL."""
+def item_names(engine: ParcelsEngine) -> bool:
+    """Return True when feeds name items: the hub's item names option."""
+    return bool(engine.options.get(CONF_ITEM_NAMES))
+
+
+def feed_json(
+    hass: HomeAssistant, feed: dict[str, str] | None, *, items: bool
+) -> dict[str, Any]:
+    """Return a user's feed as the page shows it: its path and full URL, and
+    whether its events name items, which the page says before a link is made.
+    """
     if feed is None:
-        return {"path": None, "url": None, "created": None}
+        return {"path": None, "url": None, "created": None, "item_names": items}
     path = feed_path(feed["token"])
     base = base_url(hass)
     created = dt_from_str(feed.get("created"))
@@ -134,6 +147,7 @@ def feed_json(hass: HomeAssistant, feed: dict[str, str] | None) -> dict[str, Any
         "path": path,
         "url": f"{base.rstrip('/')}{path}" if base else None,
         "created": dt_to_str(created),
+        "item_names": items,
     }
 
 
@@ -141,9 +155,10 @@ def feed_json(hass: HomeAssistant, feed: dict[str, str] | None) -> dict[str, Any
 
 
 def _escape(text: str) -> str:
-    """Escape a TEXT value (RFC 5545, 3.3.11)."""
+    """Escape a TEXT value (RFC 5545, 3.3.11), without control characters."""
     return (
-        text.replace("\\", "\\\\")
+        _CONTROL_RE.sub("", text)
+        .replace("\\", "\\\\")
         .replace(";", "\\;")
         .replace(",", "\\,")
         .replace("\r\n", "\\n")
@@ -212,7 +227,7 @@ def calendar_text(
     """
     data = engine.data
     today = dt_util.as_local(now).date()
-    items = bool(engine.options.get(CONF_ITEM_NAMES))
+    items = item_names(engine)
     notifier = engine.notifier
     stamp = _utc(now)
     lines = [
@@ -241,7 +256,7 @@ def calendar_text(
             linked = linked_parcels(entry, index)
             if not viewer.can_see_return(entry, linked):
                 continue
-            event = return_event(entry, linked, today, named=True)
+            event = return_event(entry, linked, today, named=True, number=False)
             link = notifier.return_url(entry.id) if notifier and base else None
             events.append((event, entry.id, link))
     events.sort(key=lambda row: (row[0].start_datetime_local, row[1]))

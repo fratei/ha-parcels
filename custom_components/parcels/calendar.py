@@ -67,7 +67,9 @@ def parcel_event(
         return None
     state = parcel.state
     shown = not parcel.private or named
-    title = summary.parcel_name(parcel) if shown else summary.PRIVATE_TITLE
+    title = (
+        summary.parcel_name(parcel, number=number) if shown else summary.PRIVATE_TITLE
+    )
     if state.status is ParcelStatus.DELIVERED:
         title = f"{title} {DELIVERED_MARK}"
     lines = [summary.STATUS_LABELS[state.status]]
@@ -108,14 +110,20 @@ def _return_carrier(entry: ReturnEntry) -> str | None:
 
 
 def return_event(
-    entry: ReturnEntry, linked: Iterable[Parcel], today: date, *, named: bool = False
+    entry: ReturnEntry,
+    linked: Iterable[Parcel],
+    today: date,
+    *,
+    named: bool = False,
+    number: bool = True,
 ) -> CalendarEvent:
     """Return the all-day event of a customer return, on its pickup day.
 
     ``linked`` are the parcels of its orders: a private one makes the return
     private too, only "Private return" unless ``named``, for one of those who
-    may see it. It's marked done once its day is over, someone marked it
-    picked up or the shop has it.
+    may see it. Its tracking number shows only with ``number``. It's marked
+    done once its day is over, someone marked it picked up or the shop has
+    it.
     """
     private = not named and (entry.private or any(parcel.private for parcel in linked))
     pickup = entry.pickup
@@ -133,7 +141,7 @@ def return_event(
     if not private:
         if carrier:
             lines.append(f"Carrier: {carrier}")
-        if entry.tracking_number:
+        if number and entry.tracking_number:
             lines.append(f"Tracking number: {entry.tracking_number}")
     return CalendarEvent(
         start=entry.day,

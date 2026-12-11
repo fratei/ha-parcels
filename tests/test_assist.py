@@ -14,7 +14,7 @@ from homeassistant.setup import async_setup_component
 import pytest
 from pytest_homeassistant.common import MockUser
 
-from custom_components.parcels.assist import SENTENCES, spoken_answer
+from custom_components.parcels.assist import SENTENCES, TRIGGERS, spoken_answer
 from custom_components.parcels.const import CONF_ITEM_NAMES, ParcelStatus
 from custom_components.parcels.deliveries import DAY_TODAY, answer
 from custom_components.parcels.engine import ParcelsEngine
@@ -195,6 +195,40 @@ async def test_answers_for_who_asks(
     )
 
 
+async def test_what_assist_hears_and_says(
+    hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser
+) -> None:
+    """Words around a question and missing accents don't change it, and a
+    code kept in a pickup point's name isn't said. Before Parcels has read
+    its parcels, Assist says it's starting, rather than "Done".
+    """
+    for language, question in (
+        ("en", "Hey, what's arriving today, please?"),
+        ("pt", "Diz-me, o que chega hoje?"),
+        ("es", "Que llega hoy"),
+    ):
+        assert (
+            await ask(hass, question, language, hass_admin_user)
+            == (TODAY_ANSWERS[language][1])
+        )
+    assert await ask(hass, "O que chega amanha?", "pt", hass_admin_user) == (
+        "Previstas para amanhã: Amazon (2 volumes, das 09:00 às 12:00) e Leroy"
+        " Merlin (nova tentativa)."
+    )
+    ready = engine.data.parcels["ready"]
+    ready.origins["o1"].pickup_point = "Cacifo Sol PIN 4829"
+    ready.touch(nov(17, 10))
+    spoken = await ask(hass, "What's arriving today?", "en", hass_admin_user)
+    assert spoken.endswith("Waiting for pickup: CTT at Cacifo Sol.")
+    engine._started = False
+    assert await ask(hass, "What's arriving today?", "en") == (
+        "Parcels is still starting."
+    )
+    assert await ask(hass, "O que chega hoje?", "pt") == (
+        "O Parcels ainda está a iniciar."
+    )
+
+
 async def test_sentences_end_with_the_hub(
     hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser
 ) -> None:
@@ -238,7 +272,9 @@ async def test_the_llm_tool(
     ]
     assert data["private_parcels"] == 1
     assert "items" not in data["parcels"][0]
-    assert all("tracking_number" not in item for item in data["parcels"])
+    assert not any(
+        key.startswith("tracking") for item in data["parcels"] for key in item
+    )
 
     admin = await llm.async_get_api(hass, llm.LLM_API_ASSIST, context(hass_admin_user))
     result = await admin.async_call_tool(llm.ToolInput("parcels__get_deliveries", {}))
@@ -252,7 +288,7 @@ async def test_the_llm_tool(
         llm.ToolInput("parcels__get_deliveries", {"day": "tomorrow"})
     )
     assert result.data["parcels"][0]["items"] == []
-    assert "tracking_number" not in result.data["parcels"][0]
+    assert not any(key.startswith("tracking") for key in result.data["parcels"][0])
     assert async_get_tools(hass, context(sam), llm.LLM_API_HOME_ASSISTANT) is None
 
 
@@ -269,6 +305,17 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "What are my deliveries today?",
             "Is my parcel arriving today?",
             "What is being delivered today?",
+            "Do I have a delivery today?",
+            "Is anything arriving today?",
+            "Is there a parcel for me today?",
+            "Anything arriving today?",
+            "What deliveries do I have today?",
+            "Will I get a package today?",
+            "Am I getting any parcels today?",
+            "What is due to arrive today?",
+            "Hey, what's arriving today?",
+            "What's arriving today please?",
+            "Tell me what's arriving today",
         ],
         "tomorrow": [
             "What's coming tomorrow?",
@@ -276,6 +323,7 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Do I have any parcels tomorrow?",
             "Which packages are expected tomorrow?",
             "What are the deliveries for tomorrow?",
+            "Is anything arriving tomorrow?",
         ],
         "out_now": [
             "Is my parcel out for delivery?",
@@ -283,6 +331,9 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Are any packages out for delivery?",
             "Which parcels are out for delivery?",
             "Is anything out for delivery?",
+            "Is anything out for delivery today?",
+            "Is my package on its way?",
+            "Are my parcels on their way?",
         ],
     },
     "pt": {
@@ -294,13 +345,19 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Quais são as entregas de hoje?",
             "Chega alguma encomenda hoje?",
             "Quais pacotes chegam hoje?",
-            "O que vou receber hoje?",
+            "O que é que chega hoje?",
+            "Recebo alguma encomenda hoje?",
+            "Vou receber alguma encomenda hoje?",
+            "Diz-me, o que chega hoje?",
+            "O que chega hoje, por favor?",
         ],
         "tomorrow": [
             "O que chega amanhã?",
             "Que encomendas chegam amanhã?",
             "Há entregas para amanhã?",
             "Quais são as minhas entregas para amanhã?",
+            "O que é que chega amanhã?",
+            "O que chega amanha?",
         ],
         "out_now": [
             "A minha encomenda está em distribuição?",
@@ -308,6 +365,9 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "O que está em distribuição?",
             "Quais encomendas estão em distribuição?",
             "Meu pacote está em rota de entrega?",
+            "Alguma encomenda está em distribuição?",
+            "A encomenda já saiu para entrega?",
+            "A minha encomenda esta em distribuicao?",
         ],
     },
     "es": {
@@ -318,11 +378,16 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "¿Tengo entregas hoy?",
             "¿Llega algún pedido hoy?",
             "que llega hoy",
+            "¿Me llega algo hoy?",
+            "¿Llega algo hoy?",
+            "Oye, ¿qué llega hoy?",
         ],
         "tomorrow": [
             "¿Qué llega mañana?",
             "¿Qué pedidos llegan mañana?",
             "¿Hay entregas para mañana?",
+            "¿Me llega algo mañana?",
+            "Que llega manana",
         ],
         "out_now": [
             "¿Está mi paquete en reparto?",
@@ -330,6 +395,8 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "¿Qué paquetes están en reparto?",
             "¿Hay algo en reparto?",
             "¿Qué está en reparto?",
+            "¿Mi pedido ha salido para reparto?",
+            "Esta mi paquete en reparto",
         ],
     },
     "de": {
@@ -342,9 +409,13 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Habe ich heute Pakete?",
             "Gibt es Lieferungen für heute?",
             "Bekomme ich heute ein Paket?",
+            "Kommt heute etwas?",
+            "Was kommt heute für mich?",
+            "Erwarte ich heute ein Paket?",
+            "Sag mal, was kommt heute an?",
         ],
         "tomorrow": [
-            "Was kommt morgen?",
+            "Kommt morgen etwas?",
             "Was wird morgen zugestellt?",
             "Welche Sendungen kommen morgen an?",
             "Kommen morgen Pakete?",
@@ -355,20 +426,25 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Was ist in Zustellung?",
             "Welche Pakete sind in Zustellung?",
             "Ist etwas in Zustellung?",
+            "Ist mein Paket unterwegs?",
+            "Was ist heute in Zustellung?",
         ],
     },
     "fr": {
         "today": [
             "Qu'est-ce qui arrive aujourd'hui ?",
-            "Qu'est-ce que je reçois aujourd'hui ?",
             "Quels colis arrivent aujourd'hui ?",
+            "Est-ce que je reçois un colis aujourd'hui ?",
+            "Est-ce qu'un colis arrive aujourd'hui ?",
+            "Quelles livraisons aujourd'hui ?",
+            "Il y a un colis aujourd'hui ?",
+            "Dis-moi, qu'est-ce qui arrive aujourd'hui ?",
             "Est-ce que j'ai un colis aujourd'hui ?",
             "Y a-t-il des livraisons aujourd'hui ?",
             "Quelles sont les livraisons d'aujourd'hui ?",
             "Des colis arrivent aujourd'hui ?",
         ],
         "tomorrow": [
-            "Qu'est-ce qui arrive demain ?",
             "Quels colis arrivent demain ?",
             "Ai-je une livraison demain ?",
             "Quelles sont mes livraisons pour demain ?",
@@ -379,6 +455,8 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Y a-t-il un colis en cours de livraison ?",
             "Qu'est-ce qui est en cours de livraison ?",
             "Quels colis sont en cours de livraison ?",
+            "Mon colis est-il en cours de livraison ?",
+            "Qu'est-ce qui est en livraison ?",
         ],
     },
     "it": {
@@ -389,11 +467,15 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Ci sono consegne per oggi?",
             "Arriva qualcosa oggi?",
             "C'è un pacco per oggi?",
+            "Ho pacchi in arrivo oggi?",
+            "C'è qualche consegna oggi?",
+            "Mi arriva un pacco oggi?",
         ],
         "tomorrow": [
             "Cosa arriva domani?",
             "Quali consegne sono previste domani?",
             "Ho dei pacchi domani?",
+            "Mi arriva un pacco domani?",
         ],
         "out_now": [
             "Il mio pacco è in consegna?",
@@ -401,6 +483,9 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Cosa è in consegna?",
             "Quali pacchi sono in consegna?",
             "C'è qualcosa in consegna?",
+            "Il mio pacco è in arrivo?",
+            "Qualcosa è in consegna?",
+            "Il mio pacco e in consegna",
         ],
     },
     "nl": {
@@ -412,9 +497,12 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Heb ik vandaag pakketten?",
             "Zijn er pakjes voor vandaag?",
             "Wordt er vandaag iets bezorgd?",
+            "Krijg ik vandaag een pakketje?",
+            "Worden er vandaag pakketten bezorgd?",
+            "Heb ik vandaag een bezorging?",
+            "Hé, wat komt er vandaag binnen?",
         ],
         "tomorrow": [
-            "Wat komt er morgen?",
             "Welke pakjes worden morgen bezorgd?",
             "Komen er morgen pakketten?",
         ],
@@ -424,9 +512,13 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Wat is er in bezorging?",
             "Welke pakketten zijn in bezorging?",
             "Is er een pakket in bezorging?",
+            "Is mijn pakket onderweg?",
+            "Is mijn pakketje onderweg naar mij?",
         ],
     },
 }
+# Questions that aren't about parcels, or may not be: none is taken. Most
+# are the sources campaign's list on 0.3.0's first build.
 UNRELATED = [
     "What's the weather today?",
     "Turn on the lights",
@@ -436,27 +528,135 @@ UNRELATED = [
     "Que horas são?",
     "Is the door locked?",
     "Wat is het weer vandaag?",
+    # en
+    "What's on today?",
+    "Is it going to rain tomorrow?",
+    "Who is coming today?",
+    "What time does the delivery van come?",
+    "Turn on the delivery light",
+    "What's on my calendar today?",
+    "What arrives in my calendar today?",
+    "What's due today?",
+    "What is due tomorrow?",
+    "What's coming up today?",
+    "What's expected today?",
+    "What is expected tomorrow?",
+    "What comes today?",
+    "What's coming tomorrow on TV?",
+    "Are there any meetings today?",
+    "What's for dinner today?",
+    "Any news today?",
+    "Any reminders today?",
+    "What's being delivered to the neighbours today?",
+    "Is the pizza delivery coming?",
+    "What's the delivery fee?",
+    # pt
+    "O que há hoje?",
+    "Como está o tempo hoje?",
+    "Vai chover amanhã?",
+    "Quem vem hoje?",
+    "O que tenho hoje na agenda?",
+    "O que recebo hoje?",
+    "O que vou receber hoje?",
+    "Acende a luz da entrada",
+    "O que é entregue hoje no mercado?",
+    "Tenho reuniões hoje?",
+    "O que chega hoje ao cinema?",
+    "Há novidades hoje?",
+    "Quanto recebo hoje?",
+    # es
+    "¿Qué hay hoy?",
+    "¿Qué tiempo hace hoy?",
+    "¿Va a llover mañana?",
+    "¿Quién viene hoy?",
+    "¿Qué tengo hoy en el calendario?",
+    "¿Qué recibo hoy?",
+    "Enciende la luz de la entrada",
+    "¿Qué llega hoy al cine?",
+    "¿Tengo reuniones hoy?",
+    "¿Qué me llega hoy por correo?",
+    # de
+    "Was ist heute los?",
+    "Wie wird das Wetter heute?",
+    "Regnet es morgen?",
+    "Wer kommt heute?",
+    "Was steht heute im Kalender?",
+    "Was wird heute?",
+    "Was wird morgen?",
+    "Was kommt heute zum Abendessen?",
+    "Mach das Licht im Flur an",
+    "Habe ich heute Termine?",
+    "Was kommt heute im Radio?",
+    "Was wird heute gegessen?",
+    # fr
+    "Qu'est-ce qu'il y a aujourd'hui ?",
+    "Quel temps fait-il aujourd'hui ?",
+    "Est-ce qu'il va pleuvoir demain ?",
+    "Qui vient aujourd'hui ?",
+    "Qu'est-ce qui arrive aujourd'hui dans l'actualité ?",
+    "Qu'est-ce que j'ai aujourd'hui dans mon agenda ?",
+    "Allume la lumière de l'entrée",
+    "Qu'est-ce qui se passe aujourd'hui ?",
+    "Qu'est-ce que je reçois aujourd'hui comme salaire ?",
+    "Qu'est-ce que je reçois aujourd'hui ?",
+    # it
+    "Cosa c'è oggi?",
+    "Che tempo fa oggi?",
+    "Pioverà domani?",
+    "Chi viene oggi?",
+    "C'è qualcosa oggi?",
+    "C'è qualcosa per oggi?",
+    "C'è qualcosa per domani?",
+    "Cosa ho in agenda oggi?",
+    "Accendi la luce dell'ingresso",
+    "Cosa arriva oggi in edicola?",
+    "Ho impegni oggi?",
+    "Cosa ricevo oggi?",
+    # nl
+    "Wat is er vandaag?",
+    "Wat voor weer wordt het vandaag?",
+    "Gaat het morgen regenen?",
+    "Wie komt er vandaag?",
+    "Wat komt er vandaag op tv?",
+    "Wat staat er vandaag in mijn agenda?",
+    "Zet het licht in de gang aan",
+    "Wat wordt het vandaag?",
+    "Komt er vandaag iets op tv?",
+    "Heb ik vandaag afspraken?",
 ]
+# Taken as about parcels, though they may be about television or the day:
+# a Known limit, kept for the people who ask so.
+AMBIGUOUS = {
+    "Was kommt morgen?": "de:tomorrow",
+    "Qu'est-ce qui arrive demain ?": "fr:tomorrow",
+    "Wat komt er morgen?": "nl:tomorrow",
+}
 
 
 def test_sentences_answer_their_question_only() -> None:
-    """Each sample is one question of its language; other questions aren't."""
+    """Each sample is one question of its language, as Assist matches them;
+    other questions aren't.
+    """
     parsed = Intents.from_dict(
         {
             "language": "en",
             "intents": {
                 f"{lang}:{ask_id}": {"data": [{"sentences": sentences}]}
-                for lang, questions in SENTENCES.items()
+                for lang, questions in TRIGGERS.items()
                 for ask_id, sentences in questions.items()
             },
         }
     )
-    assert set(SAMPLES) == set(SENTENCES)
+    assert set(SAMPLES) == set(SENTENCES) == set(TRIGGERS)
     for lang, questions in SAMPLES.items():
         for ask_id, texts in questions.items():
             for text in texts:
                 found = {result.intent.name for result in recognize_all(text, parsed)}
                 assert found == {f"{lang}:{ask_id}"}, text
+    for text, question in AMBIGUOUS.items():
+        assert {result.intent.name for result in recognize_all(text, parsed)} == {
+            question
+        }, text
     for text in UNRELATED:
         assert not list(recognize_all(text, parsed)), text
 
@@ -482,3 +682,14 @@ def test_long_answers_and_names() -> None:
     assert spoken_answer(found, "en") == "Expected today: a parcel and IKEA."
     assert spoken_answer(found, "es") == "Previstos para hoy: un paquete e IKEA."
     assert spoken_answer(found, "sv") == spoken_answer(found, "en")
+    long_name = "Loja de Artigos de Decoração e Iluminação Exemplo Lda"
+    found = answer(
+        [parcel("l", eta=on(TODAY), merchant=long_name, carrier=None)],
+        SYSTEM_VIEWER,
+        DAY_TODAY,
+        nov(17, 10),
+    )
+    # Cut between words, with one "…" and no full stop after it.
+    assert spoken_answer(found, "en") == (
+        "Expected today: Loja de Artigos de Decoração…"
+    )

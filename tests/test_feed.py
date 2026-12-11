@@ -8,6 +8,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.auth.models import User
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import CLIENT_ID, MockUser
 from pytest_homeassistant.typing import (
@@ -19,6 +20,7 @@ from pytest_homeassistant.typing import (
 from custom_components.parcels.const import CONF_ITEM_NAMES, ParcelStatus
 from custom_components.parcels.engine import ParcelsEngine
 from custom_components.parcels.feed import FEEDS_KEY, _escape, _fold, feed_count
+from custom_components.parcels.models import PickupRule, ReturnEntry, ReturnOrigin
 from custom_components.parcels.parsers.base import Eta
 
 from .common import OTHER_OWNER, OWNER, add_hub, async_setup_parcels
@@ -128,12 +130,14 @@ async def test_a_secret_link_per_user(
         "path": None,
         "url": None,
         "created": None,
+        "item_names": False,
     }
     first = await command(client, "calendar_feed/create")
     assert first["path"].startswith("/api/parcels/calendar/")
     assert first["path"].endswith(".ics")
     assert first["url"] == f"{EXTERNAL}{first['path']}"
     assert first["created"] == "2026-11-17T10:00:00+00:00"
+    assert first["item_names"] is False
     assert await command(client, "calendar_feed/create") == first
     assert await command(client, "calendar_feed") == first
     assert feed_count(engine.data) == 1
@@ -153,6 +157,7 @@ async def test_a_secret_link_per_user(
         "path": None,
         "url": None,
         "created": None,
+        "item_names": False,
     }
     assert (await http.get(second["path"])).status == HTTPStatus.NOT_FOUND
     assert (await http.get("/api/parcels/calendar/guess.ics")).status == (
@@ -160,6 +165,17 @@ async def test_a_secret_link_per_user(
     )
     assert FEEDS_KEY in engine.data.engine
     assert feed_count(engine.data) == 0
+
+    # The page says whether events name items before a link is made.
+    hass.config_entries.async_update_entry(
+        engine.entry, options={**engine.entry.options, CONF_ITEM_NAMES: True}
+    )
+    assert await command(client, "calendar_feed") == {
+        "path": None,
+        "url": None,
+        "created": None,
+        "item_names": True,
+    }
 
 
 async def test_each_feed_shows_what_its_user_may_see(
@@ -194,6 +210,7 @@ async def test_each_feed_shows_what_its_user_may_see(
     hass.config_entries.async_update_entry(
         engine.entry, options={**engine.entry.options, CONF_ITEM_NAMES: True}
     )
+    assert (await command(sam_client, "calendar_feed"))["item_names"] is True
     alex = await (await http.get(alex_feed["path"])).text()
     assert "DESCRIPTION:Out for delivery\\nCarrier: DPD\\nItems: Wool hat" in (
         alex.replace("\r\n ", "")
@@ -252,6 +269,68 @@ async def test_the_calendar_text(
     assert text.count("BEGIN:VEVENT") == 4
 
 
+async def test_nothing_in_the_feed_finds_or_opens_a_parcel(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    hass_ws_client: WebSocketGenerator,
+    hass_client_no_auth: ClientSessionGenerator,
+    hass_admin_user: MockUser,
+) -> None:
+    """Calendar services keep what they fetch: no return's tracking number,
+    no number naming a parcel without a shop or carrier, no code stored in
+    a pickup point's name, and no control character.
+    """
+    now = dt_util.utcnow()
+    entry = ReturnEntry(id="ret_1", created=now, updated=now)
+    entry.origins["m1"] = ReturnOrigin(
+        message="m1",
+        time=now,
+        label="loja.example",
+        merchant="Loja Exemplo",
+        carrier="ctt",
+        tracking_number="RR321321321PT",
+        pickup=TODAY,
+        pickup_rule=PickupRule.EMAIL,
+    )
+    engine.data.returns[entry.id] = entry
+    for item in (
+        parcel(
+            "nameless",
+            eta=on(TODAY),
+            merchant=None,
+            carrier="other",
+            number="XNUM12345678",
+        ),
+        parcel(
+            "locker",
+            S.READY_FOR_PICKUP,
+            when=nov(17, 8),
+            merchant="Loja\x07Exemplo\x00",
+            carrier="gls",
+            pickup_point="GLS ParcelShop Sol PIN 4829",
+            pickup_code="4829",
+        ),
+    ):
+        engine.data.parcels[item.id] = item
+    http = await hass_client_no_auth()
+    feed = await command(
+        await connect(hass, hass_ws_client, hass_admin_user), "calendar_feed/create"
+    )
+    text = (await (await http.get(feed["path"])).text()).replace("\r\n ", "")
+    for secret in ("Tracking number", "RR321321321PT", "XNUM12345678", "4829"):
+        assert secret not in text
+    assert not any(char in text for char in "\x00\x07")
+
+    def event(uid: str) -> str:
+        return text.split(f"UID:{uid}@parcels.home-assistant")[1].split("END:VEVENT")[0]
+
+    assert "SUMMARY:Return pickup: Loja Exemplo\r\n" in event("ret_1")
+    assert "Carrier: CTT" in event("ret_1")
+    assert "SUMMARY:Parcel\r\n" in event("nameless")
+    assert "SUMMARY:LojaExemplo\r\n" in event("locker")
+    assert "LOCATION:GLS ParcelShop Sol\r\n" in event("locker")
+
+
 async def test_no_feed_without_the_hub(
     hass: HomeAssistant,
     engine: ParcelsEngine,
@@ -273,6 +352,7 @@ async def test_no_feed_without_the_hub(
 def test_escaping_and_folding() -> None:
     """Text is escaped, and long lines fold between characters."""
     assert _escape("a\\b;c,d\ne") == "a\\\\b\\;c\\,d\\ne"
+    assert _escape("a\x00b\x0bc\x1fd\x7fe\x85f\tg") == "abcdef\tg"
     line = "DESCRIPTION:" + "é" * 50
     folded = _fold(line)
     parts = folded.split("\r\n")

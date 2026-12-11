@@ -110,22 +110,26 @@ def carrier_label(state: ParcelState) -> str | None:
     return _clean(state.carrier_name)
 
 
-def parcel_name(parcel: Parcel) -> str:
-    """Return the name of a parcel, private or not: never item names."""
+def parcel_name(parcel: Parcel, *, number: bool = True) -> str:
+    """Return the name of a parcel, private or not: never item names.
+
+    Its shop, else its carrier, else its tracking number unless ``number``
+    is off, as for what leaves Home Assistant, else "Parcel".
+    """
     state = parcel.state
     return (
         _clean(state.merchant)
         or carrier_label(state)
-        or _clean(state.tracking_number)
+        or (_clean(state.tracking_number) if number else None)
         or UNNAMED_TITLE
     )
 
 
-def parcel_title(parcel: Parcel) -> str:
+def parcel_title(parcel: Parcel, *, number: bool = True) -> str:
     """Return the name of a parcel: never item names, nothing for private ones."""
     if parcel.private:
         return PRIVATE_TITLE
-    return parcel_name(parcel)
+    return parcel_name(parcel, number=number)
 
 
 def parcel_attributes(parcel: Parcel) -> dict[str, Any]:

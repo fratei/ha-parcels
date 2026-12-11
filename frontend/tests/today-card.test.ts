@@ -218,10 +218,17 @@ interface TodayHost {
   _syncHidden(): void;
   _shouldHide(): boolean;
   dispatchEvent(event: Event): boolean;
+  getGridOptions(): Record<string, unknown>;
 }
 
-function card(parcels: readonly Parcel[] | null, config: Record<string, unknown> = {}): TodayHost {
+/** A card, by default in a dashboard's slot: Home Assistant's hui-card. */
+function card(
+  parcels: readonly Parcel[] | null,
+  config: Record<string, unknown> = {},
+  parent: unknown = { localName: "hui-card" },
+): TodayHost {
   const host = new ParcelsTodayCard() as unknown as TodayHost;
+  Object.defineProperty(host, "parentNode", { value: parent });
   host.setConfig(config);
   host._snapshots.snapshot = parcels ? snapshot(parcels) : null;
   return host;
@@ -310,5 +317,21 @@ describe("parcels-today-card", () => {
         new RegExp(STRINGS.todayHiddenNote.replace(".", "\\.")),
       );
     }
+  });
+
+  test("hides only in a dashboard's slot: the card picker shows it with its note", () => {
+    const note = new RegExp(STRINGS.todayHiddenNote.replace(".", "\\."));
+    // Behind the slot's shadow root, it's in the slot too.
+    assert.equal(card([], {}, { host: { localName: "hui-card" } })._shouldHide(), true);
+    for (const parent of [null, { localName: "div" }, { host: { localName: "hui-card-picker" } }]) {
+      const host = card([], {}, parent);
+      assert.equal(host._shouldHide(), false);
+      assert.match(renderText(host.render()), note);
+    }
+    assert.doesNotMatch(renderText(card([], { hide_when_empty: false }, null).render()), note);
+  });
+
+  test("takes the section's whole width", () => {
+    assert.equal(card([]).getGridOptions().columns, 12);
   });
 });

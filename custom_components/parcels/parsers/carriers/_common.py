@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ...const import MailKind
 from ..base import Eta, MailMessage, ParsedShipment, ParseResult, SenderVerdict
-from ..codes import find_code, has_code_label, mask_codes
+from ..codes import cut_at_code, find_code, has_code_label, mask_codes, strip_codes
 from ..eta import find_collect_by, find_eta, parse_eta, parse_time_window
 from ..lang import (
     DAY_AFTER_TOMORROW,
@@ -4607,7 +4607,7 @@ def _name_follows(doc: _Doc, pos: int, end: int) -> bool:
 
 
 def _clean_point(value: str) -> str | None:
-    value = re.sub(r"\s+", " ", value).strip(" :-,.;")
+    value = re.sub(r"\s+", " ", strip_codes(value) or "").strip(" :-,.;")
     value = _CONNECTOR_END_RE.sub("", value).strip(" :-,.;")
     if len(re.findall(r"[^\W\d_]", value)) < 3:
         return None
@@ -4659,7 +4659,8 @@ def _point_words(doc: _Doc, start: int, end: int) -> str:
         ):
             break
         previous = word.group()
-    return doc.text[start:pos]
+    # "at GLS ParcelShop Sol PIN 4829 until…": the name stops at its code.
+    return cut_at_code(doc.text[start:pos])
 
 
 def _short_value(doc: _Doc, start: int, end: int) -> bool:

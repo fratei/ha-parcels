@@ -3417,6 +3417,36 @@ async def test_pickup_says_where_and_until_when(env: Env, hass: HomeAssistant) -
     ) in str(persistent(hass)).splitlines()
 
 
+@pytest.mark.parametrize("pins", [False, True], ids=["pins-off", "pins-on"])
+async def test_a_code_in_a_pickup_points_name_stays_off_the_lock_screen(
+    env: Env, hass: HomeAssistant, pins: bool
+) -> None:
+    """A code stored in a pickup point's name, as before 0.3.0, shows nowhere.
+
+    Not on iPhones or Android phones, nor in the persistent notification.
+    With PINs on, iPhones show the parcel's own code, once.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    android = env.phone("Sam Pixel", SAM, "android")
+    if pins:
+        env.hub(**{CONF_PIN_ON_LOCK_SCREEN: True})
+    parcel = env.parcel(
+        S.READY_FOR_PICKUP,
+        merchant="Decathlon",
+        carrier="gls",
+        pickup_point="GLS ParcelShop Sol PIN 4829",
+        pickup_code="4829",
+    )
+    await env.start()
+    await env.goto(at(8))
+    env.token(iphone, tag_of(parcel))
+    await env.goto(at(8) + timedelta(seconds=5))
+    text = str([*iphone.take(), *android.take(), persistent(hass)])
+    assert "Ready at GLS ParcelShop Sol" in text
+    assert "Sol PIN" not in text
+    assert text.count("4829") == (1 if pins else 0)
+
+
 def pending_return(entry: ReturnEntry, gen: int = 1, **kwargs: Any) -> dict[str, Any]:
     """Return the payload of a return pickup still to come, by CTT for Zalando."""
     return activity(

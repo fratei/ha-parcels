@@ -57,8 +57,11 @@ export const STRINGS = {
     "Calendar and Outlook subscribe to a private link, which Parcels keeps up to date.",
   feedWhat:
     "Each delivery shows its shop, carrier, status, time window and pickup point, never its " +
-    "tracking number or PIN. Item names show only with Parcels' option \"Show item names on " +
-    "the lock screen and in calendars\". Someone else's private parcels aren't in it.",
+    "tracking number or PIN. Someone else's private parcels aren't in it.",
+  feedItemsOn:
+    "Item names are included, as \"Show item names on the lock screen and in calendars\" " +
+    "is on in the Parcels options.",
+  feedItemsOff: "Item names aren't included.",
   feedPrivacy:
     "Anyone with the link can see these deliveries without signing in, so keep it to " +
     "yourself. You can make a new link or stop sharing here at any time.",

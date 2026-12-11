@@ -8,9 +8,11 @@ from custom_components.parcels.parsers.codes import (
     CODE_LABELS,
     code_spans,
     compact_code,
+    cut_at_code,
     find_code,
     has_code_label,
     mask_codes,
+    strip_codes,
 )
 
 ORDER = "405-3829174-6627315"
@@ -182,3 +184,45 @@ def test_mask_codes_keeps_text_without_codes() -> None:
 
     assert mask_codes(text) == text
     assert code_spans(text) == []
+
+
+@pytest.mark.parametrize(
+    ("place", "stripped", "cut"),
+    [
+        ("GLS ParcelShop Sol PIN 4829", "GLS ParcelShop Sol", "GLS ParcelShop Sol"),
+        ("Cacifo CTT Avenida (código 482913)", "Cacifo CTT Avenida", None),
+        ("Locker 12 (PIN 482913) Rua Exemplo", "Locker 12 Rua Exemplo", "Locker 12"),
+        (
+            "Kiosk Sol, PIN 482913, Rua Exemplo 12",
+            "Kiosk Sol, Rua Exemplo 12",
+            "Kiosk Sol",
+        ),
+        ("Packstation 123 (Abholcode 4829)", "Packstation 123", None),
+        ("Point relais Tabac (code de retrait : 739 215)", "Point relais Tabac", None),
+        ("Punto di ritiro Edicola codice 4829", "Punto di ritiro Edicola", None),
+        ("Afhaalpunt Primera ophaalcode 4829", "Afhaalpunt Primera", None),
+        ("Kiosk Sol code 4829", "Kiosk Sol", None),
+        ("PIN 4829", None, ""),
+    ],
+)
+def test_a_places_name_without_its_code(
+    place: str, stripped: str | None, cut: str | None
+) -> None:
+    """A code written in a pickup point's name, as "PIN 4829", leaves it."""
+    assert strip_codes(place) == stripped
+    assert cut_at_code(place) == (stripped if cut is None else cut)
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        "Pingo Doce Avenidas, Rua do Pinheiro 12",
+        "Code Bar Lisboa",
+        "Cacifo 24h Locker",
+        "Locker PT-LIS-123 Rua Exemplo 12",
+        "Packstation 123",
+    ],
+)
+def test_a_places_name_without_a_code_stays(place: str) -> None:
+    """Words like a label but without a code, and numbers, stay."""
+    assert strip_codes(place) == cut_at_code(place) == place

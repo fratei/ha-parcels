@@ -29,7 +29,7 @@ from ..const import MailKind
 from .base import Eta, MailMessage, ParsedShipment, ParseResult, SenderVerdict
 from .carriers import brand_carriers
 from .carriers._common import collected_from_partner, delivered_onward
-from .codes import find_code, has_code_label, mask_codes
+from .codes import find_code, has_code_label, mask_codes, strip_codes
 from .eta import find_eta
 from .lang import detect_language, fold, fold_aligned
 from .senders import SenderInfo, lookup, organizational_domain
@@ -1528,8 +1528,8 @@ _POINT_LOOKAHEAD_LINES = 3
 
 
 def _clean_point(value: str) -> str | None:
-    """Return a pickup point name fit for display, or None."""
-    value = " ".join(value.split()).strip(_POINT_STRIP)
+    """Return a pickup point name fit for display, or None: never a code."""
+    value = " ".join((strip_codes(value) or "").split()).strip(_POINT_STRIP)
     if (
         not value
         or "http" in value.lower()

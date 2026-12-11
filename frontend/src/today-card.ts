@@ -123,8 +123,9 @@ export class ParcelsTodayCard extends ParcelsChipCard {
       : 2;
   }
 
+  /** The section's whole width: half of it is too narrow on a phone. */
   getGridOptions(): Record<string, unknown> {
-    return { columns: 6, rows: "auto", min_columns: 3 };
+    return { columns: 12, rows: "auto", min_columns: 3 };
   }
 
   /** What the card shows, of the configured person. */
@@ -144,12 +145,27 @@ export class ParcelsTodayCard extends ParcelsChipCard {
   }
 
   /**
+   * Whether the card is shown to set it up rather than on a dashboard: in
+   * the card editor, while the dashboard is edited, or anywhere outside a
+   * dashboard's own slot (Home Assistant's hui-card), such as the card
+   * picker, which says neither.
+   */
+  protected _settingUp(): boolean {
+    if (this.preview || this.editMode) {
+      return true;
+    }
+    const parent = this.parentNode as (ParentNode & { host?: Element }) | null;
+    const slot = parent?.host ?? parent;
+    return (slot as Element | null)?.localName !== "hui-card";
+  }
+
+  /**
    * Whether the card hides: with the option on, while there's nothing today
    * and nothing next, and before the parcels are known unless they couldn't
-   * be. Never in the card editor nor while the dashboard is edited.
+   * be. Only in a dashboard's slot, never while it's set up.
    */
   protected _shouldHide(): boolean {
-    if (!this._config.hide_when_empty || this.preview || this.editMode) {
+    if (!this._config.hide_when_empty || this._settingUp()) {
       return false;
     }
     const view = this._view();
@@ -157,6 +173,12 @@ export class ParcelsTodayCard extends ParcelsChipCard {
       return isEmptyView(view);
     }
     return this._snapshots.error === null;
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    // Moved into a dashboard's slot, or out of it: hide or show again.
+    this.requestUpdate();
   }
 
   protected override updated(changed: PropertyValues): void {
@@ -208,7 +230,7 @@ export class ParcelsTodayCard extends ParcelsChipCard {
     const today = snapshot.settings.today;
     const locale = this.locale;
     const nothingToday = view.boxes.length === 0 && view.returns.length === 0;
-    const editing = this.preview || this.editMode;
+    const editing = this._settingUp();
     return html`${
       nothingToday
         ? html`<p class="empty">${STRINGS.todayNothing}</p>`

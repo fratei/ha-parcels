@@ -24,26 +24,30 @@ export interface CalendarFeed {
   /** The full address, from Home Assistant's own URL; null when it has none. */
   url: string | null;
   created: string | null;
+  /** Its events name items: Parcels' item names option, told also without a feed. */
+  item_names: boolean;
 }
 
 /** What the user is asked to confirm. */
 type Asking = "reset" | "delete" | null;
 type CopyState = "idle" | "copied" | "failed";
 
-const NO_FEED: CalendarFeed = { path: null, url: null, created: null };
-
 function text(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
-/** A command's answer as a feed: anything unexpected reads as none. */
+/**
+ * A command's answer as a feed: anything unexpected reads as none, and item
+ * names as not included unless it says they are.
+ */
 export function normalizeFeed(value: unknown): CalendarFeed {
-  if (typeof value !== "object" || value === null) {
-    return NO_FEED;
-  }
-  const data = value as Record<string, unknown>;
+  const data =
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   const path = text(data.path);
-  return path ? { path, url: text(data.url), created: text(data.created) } : NO_FEED;
+  const itemNames = data.item_names === true;
+  return path
+    ? { path, url: text(data.url), created: text(data.created), item_names: itemNames }
+    : { path: null, url: null, created: null, item_names: itemNames };
 }
 
 /** The feed's address: Home Assistant's URL for phones, else the one this browser uses. */
@@ -181,6 +185,7 @@ export class ParcelsFeedDialog extends ParcelsDialogBase {
       <div class="dialog-content">
         <p>${STRINGS.feedIntro}</p>
         <p class="hint">${STRINGS.feedWhat}</p>
+        ${feed ? this._renderItemNames(feed) : nothing}
         ${
           feed === null
             ? this._error
@@ -205,6 +210,16 @@ export class ParcelsFeedDialog extends ParcelsDialogBase {
       ${this._asking ? this._renderAsking(this._asking) : nothing}
       <div class="dialog-actions">${this._renderActions(feed)}</div>
     `;
+  }
+
+  /** Whether events name items, said before a link is made: calendar services keep them. */
+  private _renderItemNames(feed: CalendarFeed): TemplateResult {
+    return feed.item_names
+      ? html`<div class="alert" data-item-names>
+          <ha-icon icon="mdi:information-outline" aria-hidden="true"></ha-icon>
+          <span class="grow">${STRINGS.feedItemsOn}</span>
+        </div>`
+      : html`<p class="hint" data-item-names>${STRINGS.feedItemsOff}</p>`;
   }
 
   private _renderLink(feed: CalendarFeed): TemplateResult {
@@ -325,6 +340,15 @@ export class ParcelsFeedDialog extends ParcelsDialogBase {
     this._asking = asking;
     this._status = "";
     void this.focusAfterRender("[data-ask-cancel]");
+  }
+
+  /** Escape while it asks cancels the question only, back on its button. */
+  protected override handleEscape(): boolean {
+    if (this._asking === null) {
+      return false;
+    }
+    this._cancelAsking();
+    return true;
   }
 
   private _cancelAsking(): void {

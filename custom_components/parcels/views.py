@@ -71,6 +71,7 @@ from .models import (
     shown_items,
     time_to_str,
 )
+from .parsers.codes import strip_codes
 from .parsers.senders import is_free_mail, lookup, organizational_domain
 from .parsers.tracking import tracking_url
 from .return_window import (
@@ -1053,7 +1054,7 @@ def origin_rows(
                 "seller": origin.seller or None,
                 "order_numbers": list(origin.order_numbers),
                 "items": list(origin.items),
-                "pickup_point": origin.pickup_point or None,
+                "pickup_point": strip_codes(origin.pickup_point),
                 "shipment": shipments.get(shipment) if shipment else None,
                 "email": origin.message is not None,
                 "edits": origin.id == edits,

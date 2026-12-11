@@ -90,6 +90,7 @@ from . import (
 )
 from .base import MailMessage, ParseResult, SenderVerdict
 from .carriers._common import NOTE_KINDS_DIFFER
+from .codes import strip_codes
 from .details import add_details
 from .lang import fold
 from .return_window import add_return_window
@@ -151,12 +152,30 @@ def parse_message(
     except Exception as exc:
         _LOGGER.debug("Parser dispatch failed: %s", type(exc).__name__)
         return ParseResult(parser=PARSER_NONE, kind=MailKind.UNKNOWN, confidence=0.0)
-    result = add_details(
-        _gate(sort_returns(result, message, tz), message, tz), message, tz
+    result = _points_without_codes(
+        add_details(_gate(sort_returns(result, message, tz), message, tz), message, tz)
     )
     if result.parser in carriers.CARRIER_PARSERS:
         return result
     return add_return_window(result, message, tz)
+
+
+def _points_without_codes(result: ParseResult) -> ParseResult:
+    """Keep codes out of pickup points' names, whichever parser read them.
+
+    "GLS ParcelShop Sol PIN 4829" is "GLS ParcelShop Sol": a point's name
+    shows where its code must not, such as on the lock screen, and the code
+    is read on its own.
+    """
+    if not any(shipment.pickup_point for shipment in result.shipments):
+        return result
+    return replace(
+        result,
+        shipments=[
+            replace(shipment, pickup_point=strip_codes(shipment.pickup_point))
+            for shipment in result.shipments
+        ],
+    )
 
 
 def sort_returns(

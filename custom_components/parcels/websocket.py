@@ -21,7 +21,7 @@ import probatio as p
 
 from .const import DOMAIN, SIGNAL_AI_UPDATED, SIGNAL_DATA_UPDATED
 from .engine import ParcelsEngine, get_engine, validation_error
-from .feed import create_feed, delete_feed, feed_json, feed_of
+from .feed import create_feed, delete_feed, feed_json, feed_of, item_names
 from .services import SENDER_DOMAIN, TEXT, TEXT_LIST, check_return, clearable
 from .views import details, snapshot, viewer_for
 
@@ -592,7 +592,7 @@ def ws_calendar_feed(
     """Return the user's calendar feed: its path and URL, or none."""
     engine = _engine(hass)
     feed = feed_of(engine.data, connection.user.id)
-    connection.send_result(msg["id"], feed_json(hass, feed))
+    connection.send_result(msg["id"], feed_json(hass, feed, items=item_names(engine)))
 
 
 @websocket_api.websocket_command({p.Required("type"): f"{DOMAIN}/calendar_feed/create"})
@@ -607,7 +607,7 @@ def ws_calendar_feed_create(
     engine = _engine(hass)
     feed = create_feed(engine.data, connection.user.id, dt_util.utcnow())
     engine.async_schedule_save()
-    connection.send_result(msg["id"], feed_json(hass, feed))
+    connection.send_result(msg["id"], feed_json(hass, feed, items=item_names(engine)))
 
 
 @websocket_api.websocket_command({p.Required("type"): f"{DOMAIN}/calendar_feed/reset"})
@@ -622,7 +622,7 @@ def ws_calendar_feed_reset(
     engine = _engine(hass)
     feed = create_feed(engine.data, connection.user.id, dt_util.utcnow(), renew=True)
     engine.async_schedule_save()
-    connection.send_result(msg["id"], feed_json(hass, feed))
+    connection.send_result(msg["id"], feed_json(hass, feed, items=item_names(engine)))
 
 
 @websocket_api.websocket_command({p.Required("type"): f"{DOMAIN}/calendar_feed/delete"})
@@ -637,4 +637,4 @@ def ws_calendar_feed_delete(
     engine = _engine(hass)
     if delete_feed(engine.data, connection.user.id):
         engine.async_schedule_save()
-    connection.send_result(msg["id"], feed_json(hass, None))
+    connection.send_result(msg["id"], feed_json(hass, None, items=item_names(engine)))

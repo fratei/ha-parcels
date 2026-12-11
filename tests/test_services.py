@@ -490,7 +490,7 @@ async def test_get_deliveries(
         assert result["private_parcels"] == private
         assert "items" not in result["parcels"][0]
         # Unlike the LLM tool's, the action's answer stays in Home Assistant.
-        assert result["parcels"][0]["tracking_number"]
+        assert result["parcels"][0]["tracking_numbers"]
 
     result = await call(hass, "get_deliveries", {"day": "tomorrow"}, response=True)
     assert result == {

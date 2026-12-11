@@ -13,12 +13,15 @@ const FEED = {
   path: PATH,
   url: `https://home.example.com${PATH}`,
   created: "2030-03-06T10:00:00+00:00",
+  item_names: false,
 };
-const NONE = { path: null, url: null, created: null };
+const NONE = { path: null, url: null, created: null, item_names: false };
 
 interface FeedHost {
   hass: unknown;
   renderRoot: unknown;
+  _open: boolean;
+  _onKeyDown(event: unknown): void;
   _busy: boolean;
   _error: string | null;
   _asking: string | null;
@@ -117,7 +120,12 @@ describe("the calendar link", () => {
       path: PATH,
       url: null,
       created: null,
+      item_names: false,
     });
+    // Whether item names are included is told with a link or without.
+    assert.equal(normalizeFeed({ ...FEED, item_names: true }).item_names, true);
+    assert.deepEqual(normalizeFeed({ ...NONE, item_names: true }), { ...NONE, item_names: true });
+    assert.equal(normalizeFeed({ ...FEED, item_names: "yes" }).item_names, false);
   });
 
   test("is Home Assistant's own address, else the one this browser uses", () => {
@@ -202,6 +210,29 @@ describe("parcels-feed-dialog", () => {
     assert.equal(shown(host), "https://home.example.com/api/parcels/calendar/new");
   });
 
+  test("Escape cancels only the question, back on its button", async () => {
+    const { host, sent, focused } = await opened(FEED);
+    let prevented = 0;
+    const escape = {
+      key: "Escape",
+      preventDefault: () => (prevented += 1),
+      stopPropagation: () => {},
+      currentTarget: null,
+    };
+    click(host, 'data-ask="delete"');
+    await flush();
+    host._onKeyDown(escape);
+    await flush();
+    assert.equal(prevented, 1);
+    assert.equal(host._asking, null);
+    assert.equal(host._open, true);
+    assert.deepEqual(focused.slice(-1), ['dialog [data-ask="delete"]']);
+    // Without a question, Escape is the dialog's own, which closes it.
+    host._onKeyDown(escape);
+    assert.equal(prevented, 1);
+    assert.deepEqual(sent, ["parcels/calendar_feed"]);
+  });
+
   test("stops sharing once confirmed, then offers a new link", async () => {
     const { host, sent, focused } = await opened(FEED, NONE);
     click(host, 'data-ask="delete"');
@@ -230,10 +261,28 @@ describe("parcels-feed-dialog", () => {
     );
   });
 
+  test("says whether item names are included before a link is made, and with one", async () => {
+    const without = await opened(NONE);
+    const off = renderText(without.host.renderContent());
+    assert.match(off, /<p class="hint" data-item-names>Item names aren't included\.<\/p>/);
+    assert.ok(off.indexOf("data-item-names") < off.indexOf("Make a link"));
+
+    for (const answer of [
+      { ...NONE, item_names: true },
+      { ...FEED, item_names: true },
+    ]) {
+      const { host } = await opened(answer);
+      assert.match(
+        renderText(host.renderContent()),
+        /<div class="alert" data-item-names>.*Item names are included, as "Show item names on the lock screen and in calendars" is on in the Parcels options\./,
+      );
+    }
+  });
+
   test("shows why it couldn't load the link", async () => {
     const { host } = await opened(new Error("Parcels isn't loaded"));
     const html = renderText(host.renderContent());
     assert.match(html, /<div class="alert error" role="alert">.*Parcels isn't loaded/);
-    assert.doesNotMatch(html, /Loading your link|Make a link/);
+    assert.doesNotMatch(html, /Loading your link|Make a link|data-item-names/);
   });
 });

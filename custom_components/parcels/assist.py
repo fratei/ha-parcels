@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import time
 import logging
 from typing import Any, Final
+import unicodedata
 
 from homeassistant.const import EVENT_COMPONENT_LOADED
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
@@ -52,228 +53,271 @@ CONVERSATION: Final = "conversation"
 MAX_LISTED: Final = 4
 MAX_NAME: Final = 30
 
-# Sentence templates (hassil), by language and question.
-SENTENCES: Final[dict[str, dict[str, list[str]]]] = {
-    "en": {
-        DAY_TODAY: [
-            "what['s| is] (arriving|coming|being delivered|expected|due) today",
-            "what (arrives|comes|is delivered|gets delivered) today",
-            "(what|which) (parcels|packages|deliveries) (arrive|are arriving|are "
-            "coming|are expected|are due|come) today",
-            "(are there|do I have|have I got|is there|will I get) [any] (parcel|"
-            "parcels|package|packages|delivery|deliveries) [arriving|coming|"
-            "expected|due] today",
-            "any (parcels|packages|deliveries) today",
-            "what are [my|the] deliveries [for] today",
-            "(is|are) (my|any) (parcel|parcels|package|packages) (arriving|coming|"
-            "due) today",
-        ],
-        DAY_TOMORROW: [
-            "what['s| is] (arriving|coming|being delivered|expected|due) tomorrow",
-            "what (arrives|comes|is delivered|gets delivered) tomorrow",
-            "(what|which) (parcels|packages|deliveries) (arrive|are arriving|are "
-            "coming|are expected|are due|come) tomorrow",
-            "(are there|do I have|have I got|is there|will I get) [any] (parcel|"
-            "parcels|package|packages|delivery|deliveries) [arriving|coming|"
-            "expected|due] tomorrow",
-            "any (parcels|packages|deliveries) tomorrow",
-            "what are [my|the] deliveries [for] tomorrow",
-            "(is|are) (my|any) (parcel|parcels|package|packages) (arriving|coming|"
-            "due) tomorrow",
-        ],
-        OUT_NOW: [
-            "(is|are) (my|any|the) (parcel|parcels|package|packages|delivery|"
-            "deliveries) out for delivery",
-            "what['s| is] out for delivery",
-            "(what|which) (parcels|packages) are out for delivery",
-            "is (there anything|anything) out for delivery",
-        ],
-    },
-    "pt": {
-        DAY_TODAY: [
-            "o que (chega|vai chegar|é entregue|vai ser entregue|recebo|vou "
-            "receber) hoje",
-            "(que|quais) (encomendas|pacotes|entregas) (chegam|vão chegar|estão "
-            "previstas|estão previstos|são entregues|vão ser entregues|recebo|vou "
-            "receber) hoje",
-            "(há|tenho|existem) [alguma|algumas|algum|alguns] (encomenda|"
-            "encomendas|pacote|pacotes|entrega|entregas) [para] hoje",
-            "quais [são] as [minhas] entregas [de|para] hoje",
-            "(chega|chegam|vem|vêm) [alguma|algumas|algum|alguns] (encomenda|"
-            "encomendas|pacote|pacotes) hoje",
-        ],
-        DAY_TOMORROW: [
-            "o que (chega|vai chegar|é entregue|vai ser entregue|recebo|vou "
-            "receber) amanhã",
-            "(que|quais) (encomendas|pacotes|entregas) (chegam|vão chegar|estão "
-            "previstas|estão previstos|são entregues|vão ser entregues|recebo|vou "
-            "receber) amanhã",
-            "(há|tenho|existem) [alguma|algumas|algum|alguns] (encomenda|"
-            "encomendas|pacote|pacotes|entrega|entregas) [para] amanhã",
-            "quais [são] as [minhas] entregas [de|para] amanhã",
-            "(chega|chegam|vem|vêm) [alguma|algumas|algum|alguns] (encomenda|"
-            "encomendas|pacote|pacotes) amanhã",
-        ],
-        OUT_NOW: [
-            "[a] (minha encomenda|minhas encomendas|meu pacote|meus pacotes) "
-            "(está|estão) em (distribuição|rota de entrega)",
-            "[as] (minhas encomendas|meus pacotes) estão em (distribuição|rota de "
-            "entrega)",
-            "[o] meu pacote está em (distribuição|rota de entrega)",
-            "(há|tenho) [alguma|algumas|algum|alguns] (encomenda|encomendas|"
-            "pacote|pacotes) em (distribuição|rota de entrega)",
-            "o que está em (distribuição|rota de entrega)",
-            "(que|quais) (encomendas|pacotes) estão em (distribuição|rota de entrega)",
-        ],
-    },
-    "es": {
-        DAY_TODAY: [
-            "(qué|que) (llega|me llega|va a llegar|se entrega|me entregan|recibo) hoy",
-            "(qué|que|cuáles|cuales) (paquetes|pedidos|envíos|entregas) (llegan|me "
-            "llegan|van a llegar|se entregan|están previstos|están previstas) hoy",
-            "(hay|tengo) [algún|alguna|algunos|algunas] (paquete|paquetes|pedido|"
-            "pedidos|envío|envíos|entrega|entregas) [para] hoy",
-            "(llega|llegan) [algún|algunos] (paquete|paquetes|pedido|pedidos) hoy",
-        ],
-        DAY_TOMORROW: [
-            "(qué|que) (llega|me llega|va a llegar|se entrega|me entregan|recibo) "
-            "mañana",
-            "(qué|que|cuáles|cuales) (paquetes|pedidos|envíos|entregas) (llegan|me "
-            "llegan|van a llegar|se entregan|están previstos|están previstas) "
-            "mañana",
-            "(hay|tengo) [algún|alguna|algunos|algunas] (paquete|paquetes|pedido|"
-            "pedidos|envío|envíos|entrega|entregas) [para] mañana",
-            "(llega|llegan) [algún|algunos] (paquete|paquetes|pedido|pedidos) mañana",
-        ],
-        OUT_NOW: [
-            "(está|están) (mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|"
-            "mis envíos) en reparto",
-            "(mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|mis envíos) "
-            "(está|están|va|van) en reparto",
-            "(qué|que|cuáles|cuales) (paquetes|pedidos|envíos) (está|están) en reparto",
-            "(hay|tengo) [algún] (paquete|pedido|envío|algo) en reparto",
-            "(qué|que) está en reparto",
-        ],
-    },
-    "de": {
-        DAY_TODAY: [
-            "was (kommt|wird) heute [an|geliefert|zugestellt]",
-            "(welche|was für) (Pakete|Lieferungen|Sendungen) (kommen|werden) heute "
-            "[an|geliefert|zugestellt]",
-            "(kommt|kommen) heute [ein|eine] (Paket|Pakete|Lieferung|Lieferungen|"
-            "Sendung|Sendungen)",
-            "(gibt es|habe ich|hab ich|bekomme ich|kriege ich) heute [ein|eine] "
-            "(Paket|Pakete|Lieferung|Lieferungen|Sendung|Sendungen)",
-            "(gibt es|habe ich) (Pakete|Lieferungen|Sendungen) für heute",
-        ],
-        DAY_TOMORROW: [
-            "was (kommt|wird) morgen [an|geliefert|zugestellt]",
-            "(welche|was für) (Pakete|Lieferungen|Sendungen) (kommen|werden) morgen "
-            "[an|geliefert|zugestellt]",
-            "(kommt|kommen) morgen [ein|eine] (Paket|Pakete|Lieferung|Lieferungen|"
-            "Sendung|Sendungen)",
-            "(gibt es|habe ich|hab ich|bekomme ich|kriege ich) morgen [ein|eine] "
-            "(Paket|Pakete|Lieferung|Lieferungen|Sendung|Sendungen)",
-            "(gibt es|habe ich) (Pakete|Lieferungen|Sendungen) für morgen",
-        ],
-        OUT_NOW: [
-            "(ist|sind) (mein Paket|meine Pakete|meine Sendung|meine Sendungen|"
-            "meine Lieferung|meine Lieferungen) in [der] Zustellung",
-            "was ist in [der] Zustellung",
-            "(welche|was für) (Pakete|Sendungen|Lieferungen) sind in [der] Zustellung",
-            "ist (ein Paket|eine Sendung|etwas) in [der] Zustellung",
-        ],
-    },
+# Sentence templates (hassil), by language: those of a day ("{day}" is the
+# day's word) and those about what's out for delivery now. A generic
+# question needs a word for a parcel or a delivery, or a verb of arriving:
+# "What's due today?" may be about bills, so it's left to the agent.
+_DAY_WORDS: Final[dict[str, dict[str, str]]] = {
+    "en": {DAY_TODAY: "today", DAY_TOMORROW: "tomorrow"},
+    "pt": {DAY_TODAY: "hoje", DAY_TOMORROW: "amanhã"},
+    "es": {DAY_TODAY: "hoy", DAY_TOMORROW: "mañana"},
+    "de": {DAY_TODAY: "heute", DAY_TOMORROW: "morgen"},
+    "fr": {DAY_TODAY: "aujourd'hui", DAY_TOMORROW: "demain"},
+    "it": {DAY_TODAY: "oggi", DAY_TOMORROW: "domani"},
+    "nl": {DAY_TODAY: "vandaag", DAY_TOMORROW: "morgen"},
+}
+_DAY_SENTENCES: Final[dict[str, list[str]]] = {
+    "en": [
+        "what['s| is] (arriving|coming|being delivered) {day}",
+        "what['s| is] (due|expected|going|supposed|set) to (arrive|be delivered|come)"
+        " {day}",
+        "what (arrives|is delivered|gets delivered|will arrive|will be delivered)"
+        " {day}",
+        "(what|which) (parcels|packages|deliveries|orders) (arrive|are arriving|are"
+        " coming|are expected|are due|come|will arrive|are being delivered) {day}",
+        "(what|which) (parcels|packages|deliveries) (do I have|am I getting|will I"
+        " get|do I get|am I expecting) [arriving|coming] {day}",
+        "(are there|do I have|have I got|is there|will there be|will I get|am I"
+        " getting|do I get|am I expecting|should I expect|will I receive|do I"
+        " receive) [a|an|any|some] (parcel|parcels|package|packages|delivery|"
+        "deliveries) [for me] [arriving|coming|expected|due] {day}",
+        "[are there] any (parcels|packages|deliveries) [for me] [arriving|coming|"
+        "expected|due] {day}",
+        "what are [my|the] deliveries [for] {day}",
+        "(is|are) (my|any|a|the) (parcel|parcels|package|packages|delivery|"
+        "deliveries|order|orders) (arriving|coming|due|expected|being delivered)"
+        " {day}",
+        "[is [there]] (anything|something) (arriving|being delivered) {day}",
+    ],
+    "pt": [
+        "o que [é que] (chega|vai chegar|me chega|me vai chegar|é entregue|vai ser"
+        " entregue) {day}",
+        "(que|quais) (encomendas|pacotes|entregas) (chegam|vão chegar|estão"
+        " previstas|estão previstos|são entregues|vão ser entregues|recebo|vou"
+        " receber|tenho) [para] {day}",
+        "(há|tenho|existem|vou ter) [alguma|algumas|algum|alguns|uma|um] (encomenda|"
+        "encomendas|pacote|pacotes|entrega|entregas) [para mim] [para] {day}",
+        "(recebo|vou receber) [alguma|algumas|algum|alguns|uma|um] (encomenda|"
+        "encomendas|pacote|pacotes|entrega|entregas) {day}",
+        "quais [são] as [minhas] entregas [de|para] {day}",
+        "(chega|chegam|vem|vêm|vai chegar|vão chegar) [alguma|algumas|algum|alguns|"
+        "uma|um] (encomenda|encomendas|pacote|pacotes) {day}",
+        "(chega|vem|vai chegar) (alguma coisa|algo) {day}",
+    ],
+    "es": [
+        "(qué|que) (llega|me llega|va a llegar|me va a llegar|se entrega|me"
+        " entregan|van a entregar) {day}",
+        "(qué|que|cuáles|cuales) (paquetes|pedidos|envíos|entregas) (llegan|me"
+        " llegan|van a llegar|se entregan|están previstos|están previstas|tengo|"
+        "recibo) [para] {day}",
+        "(hay|tengo|voy a tener) [algún|alguna|algunos|algunas|un|una] (paquete|"
+        "paquetes|pedido|pedidos|envío|envíos|entrega|entregas) [para mí] [para]"
+        " {day}",
+        "(llega|llegan|me llega|me llegan|va a llegar|van a llegar) [algún|alguna|"
+        "algunos|un|una] (paquete|paquetes|pedido|pedidos|envío|envíos) {day}",
+        "[me] (llega|va a llegar) algo {day}",
+        "(recibo|voy a recibir) (algún|un) (paquete|pedido|envío) {day}",
+    ],
+    "de": [
+        "was kommt {day} [für mich] [an]",
+        "was wird {day} [für mich] (geliefert|zugestellt)",
+        "(welche|was für) (Pakete|Lieferungen|Sendungen) (kommen|werden) {day} [an|"
+        "geliefert|zugestellt]",
+        "(kommt|kommen) {day} [ein|eine] (Paket|Pakete|Lieferung|Lieferungen|"
+        "Sendung|Sendungen) [an]",
+        "(kommt|kommen) {day} (etwas|was) [an]",
+        "(gibt es|habe ich|hab ich|bekomme ich|kriege ich|krieg ich|erwarte ich|"
+        "erwarten wir) {day} [ein|eine] (Paket|Pakete|Lieferung|Lieferungen|Sendung|"
+        "Sendungen)",
+        "(gibt es|habe ich) (Pakete|Lieferungen|Sendungen) für {day}",
+        "wird {day} (etwas|ein Paket|eine Lieferung) (geliefert|zugestellt)",
+    ],
+    "fr": [
+        "qu'est-ce qui (arrive|est livré|sera livré|va arriver|va être livré) {day}",
+        "(quels|quelles) (colis|livraisons|commandes) (arrivent|vont arriver|sont"
+        " prévus|sont prévues|sont attendus|sont attendues|sont livrés|sont"
+        " livrées|seront livrés|seront livrées) {day}",
+        "(est-ce que j'ai|ai-je|y a-t-il|est-ce qu'il y a|il y a|j'ai|est-ce que je"
+        " reçois|je reçois|vais-je recevoir|est-ce que je vais recevoir|je vais"
+        " recevoir) (un colis|des colis|une livraison|des livraisons) [pour moi]"
+        " {day}",
+        "(un colis|des colis|une livraison) (arrive|arrivent) {day}",
+        "est-ce qu'(un colis|une livraison) arrive {day}",
+        "est-ce que des colis arrivent {day}",
+        "(quels colis|quelles livraisons) [pour] {day}",
+    ],
+    "it": [
+        "[che] cosa (arriva|mi arriva|viene consegnato|verrà consegnato|arriverà|mi"
+        " arriverà) {day}",
+        "(quali|che) (pacchi|consegne|spedizioni|ordini) (arrivano|mi arrivano|"
+        "arriveranno|sono previsti|sono previste|vengono consegnati|verranno"
+        " consegnati|ho|ricevo) [per] {day}",
+        "(ci sono|ho) [dei|delle] (pacchi|consegne|spedizioni) [in arrivo] [per] {day}",
+        "[mi] (arriva|arrivano|arriverà|arriveranno) (qualcosa|qualche pacco|un"
+        " pacco|dei pacchi|pacchi|una consegna|qualche consegna) {day}",
+        "c'è (un pacco|una consegna|qualche pacco|qualche consegna) [per me] [per]"
+        " {day}",
+        "(ricevo|riceverò) (un pacco|dei pacchi|qualche pacco|una consegna) {day}",
+    ],
+    "nl": [
+        "wat komt [er] {day} [binnen]",
+        "wat wordt [er] {day} (bezorgd|geleverd)",
+        "(welke|wat voor) (pakketten|pakjes|pakketjes|bezorgingen|leveringen|"
+        "bestellingen) (komen|worden) [er] {day} [bezorgd|binnen|geleverd]",
+        "(komt|komen) er {day} (een pakket|pakketten|een pakje|pakjes|een pakketje|"
+        "pakketjes|iets)",
+        "(heb ik|zijn er|krijg ik|verwacht ik) {day} (een pakket|pakketten|een pakje|"
+        "pakjes|een pakketje|pakketjes|een bezorging|bezorgingen|een levering|"
+        "leveringen)",
+        "(heb ik|zijn er) (pakketten|pakjes|pakketjes|bezorgingen) voor {day}",
+        "wordt er {day} (iets|een pakket|een pakje|een pakketje) bezorgd",
+        "worden er {day} (pakketten|pakjes|pakketjes) (bezorgd|geleverd)",
+    ],
+}
+# Sentences of one day only.
+_ONE_DAY_SENTENCES: Final[dict[str, dict[str, list[str]]]] = {
     "fr": {
         DAY_TODAY: [
-            "qu'est-ce qui (arrive|est livré|sera livré|va arriver) aujourd'hui",
-            "qu'est-ce que (je reçois|je vais recevoir) aujourd'hui",
-            "(quels|quelles) (colis|livraisons) (arrivent|vont arriver|sont "
-            "prévus|sont prévues|sont attendus|sont attendues) aujourd'hui",
-            "(est-ce que j'ai|ai-je|y a-t-il|est-ce qu'il y a|il y a|j'ai) (un "
-            "colis|des colis|une livraison|des livraisons) aujourd'hui",
-            "quelles sont [les|mes] livraisons (d'aujourd'hui|pour aujourd'hui)",
-            "(un colis|des colis) (arrive|arrivent) aujourd'hui",
+            "quelles sont [les|mes] livraisons (d'aujourd'hui|pour aujourd'hui)"
         ],
-        DAY_TOMORROW: [
-            "qu'est-ce qui (arrive|est livré|sera livré|va arriver) demain",
-            "qu'est-ce que (je reçois|je vais recevoir) demain",
-            "(quels|quelles) (colis|livraisons) (arrivent|vont arriver|sont "
-            "prévus|sont prévues|sont attendus|sont attendues) demain",
-            "(est-ce que j'ai|ai-je|y a-t-il|est-ce qu'il y a|il y a|j'ai) (un "
-            "colis|des colis|une livraison|des livraisons) demain",
-            "quelles sont [les|mes] livraisons (de|pour) demain",
-            "(un colis|des colis) (arrive|arrivent) demain",
-        ],
-        OUT_NOW: [
-            "(mon colis|mes colis|ma livraison|mes livraisons) (est|sont) en "
-            "[cours de] livraison",
-            "(est-ce qu'il y a|y a-t-il|il y a) (un colis|des colis|quelque "
-            "chose) en cours de livraison",
-            "qu'est-ce qui est en cours de livraison",
-            "(quels colis|quelles livraisons) sont en cours de livraison",
-        ],
-    },
-    "it": {
-        DAY_TODAY: [
-            "[che] cosa (arriva|mi arriva|viene consegnato|verrà consegnato|"
-            "ricevo) oggi",
-            "(quali|che) (pacchi|consegne|spedizioni|ordini) (arrivano|mi "
-            "arrivano|arriveranno|sono previsti|sono previste|vengono consegnati) "
-            "oggi",
-            "(ci sono|ho) [dei|delle] (pacchi|consegne|spedizioni) [per] oggi",
-            "(arriva|arrivano) (qualcosa|qualche pacco|dei pacchi|pacchi) oggi",
-            "c'è (un pacco|una consegna|qualcosa) [per] oggi",
-        ],
-        DAY_TOMORROW: [
-            "[che] cosa (arriva|mi arriva|viene consegnato|verrà consegnato|"
-            "ricevo) domani",
-            "(quali|che) (pacchi|consegne|spedizioni|ordini) (arrivano|mi "
-            "arrivano|arriveranno|sono previsti|sono previste|vengono consegnati) "
-            "domani",
-            "(ci sono|ho) [dei|delle] (pacchi|consegne|spedizioni) [per] domani",
-            "(arriva|arrivano) (qualcosa|qualche pacco|dei pacchi|pacchi) domani",
-            "c'è (un pacco|una consegna|qualcosa) [per] domani",
-        ],
-        OUT_NOW: [
-            "(il mio pacco|i miei pacchi|la mia spedizione|le mie spedizioni|il "
-            "mio ordine|i miei ordini) (è|sono) in consegna",
-            "[che] cosa è in consegna",
-            "(quali|che) (pacchi|spedizioni) sono in consegna",
-            "(c'è|ci sono) (un pacco|pacchi|qualcosa) in consegna",
-        ],
-    },
-    "nl": {
-        DAY_TODAY: [
-            "wat (komt|wordt) [er] vandaag [bezorgd|binnen|geleverd]",
-            "(welke|wat voor) (pakketten|pakjes|bezorgingen|leveringen|"
-            "bestellingen) (komen|worden) [er] vandaag [bezorgd|binnen|geleverd]",
-            "(komt|komen) er vandaag (een pakket|pakketten|een pakje|pakjes|iets)",
-            "(heb ik|zijn er|krijg ik) vandaag (een pakket|pakketten|een pakje|"
-            "pakjes|bezorgingen)",
-            "(heb ik|zijn er) (pakketten|pakjes|bezorgingen) voor vandaag",
-            "wordt er vandaag (iets|een pakket|een pakje) bezorgd",
-        ],
-        DAY_TOMORROW: [
-            "wat (komt|wordt) [er] morgen [bezorgd|binnen|geleverd]",
-            "(welke|wat voor) (pakketten|pakjes|bezorgingen|leveringen|"
-            "bestellingen) (komen|worden) [er] morgen [bezorgd|binnen|geleverd]",
-            "(komt|komen) er morgen (een pakket|pakketten|een pakje|pakjes|iets)",
-            "(heb ik|zijn er|krijg ik) morgen (een pakket|pakketten|een pakje|"
-            "pakjes|bezorgingen)",
-            "(heb ik|zijn er) (pakketten|pakjes|bezorgingen) voor morgen",
-            "wordt er morgen (iets|een pakket|een pakje) bezorgd",
-        ],
-        OUT_NOW: [
-            "(is|zijn) (mijn pakket|mijn pakketten|mijn pakje|mijn pakjes|mijn "
-            "bestelling|mijn bestellingen) (in bezorging|onderweg naar mij|"
-            "onderweg naar me)",
-            "wat is er in bezorging",
-            "(welke|wat voor) (pakketten|pakjes) (zijn|is) in bezorging",
-            "is er (een pakket|een pakje|iets) in bezorging",
-        ],
+        DAY_TOMORROW: ["quelles sont [les|mes] livraisons (de|pour) demain"],
     },
 }
+_OUT_SENTENCES: Final[dict[str, list[str]]] = {
+    "en": [
+        "(is|are) (my|any|the) (parcel|parcels|package|packages|delivery|deliveries|"
+        "order|orders) out for delivery [today]",
+        "what['s| is] out for delivery [today]",
+        "(what|which) (parcels|packages|deliveries) are out for delivery [today]",
+        "[is] (there anything|anything|something) out for delivery [today]",
+        "(is|are) (my|the) (parcel|parcels|package|packages|delivery|order|orders) on"
+        " (its|their) way",
+    ],
+    "pt": [
+        "[a|as|o|os] (minha encomenda|minhas encomendas|meu pacote|meus pacotes)"
+        " (está|estão) (em distribuição|em rota de entrega|a caminho)",
+        "(alguma encomenda|algum pacote|alguma entrega) está em (distribuição|rota de"
+        " entrega)",
+        "(há|tenho) [alguma|algumas|algum|alguns] (encomenda|encomendas|pacote|"
+        "pacotes) em (distribuição|rota de entrega)",
+        "o que [é que] está em (distribuição|rota de entrega)",
+        "(que|quais) (encomendas|pacotes) estão em (distribuição|rota de entrega)",
+        "(a [minha] encomenda|o [meu] pacote|as [minhas] encomendas|os [meus]"
+        " pacotes) já (saiu|saíram) para [a] (entrega|distribuição)",
+    ],
+    "es": [
+        "(está|están) (mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|mis"
+        " envíos) (en reparto|en camino)",
+        "(mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|mis envíos) (está|"
+        "están|va|van) (en reparto|en camino)",
+        "(qué|que|cuáles|cuales) (paquetes|pedidos|envíos) (está|están) en reparto",
+        "(hay|tengo) [algún] (paquete|pedido|envío|algo) en reparto",
+        "(qué|que) está en reparto",
+        "(mi|mis) (paquete|paquetes|pedido|pedidos|envío|envíos) (ha|han) salido (a|"
+        "para) [el] reparto",
+    ],
+    "de": [
+        "(ist|sind) (mein Paket|meine Pakete|meine Sendung|meine Sendungen|meine"
+        " Lieferung|meine Lieferungen|meine Bestellung) (in [der] Zustellung|"
+        "unterwegs)",
+        "was ist [heute] in [der] Zustellung",
+        "(welche|was für) (Pakete|Sendungen|Lieferungen) sind [heute] in [der]"
+        " Zustellung",
+        "ist (ein Paket|eine Sendung|etwas) [heute] in [der] Zustellung",
+    ],
+    "fr": [
+        "(mon colis|mes colis|ma livraison|mes livraisons|ma commande|mes commandes)"
+        " (est|sont) (en [cours de] livraison|en route|en chemin)",
+        "(mon colis est-il|mes colis sont-ils|ma livraison est-elle|ma commande"
+        " est-elle) (en [cours de] livraison|en route|en chemin)",
+        "(est-ce qu'il y a|y a-t-il|il y a) (un colis|des colis|quelque chose) en"
+        " [cours de] livraison",
+        "qu'est-ce qui est en [cours de] livraison",
+        "(quels colis|quelles livraisons) sont en [cours de] livraison",
+    ],
+    "it": [
+        "(il mio pacco|i miei pacchi|la mia spedizione|le mie spedizioni|il mio"
+        " ordine|i miei ordini) (è|sono) in (consegna|arrivo)",
+        "[che] cosa è in consegna",
+        "(quali|che) (pacchi|spedizioni) sono in consegna",
+        "(c'è|ci sono) (un pacco|pacchi|qualcosa) in consegna",
+        "qualcosa è in consegna",
+    ],
+    "nl": [
+        "(is|zijn) (mijn pakket|mijn pakketten|mijn pakje|mijn pakjes|mijn pakketje|"
+        "mijn pakketjes|mijn bestelling|mijn bestellingen) (in bezorging|onderweg|"
+        "onderweg naar mij|onderweg naar me)",
+        "wat is er in bezorging",
+        "(welke|wat voor) (pakketten|pakjes|pakketjes) (zijn|is) in bezorging",
+        "is er (een pakket|een pakje|een pakketje|iets) in bezorging",
+    ],
+}
+# Words around a question that don't change it: "Hey, what's arriving today,
+# please?". Before it, and after it.
+_FILLERS: Final[dict[str, tuple[str, str]]] = {
+    "en": (
+        "hey|hi|ok|okay|so|please|tell me|can you tell me|do you know",
+        "please|thanks|thank you",
+    ),
+    "pt": (
+        "olá|ei|então|diz-me|diga-me|sabes|sabe|por favor",
+        "por favor|obrigado|obrigada",
+    ),
+    "es": ("oye|hola|dime|sabes|por favor", "por favor|gracias"),
+    "de": ("hey|hallo|sag mal|sag mir|weißt du|bitte", "bitte|danke"),
+    "fr": (
+        "dis|dis-moi|dites-moi|salut|s'il te plaît",
+        "s'il te plaît|s'il vous plaît|merci",
+    ),
+    "it": ("ehi|ciao|dimmi|senti|sai|per favore", "per favore|grazie"),
+    "nl": ("hé|hey|hoi|zeg|vertel me|weet je", "alsjeblieft|alstublieft|graag|bedankt"),
+}
+
+
+def _sentences() -> dict[str, dict[str, list[str]]]:
+    """Return the templates by language and question."""
+    found: dict[str, dict[str, list[str]]] = {}
+    for lang, words in _DAY_WORDS.items():
+        questions = found.setdefault(lang, {})
+        for ask, word in words.items():
+            questions[ask] = [
+                *(sentence.replace("{day}", word) for sentence in _DAY_SENTENCES[lang]),
+                *_ONE_DAY_SENTENCES.get(lang, {}).get(ask, ()),
+            ]
+        questions[OUT_NOW] = list(_OUT_SENTENCES[lang])
+    return found
+
+
+SENTENCES: Final[dict[str, dict[str, list[str]]]] = _sentences()
+
+
+def _plain(text: str) -> str:
+    """Return text without accents, as speech-to-text may give it: "amanha"."""
+    return "".join(
+        char
+        for char in unicodedata.normalize("NFD", text)
+        if not unicodedata.combining(char)
+    )
+
+
+def _triggers() -> dict[str, dict[str, list[str]]]:
+    """Return what Assist matches: each template with its fillers, and
+    without accents too.
+    """
+    found: dict[str, dict[str, list[str]]] = {}
+    for lang, questions in SENTENCES.items():
+        before, after = _FILLERS[lang]
+        for ask, sentences in questions.items():
+            templates = [f"[{before}] {sentence} [{after}]" for sentence in sentences]
+            plain = [_plain(template) for template in templates]
+            found.setdefault(lang, {})[ask] = [
+                *templates,
+                *(text for text in plain if text not in templates),
+            ]
+    return found
+
+
+TRIGGERS: Final[dict[str, dict[str, list[str]]]] = _triggers()
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,6 +334,8 @@ class Phrases:
     nothing_today: str
     nothing_tomorrow: str
     nothing_out: str
+    # Before Parcels has read its parcels after a start.
+    starting: str
     window: str
     by: str
     from_: str
@@ -314,6 +360,7 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Nothing is expected today.",
         nothing_tomorrow="Nothing is expected tomorrow.",
         nothing_out="No parcel is out for delivery.",
+        starting="Parcels is still starting.",
         window="{start} to {end}",
         by="by {end}",
         from_="from {start}",
@@ -336,6 +383,7 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Não há entregas previstas para hoje.",
         nothing_tomorrow="Não há entregas previstas para amanhã.",
         nothing_out="Nenhuma encomenda está em distribuição.",
+        starting="O Parcels ainda está a iniciar.",
         window="das {start} às {end}",
         by="até às {end}",
         from_="a partir das {start}",
@@ -358,6 +406,7 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="No hay entregas previstas para hoy.",
         nothing_tomorrow="No hay entregas previstas para mañana.",
         nothing_out="Ningún paquete está en reparto.",
+        starting="Parcels todavía se está iniciando.",
         window="de {start} a {end}",
         by="antes de las {end}",
         from_="desde las {start}",
@@ -380,6 +429,7 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Für heute wird nichts erwartet.",
         nothing_tomorrow="Für morgen wird nichts erwartet.",
         nothing_out="Kein Paket ist in Zustellung.",
+        starting="Parcels startet noch.",
         window="{start} bis {end} Uhr",
         by="bis {end} Uhr",
         from_="ab {start} Uhr",
@@ -402,6 +452,7 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Aucune livraison n'est prévue aujourd'hui.",
         nothing_tomorrow="Aucune livraison n'est prévue demain.",
         nothing_out="Aucun colis n'est en cours de livraison.",
+        starting="Parcels est encore en train de démarrer.",
         window="de {start} à {end}",
         by="avant {end}",
         from_="à partir de {start}",
@@ -424,6 +475,7 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Per oggi non è prevista nessuna consegna.",
         nothing_tomorrow="Per domani non è prevista nessuna consegna.",
         nothing_out="Nessun pacco è in consegna.",
+        starting="Parcels si sta ancora avviando.",
         window="dalle {start} alle {end}",
         by="entro le {end}",
         from_="dalle {start}",
@@ -446,6 +498,7 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Er wordt vandaag niets verwacht.",
         nothing_tomorrow="Er wordt morgen niets verwacht.",
         nothing_out="Er is geen pakket in bezorging.",
+        starting="Parcels wordt nog gestart.",
         window="{start} tot {end}",
         by="voor {end}",
         from_="vanaf {start}",
@@ -461,10 +514,14 @@ PHRASES: Final[dict[str, Phrases]] = {
 
 
 def _clip(text: str) -> str:
+    """Return a name short enough to say, cut between words with one "…"."""
     text = " ".join(text.split())
-    if len(text) > MAX_NAME:
-        text = text[: MAX_NAME - 1].rstrip() + "…"
-    return text
+    if len(text) <= MAX_NAME:
+        return text
+    cut = text[: MAX_NAME - 1]
+    if (space := cut.rfind(" ")) >= MAX_NAME // 2:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:.-\u2013\u2014\u00b7|(") + "…"
 
 
 def _hm(value: time) -> str:
@@ -551,7 +608,10 @@ def spoken_answer(found: Answer, lang: str) -> str:
 
     def part(template: str, *kinds: str) -> str | None:
         listing = _listing(found.of(*kinds), found.private_of(*kinds), phrases, lang)
-        return template.format(list=listing) if listing else None
+        if not listing:
+            return None
+        # A clipped name ends the sentence with its "…" alone.
+        return template.format(list=listing).replace("….", "…")
 
     if found.ask == OUT_NOW:
         return part(phrases.out, KIND_OUT) or phrases.nothing_out
@@ -582,7 +642,7 @@ def _trigger(hass: HomeAssistant, ask: str, lang: str) -> TriggerCallback:
     async def answer_sentence(user_input: Any, _result: Any) -> str | None:
         engine = get_engine(hass)
         if engine is None or not engine.started:
-            return None
+            return PHRASES.get(lang, PHRASES["en"]).starting
         context = getattr(user_input, "context", None)
         viewer = await async_viewer(hass, getattr(context, "user_id", None))
         found = answer(engine.data.parcels.values(), viewer, ask, dt_util.now())
@@ -608,7 +668,7 @@ def _register(hass: HomeAssistant) -> list[CALLBACK_TYPE]:
         return []
     return [
         register(sentences, _trigger(hass, ask, lang))
-        for lang, questions in SENTENCES.items()
+        for lang, questions in TRIGGERS.items()
         for ask, sentences in questions.items()
     ]
 

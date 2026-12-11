@@ -594,7 +594,8 @@ api.parcel.app, which Parcels contacts itself with your API key.
   status and time window, a pickup point's name and the last day to collect,
   the next attempt after a missed one, and where a delivered parcel was left
   (only "with a neighbour", "in the mailbox" and the like), never item names
-  or delivery PINs unless you turn those options on. With item names on, a
+  or delivery PINs unless you turn those options on. A code that a carrier
+  wrote right after the pickup point's name isn't part of the name. With item names on, a
   parcel without items shows its name in the Parcel app instead. A reminder
   to add a tracking number shows the shop and the order number.
   A parcel marked private, like a return of its items, notifies only its
@@ -1031,19 +1032,19 @@ add a resource.
   Option: `title`.
 - **Parcels today** (`custom:parcels-today-card`): a small card for your
   main dashboard or a wall tablet, with today's parcels and return pickups,
-  and the next delivery after today, as "Next Zalando · Tomorrow
-  09:00–12:00 +1 that day". A parcel is today's as
-  `sensor.parcels_arriving_today` counts it: on the last of the days it's
-  expected, or once it's out for delivery. Before that last day, it can be
-  the next delivery, as "Next IKEA · Mon 7 Dec – Fri 11 Dec". Late parcels, today's
-  deliveries, missed deliveries and problems, and parcels waiting for pickup
-  show too, as the week shows them today. Estimates never count. Select a
-  box or the next delivery for its details. The card hides while there's
-  nothing today and nothing next. Options: `title` (default "Today"; an
-  empty string hides it), `person` (only that person's parcels and those of
-  no one in particular, such as `person.alex`) and `hide_when_empty`
-  (default `true`; while you edit the dashboard it always shows, and says
-  when it hides).
+  and the next delivery after today, as "Next Zalando · Tomorrow 09:00–12:00
+  +1 that day". A parcel is today's as `sensor.parcels_arriving_today`
+  counts it: on the last of the days it's expected, or once it's out for
+  delivery. Before that last day, it can be the next delivery, as "Next IKEA
+  · Mon 7 Dec – Fri 11 Dec". Late parcels, today's deliveries, missed
+  deliveries and problems, and parcels waiting for pickup show too, as the
+  week shows them today. Estimates never count. Select a box or the next
+  delivery for its details. In sections, it takes the section's whole width.
+  The card hides while there's nothing today and nothing next, but not in
+  the card picker. Options: `title` (default "Today"; an empty string hides
+  it), `person` (only that person's parcels and those of no one in
+  particular, such as `person.alex`) and `hide_when_empty` (default `true`;
+  while you edit the dashboard it always shows, and says when it hides).
 
   ```yaml
   type: custom:parcels-today-card
@@ -1798,7 +1799,8 @@ closes first, among delivered parcels that aren't private.
 
 Ask Assist, by voice or in the app, what arrives today or tomorrow, or
 what's out for delivery. Parcels understands these questions, and similar
-wordings, in Assist's language:
+wordings, in Assist's language; words around them, such as "hey" or
+"please", and missing accents don't matter:
 
 | Language | Today | Tomorrow | Out for delivery |
 | --- | --- | --- | --- |
@@ -1826,7 +1828,12 @@ hear the answer, and other people's aren't mentioned. A voice satellite
 asks as no one in particular, so it doesn't mention parcels private to
 someone. Answers never say item names, tracking numbers or PINs. Parcels
 answers these questions before your conversation agent does, also when
-it's an AI.
+it's an AI. Questions that could be about something else, such as "What's
+due today?" or "What do I receive today?", are left to your agent unless
+they name a parcel or a delivery, though "Was kommt heute?", "Qu'est-ce
+qui arrive aujourd'hui ?" and "Wat komt er vandaag?", and the same for
+tomorrow, are taken as about parcels.
+Where a parcel is, or when one arrives, is for an AI agent (below).
 
 An AI conversation agent that may control Home Assistant (the Assist API)
 also gets the **Get parcel deliveries** tool, for other questions such as
@@ -1837,7 +1844,8 @@ screen and in calendars**. It never gives tracking numbers, since the agent
 may run on a cloud service.
 
 For automations and scripts, the `parcels.get_deliveries` action returns
-the same, with tracking numbers: `day` is `today`, `tomorrow` or `upcoming`
+the same, with the tracking numbers of each line's packages: `day` is
+`today`, `tomorrow` or `upcoming`
 (every parcel still to come, the default). An automation runs as no one in
 particular: it gets parcels private to someone only when a person who may
 see them runs it.
@@ -1873,7 +1881,8 @@ hours. Each event links to its parcel on the Parcels page.
 An event shows what the lock screen shows: the shop, carrier, status and
 time window, and the pickup point. Item names come only with **Show item
 names on the lock screen and in calendars**, and tracking numbers and PINs
-never. Your own private parcels show with their details; other people's
+never, so a parcel without a shop or carrier is called "Parcel". Before you make a link, the dialog says whether item names are
+included. Your own private parcels show with their details; other people's
 aren't in your calendar.
 
 Anyone with the link can read your deliveries without signing in, as

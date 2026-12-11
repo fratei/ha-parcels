@@ -329,6 +329,57 @@ _URL_RE = re.compile(r"(?:https?://|www\.)\S+")
 _LOOKAHEAD_LINES = 3
 
 
+# A code in a place's name, as some carriers write it right after the name:
+# "GLS ParcelShop Sol PIN 4829", "Cacifo CTT Avenida (código 482913)". Any
+# label counts, a bare "code" or "código" too, but the value needs a digit.
+_PLACE_CODE_RE = re.compile(
+    rf"(?:[(\[]{_S}*)?(?<![a-z0-9])"
+    rf"(?:{_alternation((*ALL_CODE_LABELS, *LOCKER_CODE_LABELS, *GENERIC_CODE_LABELS))})"
+    rf"{_ABBREVIATION}(?:{_S}*[:#=]{_S}*|{_S}+{_VERB}{_S}*:?{_S}+|{_S}*-{_S}*|{_S}+)?"
+    rf"[0-9a-z]*\d[0-9a-z]*(?:{_S}\d{{3}})?(?![0-9a-z])(?:{_S}*[)\]])?"
+)
+_PLACE_SEPARATORS = " \t,;:-\u2013\u2014\u00b7|"
+_PLACE_SPACE_BEFORE_RE = re.compile(r"\s+([,;.)\]])")
+_PLACE_REPEATED_RE = re.compile(r"([,;])(?:\s*[,;])+")
+
+
+def cut_at_code(place: str) -> str:
+    """Return a place's name up to the first code written in it.
+
+    "GLS ParcelShop Sol PIN 4829" gives "GLS ParcelShop Sol".
+    """
+    match = _PLACE_CODE_RE.search(fold_code_text(place))
+    if match is None:
+        return place
+    return place[: match.start()].rstrip(_PLACE_SEPARATORS + "([")
+
+
+def strip_codes(place: str | None) -> str | None:
+    """Return a place's name without the codes written in it, or None.
+
+    "Cacifo CTT Avenida (código 482913)" gives "Cacifo CTT Avenida", and
+    "Kiosk Sol, PIN 482913, Rua Exemplo 12" "Kiosk Sol, Rua Exemplo 12".
+    A pickup point's name is shown where its code must not be, such as on
+    the lock screen and in calendars; the code is read on its own
+    (``find_code``). None when nothing but codes was left.
+    """
+    if not place:
+        return None
+    folded = fold_code_text(place)
+    parts: list[str] = []
+    pos = 0
+    for match in _PLACE_CODE_RE.finditer(folded):
+        parts.append(place[pos : match.start()])
+        pos = match.end()
+    if not parts:
+        return place
+    parts.append(place[pos:])
+    text = " ".join("".join(parts).split())
+    text = _PLACE_SPACE_BEFORE_RE.sub(r"\1", text)
+    text = _PLACE_REPEATED_RE.sub(r"\1", text)
+    return text.strip(_PLACE_SEPARATORS) or None
+
+
 def fold_code_text(text: str) -> str:
     """Fold text for the code labels, one character per input character."""
     return fold_aligned(text.translate(_PUNCT))

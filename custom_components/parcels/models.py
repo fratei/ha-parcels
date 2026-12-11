@@ -39,6 +39,7 @@ from .const import (
 )
 from .parsers.base import Eta
 from .parsers.carriers import brand_carriers
+from .parsers.codes import strip_codes
 from .parsers.items import item_key, loose_same_key, same_key, unique_items
 from .parsers.return_window import (
     MAX_DAYS as MAX_RETURN_WINDOW_DAYS,
@@ -2135,7 +2136,8 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         merchant=merchant,
         order_numbers=tuple(order_numbers),
         items=tuple(items[:MAX_ITEMS]),
-        pickup_point=pickup_point,
+        # Names stored before 0.3.0 may hold a code: "Sol PIN 4829".
+        pickup_point=strip_codes(pickup_point),
         pickup_code=pickup_code,
         owners=tuple(sorted(owners)),
         source=source,

@@ -227,6 +227,27 @@ def test_packages_of_one_shipment_are_named_once() -> None:
         ("other", 1),
         ("p1", 2),
     ]
+    # The action lists every package's number.
+    assert [
+        item["tracking_numbers"] for item in answer_json(found, items=False)["parcels"]
+    ] == [["TESTOTHER"], ["09981234567890", "09981234567906"]]
+
+
+def test_a_parcel_without_a_shop_or_carrier_is_named_without_its_number() -> None:
+    """What may leave Home Assistant calls it "Parcel"; the action, which
+    keeps its numbers, names it by its number.
+    """
+    found = answer(
+        [parcel("x", eta=on(TODAY), merchant=None, carrier="other", number="XNUM1234")],
+        SYSTEM_VIEWER,
+        DAY_TODAY,
+        NOW,
+    )
+    assert answer_json(found, items=False, numbers=False)["parcels"][0]["name"] == (
+        "Parcel"
+    )
+    assert "XNUM1234" not in str(answer_json(found, items=True, numbers=False))
+    assert answer_json(found, items=False)["parcels"][0]["name"] == "XNUM1234"
 
 
 def test_upcoming_lists_every_parcel_still_to_come() -> None:
@@ -255,7 +276,8 @@ def test_upcoming_lists_every_parcel_still_to_come() -> None:
 
 def test_answer_as_data() -> None:
     """As data: dates, windows, the pickup point and the last day to collect;
-    item names only with the option, and never a PIN.
+    item names only with the option, and never a PIN, also when a pickup
+    point's stored name holds one.
     """
     parcels = [
         parcel(
@@ -271,7 +293,7 @@ def test_answer_as_data() -> None:
             S.READY_FOR_PICKUP,
             merchant=None,
             carrier="ctt",
-            pickup_point="Cacifo Saldanha, Avenida Exemplo 1",
+            pickup_point="Cacifo Saldanha (código 1234), Avenida Exemplo 1",
             pickup_code="1234",
             collect_by=date(2026, 11, 20),
         ),
@@ -289,7 +311,7 @@ def test_answer_as_data() -> None:
                 "name": "Zalando",
                 "shop": "Zalando",
                 "carrier": "DPD",
-                "tracking_number": "TESTOUT",
+                "tracking_numbers": ["TESTOUT"],
                 "status": "out_for_delivery",
                 "kind": "out_for_delivery",
                 "expected_day": "2026-11-17",
@@ -303,7 +325,7 @@ def test_answer_as_data() -> None:
                 "name": "CTT",
                 "shop": None,
                 "carrier": "CTT",
-                "tracking_number": "TESTREADY",
+                "tracking_numbers": ["TESTREADY"],
                 "status": "ready_for_pickup",
                 "kind": "ready_for_pickup",
                 "expected_day": None,
@@ -323,7 +345,7 @@ def test_answer_as_data() -> None:
     assert "1234" not in str(with_items)
     without_numbers = answer_json(found, items=True, numbers=False)
     assert [sorted(item) for item in without_numbers["parcels"]] == [
-        sorted(set(item) - {"tracking_number"}) for item in with_items["parcels"]
+        sorted(set(item) - {"tracking_numbers"}) for item in with_items["parcels"]
     ]
     tomorrow = answer_json(
         answer(parcels, SYSTEM_VIEWER, DAY_TOMORROW, NOW), items=False

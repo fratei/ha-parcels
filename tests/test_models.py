@@ -610,6 +610,22 @@ def test_the_news_that_a_parcel_is_at_its_point_gives_the_code() -> None:
     )
 
 
+def test_a_code_stored_in_a_pickup_points_name_never_shows() -> None:
+    """Before 0.3.0, a carrier's PIN right after the point's name stayed in
+    it. The name shows without it, and the code is still the parcel's code.
+    """
+    parcel = _parcel(
+        _event(S.READY_FOR_PICKUP, at()),
+        origins=(
+            _carrier(pickup_point="GLS ParcelShop Sol PIN 4829", pickup_code="4829"),
+        ),
+    )
+    assert (parcel.state.pickup_point, parcel.state.pickup_code) == (
+        "GLS ParcelShop Sol",
+        "4829",
+    )
+
+
 @pytest.mark.parametrize(
     ("first", "later", "shown"),
     [

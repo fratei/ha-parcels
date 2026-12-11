@@ -82,6 +82,14 @@ export class ParcelsDialogBase extends LitElement {
   /** Resets the dialog's own state once it's closed. */
   protected dialogClosed(): void {}
 
+  /**
+   * Handles Escape before it closes the dialog, as when the dialog asks
+   * something: returns true when it did, and the dialog stays open.
+   */
+  protected handleEscape(): boolean {
+    return false;
+  }
+
   protected get isOpen(): boolean {
     return this._open;
   }
@@ -209,6 +217,11 @@ export class ParcelsDialogBase extends LitElement {
   }
 
   private _onKeyDown(event: KeyboardEvent): void {
+    if (event.key === "Escape" && this.handleEscape()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     trapFocus(event, event.currentTarget as HTMLElement);
   }
 

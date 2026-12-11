@@ -4882,3 +4882,25 @@ def test_carrier_return_is_left_alone(
         _message("info@ctt.pt", RETURN_SUBJECT), text="A sua devolução foi registada."
     )
     assert parse_message(message, _verdict(message), tz) is expected
+
+
+def test_no_parsers_pickup_point_holds_a_code() -> None:
+    """Whichever parser read a pickup point, its name leaves without a code."""
+    result = ParseResult(
+        parser="amazon",
+        kind=MailKind.READY_FOR_PICKUP,
+        shipments=[
+            ParsedShipment(
+                pickup_point="Amazon Locker Sol PIN 4829", pickup_code="4829"
+            ),
+            ParsedShipment(pickup_point="PIN 4829"),
+            ParsedShipment(),
+        ],
+    )
+    cleaned = parsers._points_without_codes(result)
+    assert [(s.pickup_point, s.pickup_code) for s in cleaned.shipments] == [
+        ("Amazon Locker Sol", "4829"),
+        (None, None),
+        (None, None),
+    ]
+    assert result.shipments[0].pickup_point == "Amazon Locker Sol PIN 4829"
