@@ -1722,6 +1722,10 @@ def _new_day() -> dict[str, Any]:
         # The parcels merged into another today whose notifications a device
         # still has to clear.
         "clear": {},
+        # Each parcel a muted shop or carrier took off a device today, with
+        # the status its notification had told: once unmuted, the parcel's
+        # notification comes back quietly.
+        "muted": {},
         # Each parcel's news status (":later" once it moved to a later day),
         # when it left the statuses it held, and whether news is now quiet.
         "held": {},
@@ -1888,6 +1892,7 @@ def _sanitize_day(raw: Mapping[str, Any]) -> dict[str, Any]:
                     day["told"].setdefault(device_id, {}).update(record["shown"])
     day["alias"] = _statuses_by_device(raw.get("alias"))
     day["clear"] = _ids_by_device(raw.get("clear"))
+    day["muted"] = _statuses_by_device(raw.get("muted"))
     day["held"] = _sanitize_held(raw.get("held"))
     return day
 
@@ -2842,6 +2847,7 @@ class Notifier:
             return
         if day["clear"].get(device_id):
             await self._async_clear(ctx, day, device)
+        await self._async_take_off_muted(ctx, day, device, parcels)
         pickups = self._device_returns(day, returns, device)
         if device.kind is DeviceKind.IPHONE:
             await self._async_live_device(ctx, day, device, parcels, pickups)
@@ -2869,6 +2875,40 @@ class Notifier:
                 self._retry(ctx.now)
         if not pending:
             del day["clear"][device.device_id]
+
+    async def _async_take_off_muted(
+        self,
+        ctx: _Context,
+        day: dict[str, Any],
+        device: _Device,
+        parcels: dict[str, Parcel],
+    ) -> None:
+        """Take the notifications of muted parcels off a device.
+
+        A muted shop's or carrier's parcel ends its iPhone activity as it
+        leaves the board; its notification goes too, on iPads, Android phones
+        and iPhones alike. Once unmuted, its notification comes back quietly
+        (see _async_notify_key).
+        """
+        notified = day["notified"].get(device.device_id, {})
+        for parcel_id, status in list(notified.items()):
+            parcel = parcels.get(parcel_id)
+            if parcel is None or not ctx.options.muting.mutes(parcel.state):
+                continue
+            owner = _tag_owner(day, device.device_id, parcel_id)
+            tag = (
+                _news_tag(owner)
+                if device.kind is DeviceKind.IPHONE
+                else _parcel_tag(owner)
+            )
+            result = await self._async_send(
+                device.service, device.kind, _end_payload(tag)
+            )
+            if result is _Result.SENT:
+                del notified[parcel_id]
+                day["muted"].setdefault(device.device_id, {})[parcel_id] = status
+            elif result is _Result.FAILED:
+                self._retry(ctx.now)
 
     def _merged_news(self, parcel: Parcel, device_id: str) -> bool:
         """Return whether a device was told of a parcel's news before a merge.
@@ -3667,15 +3707,18 @@ class Notifier:
         unless it's the first the device hears of the parcel today, and so
         does news taking back a delivery the device was told of: it replaces
         that notification (see _undone). So does news the device was told of
-        a parcel merged into this one today (see _handover), and news it was
-        told of this one, sent again.
+        a parcel merged into this one today (see _handover), news it was
+        told of this one, sent again, and the parcel's news once it's unmuted:
+        what it held while muted isn't news (see _async_take_off_muted).
         """
         notified = day["notified"].get(device.device_id, {})
+        muted = day["muted"].get(device.device_id, {})
         quiet = (
             (parcel.id in self._flipping and _told(day, device.device_id, parcel.id))
             or _undone(day, device.device_id, parcel)
             or self._merged_news(parcel, device.device_id)
             or notified.get(parcel.id) == parcel.state.status.value
+            or parcel.id in muted
         )
         payload = _key_payload(content, tag, device.kind, quiet=quiet)
         result = await self._async_send(device.service, device.kind, payload)
@@ -3683,6 +3726,7 @@ class Notifier:
             day["notified"].setdefault(device.device_id, {})[parcel.id] = (
                 parcel.state.status.value
             )
+            muted.pop(parcel.id, None)
             self._up_to_date(parcel.id, device.device_id)
             self._resend.get(device.device_id, set()).discard(parcel.id)
             return True

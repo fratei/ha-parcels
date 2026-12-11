@@ -14,7 +14,7 @@ from typing import Any
 
 from homeassistant.util import dt as dt_util
 
-from .attention import window_missed
+from .attention import delayed_without_day, window_missed
 from .const import CARRIER_NAMES, TERMINAL_STATUSES, ParcelStatus
 from .models import (
     Parcel,
@@ -306,11 +306,16 @@ def next_delivery(
     Private parcels aren't named anywhere, so they don't count. Neither do
     late parcels nor estimates (see :mod:`.estimates`): only a day a source
     gave. At ``now``, a parcel that missed today's delivery window is like a
-    late one (see :func:`.attention.window_missed`).
+    late one (see :func:`.attention.window_missed`), and so is one delayed
+    without a new day (see :func:`.attention.delayed_without_day`).
     """
     found: list[tuple[date, time, str, str, Parcel, Eta | None]] = []
     for parcel in parcels:
-        if parcel.private or (now is not None and window_missed(parcel.state, now)):
+        if (
+            parcel.private
+            or delayed_without_day(parcel.state)
+            or (now is not None and window_missed(parcel.state, now))
+        ):
             continue
         expected = _expected(parcel.state, today)
         if expected is None:

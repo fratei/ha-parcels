@@ -215,6 +215,18 @@ def activity(
     return {"title": title, "message": message, "data": data}
 
 
+def logged(caplog: pytest.LogCaptureFixture) -> str:
+    """Return what was logged, without asyncio's notes on slow tasks.
+
+    Their names are numbers, which a PIN can match.
+    """
+    return "\n".join(
+        caplog.handler.format(record)
+        for record in caplog.records
+        if record.name != "asyncio"
+    )
+
+
 def end(tag: str) -> dict[str, Any]:
     """Return the payload that ends a Live Activity."""
     return {"message": END, "data": {"tag": tag}}
@@ -875,6 +887,53 @@ async def test_muted_shops_and_carriers_notify_no_one(
     env.changed()
     await env.settle()
     assert summary(iphone.take()) == [(tag_of(gls), END)]
+
+
+async def test_muting_takes_a_parcels_notification_off(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """Muting a parcel takes its notification off iPads and Android phones too.
+
+    Once unmuted, also after a restart, it comes back quietly: what it got
+    while muted isn't news.
+    """
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Alex Pixel", ALEX, "android")
+    entry = env.hub()
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="gls")
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    assert (
+        summary(ipad.take())
+        == summary(pixel.take())
+        == [(tag_of(parcel), f"Out for delivery{SEP}GLS")]
+    )
+
+    muted = {**entry.options, CONF_MUTED_CARRIERS: ["gls"]}
+    hass.config_entries.async_update_entry(entry, options=muted)
+    env.changed()
+    await env.settle()
+    assert ipad.take() == pixel.take() == [end(tag_of(parcel))]
+
+    await env.goto(at(10))
+    env.change(parcel, S.DELIVERED, when=at(10))
+    await env.settle()
+    await env.restart()
+    assert ipad.take() == pixel.take() == []
+
+    unmuted = {key: value for key, value in muted.items() if key != CONF_MUTED_CARRIERS}
+    hass.config_entries.async_update_entry(entry, options=unmuted)
+    env.changed()
+    await env.settle()
+    [restored] = ipad.take()
+    [android] = pixel.take()
+    assert (
+        restored["message"] == android["message"] == f"Delivered \u2713 10:00{SEP}GLS"
+    )
+    assert restored["data"]["push"] == {"interruption-level": "passive"}
+    assert android["data"]["alert_once"] is True
 
 
 async def test_a_delay_without_a_day_drops_the_window(env: Env) -> None:
@@ -6829,7 +6888,7 @@ async def test_pin_leaves_no_trace(
     assert events
     for event in events:
         assert "4826" not in json.dumps(event.as_dict(), default=str)
-    assert "4826" not in caplog.text
+    assert "4826" not in logged(caplog)
     # Fingerprints are keyed hashes, which can't be checked against guesses.
     stored = json.dumps(env.host.data.engine)
     assert "4826" not in re.sub(r'"[0-9a-f]{16}"', '""', stored)
@@ -6871,7 +6930,7 @@ async def test_pin_fails_closed(
         phone.error = HomeAssistantError("PIN 4826")
     await env.goto(at(8, 10))
     assert phone.take() == []
-    assert "4826" not in caplog.text
+    assert "4826" not in logged(caplog)
     if fault == "error":
         assert "Notifying a device (iphone) failed: HomeAssistantError" in caplog.text
 

@@ -4,16 +4,25 @@
 
 - a last day: "Free returns until 30 December", "Pode devolver até
   30/12", "Rückgabe bis 30.12.2026", "Retour possible jusqu'au 30/12",
-  "Reso gratuito entro il 30/12", "Retourneren kan tot 30-12-2026";
+  "Reso gratuito entro il 30/12", "Restituisci: idoneo fino al 30/12",
+  "Retourneren kan tot 30-12-2026", "can be returned until 30 December";
 - or a number of days, counted from the delivery: "You have 30 days to
   return it", "30 dias para devolver", "30 Tage Rückgaberecht", "Retour
-  sous 30 jours", "Reso entro 30 giorni", "30 dagen bedenktijd".
+  sous 30 jours", "Reso entro 30 giorni", "30 dagen bedenktijd", or
+  labelled: "Return period: 30 days", "Plazo de devolución: 30 días",
+  "Rückgabefrist: 30 Tage", "Délai de retour : 30 jours".
 
 A refund's or a pickup point's deadline isn't a return window ("Refunds
-within 14 days", "returned to the sender if not collected by 30/12"), and
-neither is a date before the e-mail's day or more than ``MAX_RETURN_DAYS``
-after it, nor a number of days outside ``MIN_DAYS``..``MAX_DAYS``. Never
-raises.
+within 14 days", "returned to the sender if not collected by 30/12"), nor
+is a parcel's return to its sender ("the courier will return it to the
+sender by 20 December"), a returns label's validity ("Your return label
+is valid until 20 December"), a duration ("Return shipping takes up to
+10 days"), a pickup's ("If you don't pick it up within 7 days, we'll send
+it back"), a refund of the money ("Devolvemos o valor em 14 dias") or a
+delivery's deadline after the return word ("Free returns and delivery by
+24 December"). Neither is a date before the e-mail's day or more than
+``MAX_RETURN_DAYS`` after it, nor a number of days outside
+``MIN_DAYS``..``MAX_DAYS``. Never raises.
 """
 
 from __future__ import annotations
@@ -38,14 +47,15 @@ BEFORE_CHARS = 80
 
 # A return word, then within a few words what makes a last day of it.
 _RETURN = (
-    r"(?:returns?|return it|send (?:it )?back|devol\w*|devolve-?\w*"
+    r"(?:return(?:s|ed|able)?|return it|send (?:it )?back|devol\w*|devolve-?\w*"
     r"|ruckgabe\w*|rucksend\w*|zurucksend\w*|zuruckgeb\w*|zuruck\w*"
     r"|retour\w*|retourner\w*|renvoy\w*|restitu\w*|reso|resi)"
 )
 _RETURN_BY_RE = re.compile(
     r"(?<![a-z])" + _RETURN + r"(?:\W+[\w'-]+){0,5}?\W+"
     r"(?:by|until|till|through|before|ate|hasta|antes de|bis|spatestens"
-    r"|jusqu'?(?:au|a)?|avant(?: le)?|entro(?: il)?|tot(?: en met)?|uiterlijk"
+    r"|jusqu'?(?:au|a)?|avant(?: le)?|entro(?: il)?|fino (?:al|alle|a)|tot(?: en met)?"
+    r"|uiterlijk"
     r"|deadline|prazo|plazo|frist|termijn|date limite|termine|closes|ends)"
     r"(?:\W+[\w'-]+){0,2}?\W*$"
 )
@@ -54,11 +64,25 @@ _NOT_RETURN_RE = re.compile(
     r"(?<![a-z])(?:refund\w*|reembols\w*|erstatt\w*|rembours\w*|rimbors\w*"
     r"|terugbetal\w*|returned to|devolvid[oa] ao|devuelto al|zuruckgesendet"
     r"|retourne a|restituito al|teruggestuurd|if not collected|se nao for levantad"
+    r"|to (?:the )?sender|ao remetente|al remitente|an den absender"
+    r"|a l\W?expediteur|al mittente|naar de afzender"
+    r"|\w*(?:label|etiqueta|etikett|etiquette|etichetta)\w*(?:\W+[\w'-]+){0,4}?\W+"
+    r"(?:valid|gultig|valable|geldig)\w*"
+    r"|takes|taking|demora\w*|tarda\w*|dauer\w*|prend\w*|richied\w*|duur\w*"
+    r"|pick(?:ed)? (?:it |them )?up|importe|dinero|dinheiro|montante|valor"
+    r"|res[oa]\W+(?:disponibil\w*|not[oa]|possibil\w*)"
     r"|si no se recoge|nicht abgeholt|non retire|non ritirat|niet opgehaald"
     r"|collect|levant|recog|abhol|ritir|ophal|afhal"
     r"|process\w*|tratamos|procesa\w*|bearbeit\w*|traitons|elabor\w*|verwerk\w*)"
 )
 _DAYS = r"(\d{1,3})\s*-?\s*(?:days?|dias?|tage[ns]?|jours?|giorni|dagen)"
+# A delivery or its shipping between a return word and its deadline: "Free
+# returns and delivery by 24 December", "Rücksendung und Lieferung bis".
+_SHIPPING_RE = re.compile(
+    r"(?<![a-z])(?:deliver\w*|shipping|shipped|dispatch\w*|entrega\w*|envio\w*"
+    r"|liefer\w*|zustell\w*|versand\w*|livraison\w*|livr\w*|consegn\w*|spedizion\w*"
+    r"|levering\w*|bezorg\w*)"
+)
 _DAYS_RES = (
     # "30 days to return", "30 Tage Rückgaberecht", "30 dagen bedenktijd".
     re.compile(
@@ -73,6 +97,15 @@ _DAYS_RES = (
         r"(?<![a-z])" + _RETURN + r"(?:\W+[\w'-]+){0,5}?\W+"
         r"(?:within|in|em|en|dentro de|durante|innerhalb(?: von)?|binnen|sous|entro"
         r"|nel giro di|up to|ate)\s+(?:de\s+)?" + _DAYS
+    ),
+    # A label: "Return period: 30 days", "Plazo de devolución: 30 días",
+    # "Rückgabefrist: 30 Tage", "Délai de retour : 30 jours".
+    re.compile(
+        r"(?<![a-z])(?:(?:plazo|prazo|delai|termine|periodo|period|termijn)\s+"
+        r"(?:de|di|du|da|del|van|for|of)\s+)?"
+        + _RETURN
+        + r"(?:\s+(?:period|window|policy))?\s*:\s*"
+        + _DAYS
     ),
 )
 
@@ -106,14 +139,22 @@ def _find(
             continue
         line = folded[max(0, start - BEFORE_CHARS) : start].rsplit("\n", 1)[-1]
         sentence = re.split(r"[.!?;]\s", line)[-1]
-        if _RETURN_BY_RE.search(sentence) and not _NOT_RETURN_RE.search(sentence):
+        match = _RETURN_BY_RE.search(sentence)
+        if (
+            match is not None
+            and not _NOT_RETURN_RE.search(sentence)
+            and not _SHIPPING_RE.search(sentence, match.start())
+        ):
             return ReturnWindow(until=found.end)
     plain = fold(text)
     for sentence in re.split(r"[.!?;\n]+", plain):
         if _NOT_RETURN_RE.search(sentence):
             continue
         for regex in _DAYS_RES:
-            if (match := regex.search(sentence)) is None:
+            match = regex.search(sentence)
+            if match is None or _SHIPPING_RE.search(
+                sentence, match.start(), match.end()
+            ):
                 continue
             days = int(match.group(1))
             if MIN_DAYS <= days <= MAX_DAYS:

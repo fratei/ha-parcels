@@ -29,6 +29,7 @@ from custom_components.parcels.summary import return_deadline
 S = ParcelStatus
 NOW = datetime(2026, 12, 10, 11, 0, tzinfo=UTC)
 DAY = date(2026, 12, 10)
+OCTOBER = datetime(2026, 10, 10, 11, 0, tzinfo=UTC)
 
 
 def delivered(
@@ -42,8 +43,9 @@ def delivered(
     status: ParcelStatus = S.DELIVERED,
     inferred: bool = False,
     private: bool = False,
+    ordered: datetime | None = None,
 ) -> Parcel:
-    """Return a parcel from one e-mail, delivered at ``at``."""
+    """Return a parcel from one e-mail, delivered at ``at``, maybe ordered before."""
     parcel = Parcel(id=parcel_id, created=at, updated=at, private=private)
     origin_id = f"{parcel_id}-o1"
     parcel.origins[origin_id] = Origin(
@@ -56,6 +58,12 @@ def delivered(
         return_by=return_by,
         return_days=return_days,
     )
+    if ordered is not None:
+        parcel.events.append(
+            ParcelEvent(
+                time=ordered, source=Source.PARSER, origin=origin_id, status=S.ORDERED
+            )
+        )
     parcel.events.append(
         ParcelEvent(
             time=at,
@@ -69,13 +77,63 @@ def delivered(
     return parcel
 
 
+def entered(parcel: Parcel, at: datetime) -> Parcel:
+    """Return a parcel with an entry the user made at ``at``."""
+    parcel.origins["manual"] = Origin(id="manual", source=Source.MANUAL, time=at)
+    return parcel
+
+
 @pytest.mark.parametrize(
     ("parcel", "window"),
     [
         (delivered(), ReturnWindow(date(2026, 12, 24), True, False, DAY)),
         (
+            delivered("Amazon.es", at=OCTOBER),
+            ReturnWindow(date(2026, 11, 9), True, False, OCTOBER.date()),
+        ),
+        (
             delivered("Amazon.es"),
+            ReturnWindow(date(2027, 1, 31), True, False, DAY),
+        ),
+        (
+            delivered("Amazon.es", ordered=datetime(2026, 10, 31, 22, 0, tzinfo=UTC)),
             ReturnWindow(date(2027, 1, 9), True, False, DAY),
+        ),
+        (
+            delivered(
+                "Amazon",
+                at=datetime(2027, 1, 12, 11, 0, tzinfo=UTC),
+                ordered=datetime(2026, 12, 25, 9, 0, tzinfo=UTC),
+            ),
+            ReturnWindow(date(2027, 2, 11), True, False, date(2027, 1, 12)),
+        ),
+        (
+            delivered(
+                "Amazon",
+                at=datetime(2026, 12, 29, 11, 0, tzinfo=UTC),
+                ordered=datetime(2026, 12, 26, 9, 0, tzinfo=UTC),
+            ),
+            ReturnWindow(date(2027, 1, 28), True, False, date(2026, 12, 29)),
+        ),
+        (
+            delivered("Leroy Merlin", ordered=datetime(2026, 12, 1, 9, 0, tzinfo=UTC)),
+            ReturnWindow(date(2027, 3, 11), True, False, DAY),
+        ),
+        (
+            delivered("Leroy Merlin"),
+            ReturnWindow(date(2027, 3, 18), True, False, DAY),
+        ),
+        (
+            entered(delivered("Leroy Merlin"), datetime(2026, 11, 1, 9, 0, tzinfo=UTC)),
+            ReturnWindow(date(2027, 3, 18), True, False, DAY),
+        ),
+        (
+            delivered("Amazon", at=datetime(2026, 12, 27, 11, 0, tzinfo=UTC)),
+            ReturnWindow(date(2027, 1, 31), True, False, date(2026, 12, 27)),
+        ),
+        (
+            delivered("Leroy Merlin", ordered=datetime(2026, 6, 1, 9, 0, tzinfo=UTC)),
+            ReturnWindow(date(2026, 12, 24), True, False, DAY),
         ),
         (
             delivered("Vinted"),
@@ -100,6 +158,15 @@ def delivered(
     ids=[
         "typical",
         "amazon",
+        "amazon-christmas",
+        "amazon-ordered-before-november",
+        "amazon-christmas-delivered-late",
+        "amazon-ordered-after-christmas",
+        "leroy-merlin",
+        "leroy-merlin-no-order",
+        "leroy-merlin-entered-by-hand",
+        "amazon-christmas-shipped-before-26",
+        "leroy-merlin-eu-minimum",
         "vinted",
         "vinted-go",
         "e-mail-day",
@@ -110,7 +177,13 @@ def delivered(
     ],
 )
 def test_return_window(parcel: Parcel, window: ReturnWindow | None) -> None:
-    """The shop's e-mail decides; else a typical window for the shop."""
+    """The shop's e-mail decides; else a typical window for the shop.
+
+    Leroy Merlin's counts from the purchase, and Amazon's Christmas returns
+    run until 31 January for what was bought from 1 November to 25
+    December: the order's day, else the earliest e-mail's, not the user's
+    entries. None ends before the EU's 14 days from the delivery.
+    """
     assert return_window(parcel) == window
 
 

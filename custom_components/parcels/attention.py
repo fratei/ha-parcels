@@ -205,6 +205,19 @@ def window_missed(state: ParcelState, now: datetime) -> bool:
     return _window_missed(state, now, local_date(now)) is not None
 
 
+def delayed_without_day(state: ParcelState) -> bool:
+    """Return True when a parcel's newest news is a delay notice without a new day.
+
+    The day it was expected is the one the delay put off: the next-delivery
+    sensor no longer counts it, as for a late parcel.
+    """
+    entries = [
+        entry for entry in state.timeline if entry.accepted and not entry.inferred
+    ]
+    newest = max(entries, key=lambda entry: entry.time, default=None)
+    return newest is not None and newest.kind is MailKind.DELAYED and newest.eta is None
+
+
 def _late(state: ParcelState, today: date) -> Concern | None:
     eta = state.eta
     if eta is not None:

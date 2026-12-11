@@ -36,7 +36,9 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.parcels.ai_worker import STAT_KEYS
 from custom_components.parcels.const import (
+    CONF_HEADS_UP,
     CONF_INTERVAL_MINUTES,
+    CONF_NOTIFY_PERSONS,
     DOMAIN,
     PERSISTENT_NOTIFICATION_ID,
     MailKind,
@@ -50,6 +52,7 @@ from custom_components.parcels.mail.errors import (
     MailServerError,
 )
 from custom_components.parcels.models import Parcel, ParcelsData
+from custom_components.parcels.notices import TAG as HEADS_UP_TAG
 from custom_components.parcels.notifier import DEBOUNCE_COOLDOWN
 from custom_components.parcels.parsers.base import Eta
 
@@ -62,6 +65,7 @@ from .common import (
     patch_mail_clients,
 )
 from .factories import contribution
+from .test_notifier import ALEX, Env, Phone
 
 FIXTURES = (
     "carriers/dpd_predict_pt.eml",
@@ -360,6 +364,44 @@ async def test_return_deadline(
         "count": 1,
     }
     assert state.attributes["parcel"]["tracking_number"] == DELIVERED
+
+
+async def test_live_activities_switch_wakes_the_heads_up(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, client: FakeMailClient
+) -> None:
+    """Turned back on after the heads-up time, the switch sends it at once.
+
+    YOOX's parcel is expected tomorrow, and nothing else changes: without the
+    switch, the heads-up would wait for news of a parcel.
+    """
+    env = Env(hass, freezer)
+    phone = env.phone("Alex iPhone", ALEX)
+    add_hub(hass, **{CONF_NOTIFY_PERSONS: [ALEX], CONF_HEADS_UP: True})
+    add_mailbox(hass, **DAILY_CHECKS)
+    with patch_mail_clients(client):
+        await async_setup_parcels(hass)
+        await hass.services.async_call(
+            "switch", "turn_off", {ATTR_ENTITY_ID: SWITCHES[0]}, blocking=True
+        )
+        await async_move_to(hass, freezer, "2026-11-17 19:00:00+00:00")
+        await async_settle(hass, freezer)
+        assert heads_up(phone) == []
+
+        await async_move_to(hass, freezer, "2026-11-17 19:05:00+00:00")
+        await hass.services.async_call(
+            "switch", "turn_on", {ATTR_ENTITY_ID: SWITCHES[0]}, blocking=True
+        )
+        await async_settle(hass, freezer)
+        assert heads_up(phone) == ["Yoox 09:00\u201312:00 is expected tomorrow."]
+
+
+def heads_up(phone: Phone) -> list[str]:
+    """Return the heads-up texts a phone got, and forget its notifications."""
+    return [
+        payload["message"]
+        for payload in phone.take_all()
+        if payload.get("data", {}).get("tag") == HEADS_UP_TAG
+    ]
 
 
 async def test_next_delivery_lists_not_recorded(

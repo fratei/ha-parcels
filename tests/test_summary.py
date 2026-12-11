@@ -9,7 +9,7 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 import pytest
 
-from custom_components.parcels.const import ParcelStatus
+from custom_components.parcels.const import MailKind, ParcelStatus
 from custom_components.parcels.models import (
     Origin,
     Parcel,
@@ -531,6 +531,39 @@ def test_next_delivery_leaves_a_missed_window_out() -> None:
     found = next_delivery([missed, later], TODAY, nov(17, 14, 30))
     assert found is not None
     assert (found.parcel.id, found.text) == ("later", "Later, tomorrow")
+
+
+def test_next_delivery_leaves_a_parcel_delayed_without_a_day_out() -> None:
+    """A delay without a new day puts off the day it was expected: like late.
+
+    One that gives a new day counts on that day.
+    """
+
+    def delayed(eta: Eta | None) -> Parcel:
+        parcel = expected("delayed", Eta(TODAY, TODAY, time(13), time(14)))
+        parcel.events.append(
+            ParcelEvent(
+                time=nov(17, 9),
+                source=Source.PARSER,
+                origin="o1",
+                status=S.IN_TRANSIT,
+                kind=MailKind.DELAYED,
+                eta=eta,
+            )
+        )
+        return parcel
+
+    later = expected("later", Eta(day(18), day(18)))
+    found = next_delivery([delayed(None), later], TODAY, nov(17, 10))
+    assert found is not None
+    assert found.parcel.id == "later"
+    assert next_delivery([delayed(None)], TODAY) is None
+    found = next_delivery([delayed(Eta(day(19), day(19))), later], TODAY)
+    assert found is not None
+    assert found.parcel.id == "later"
+    found = next_delivery([delayed(Eta(TODAY, TODAY))], TODAY)
+    assert found is not None
+    assert found.parcel.id == "delayed"
 
 
 def test_next_delivery_leaves_private_parcels_out() -> None:

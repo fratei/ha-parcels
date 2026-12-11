@@ -911,11 +911,23 @@ def test_a_deadline_or_an_agent_label_is_to_come(line: str) -> None:
         "Your parcel {n} was delivered by 3 December.",
         "Ihre Sendung {n} wurde heute um 14:32 Uhr an Ihre Adresse in Lissabon"
         " zugestellt.",
+        "Parcel: {n}\nDelivered by: DPD at 14:32",
+        "Parcel: {n}\nDelivered by: DPD\nDate: 04.12.2026, 14:32",
+        "Parcel: {n}\nDelivered by: DPD\nDelivery date: 04/12/2026\nDelivery time: 14:32",
+        "Waybill: {n}\nDelivered by: DHL Express\nSigned by: ALEX",
+        "Waybill: {n}\nDelivered by: DHL Express\nReceived by: Alex",
+        "Parcel: {n}\nDelivered by: Sam (driver)\nTime: 14:32",
+        "Sendung: {n}\nZugestellt von: DHL\nEmpfangen von: Alex",
+        "Sendung: {n}\nZugestellt von: DPD\nDatum: 04.12.2026 14:32 Uhr",
+        "Encomenda: {n}\nEntregue por: DPD\nData de entrega: 04/12/2026 14:32",
+        "Envío: {n}\nEntregado por: SEUR\nFecha: 04/12/2026\nHora: 14:32",
     ],
 )
 def test_a_dated_or_told_delivery_with_by_is_a_delivery(line: str) -> None:
     """A label of who delivered, dated or under a delivery, a clock after
-    "até", a past date and a delivery to an address in a town stay deliveries.
+    "até", a past date and a delivery to an address in a town stay deliveries,
+    and so does a "Delivered by:" label among labels of a delivery: a date on
+    or before the e-mail's, a time, a recipient or nothing more.
     """
     message = _dhl_notice(line.format(n=INTERNATIONAL))
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")

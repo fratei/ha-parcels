@@ -528,8 +528,8 @@ describe("a return window", () => {
     });
     const html = renderText(withToday(dialog(parcel))._renderView(parcel));
     assert.match(html, /<dt>Return by<\/dt><dd>Mon, Mar 18, 2030 · 12 days left/);
-    assert.match(html, /data-return-hint>Typical for this shop, from the delivery; its own terms decide\.</);
-    assert.match(html, /Remind me 2 days before the return window closes/);
+    assert.match(html, /data-return-hint>Typical for this shop; its own terms decide\.</);
+    assert.match(html, /Remind everyone 2 days before the return window closes/);
 
     const told = makeParcel({
       ...delivered,
@@ -548,7 +548,7 @@ describe("a return window", () => {
     });
     const html = renderText(withToday(dialog(parcel))._renderView(parcel));
     assert.match(html, /<dt>Report a problem by<\/dt><dd>Wed, Mar 6, 2030 · last day/);
-    assert.match(html, /Remind me before the last day to report a problem/);
+    assert.match(html, /Remind everyone before the last day to report a problem/);
   });
 
   test("its reminder switch turns the reminder on", async () => {
@@ -570,13 +570,13 @@ describe("a return window", () => {
   });
 
   test("isn't there without a window, nor for someone else's private parcel", () => {
-    assert.doesNotMatch(renderText(dialog()._renderView(MARKED)), /Return by|Remind me/);
+    assert.doesNotMatch(renderText(dialog()._renderView(MARKED)), /Return by|Remind everyone/);
     const hidden = makeParcel({
       ...delivered,
       restricted: true,
       return_window: { last_day: "2030-03-18", typical: true, report: false },
     });
-    assert.doesNotMatch(renderText(dialog(hidden)._renderView(hidden)), /Return by|Remind me/);
+    assert.doesNotMatch(renderText(dialog(hidden)._renderView(hidden)), /Return by|Remind everyone/);
   });
 });
 

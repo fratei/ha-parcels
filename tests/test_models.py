@@ -2286,6 +2286,38 @@ def test_typed_times_that_cant_be_read_are_left_out() -> None:
     assert Origin.from_dict(stored).typed_status == {}
 
 
+@pytest.mark.parametrize(
+    ("stored", "loaded"),
+    [
+        ({"return_days": 30}, (None, 30)),
+        ({"return_days": 7}, (None, 7)),
+        ({"return_days": 365}, (None, 365)),
+        ({"return_days": 6}, (None, None)),
+        ({"return_days": 366}, (None, None)),
+        ({"return_days": 3_000_000}, (None, None)),
+        ({"return_days": True}, (None, None)),
+        ({"return_days": "30"}, (None, None)),
+        ({"return_by": "2026-11-03"}, (date(2026, 11, 3), None)),
+        ({"return_by": "2027-03-02"}, (date(2027, 3, 2), None)),
+        ({"return_by": "2026-11-02"}, (None, None)),
+        ({"return_by": "2027-03-03"}, (None, None)),
+        ({"return_by": "9999-12-31"}, (None, None)),
+        ({"return_by": "soon"}, (None, None)),
+    ],
+)
+def test_return_terms_load_within_what_an_e_mail_gives(
+    stored: dict[str, object], loaded: tuple[date | None, int | None]
+) -> None:
+    """A stored last day or number of days loads only as an e-mail could give it.
+
+    The e-mail is of 2 November: a last day after it and at most 120 days
+    later, and 7 to 365 days. Others would break every return window.
+    """
+    data = {**_origin().as_dict(), **stored}
+    origin = Origin.from_dict(data)
+    assert (origin.return_by, origin.return_days) == loaded
+
+
 def test_failed_emails_keep_their_tries() -> None:
     """An e-mail that failed keeps its count of tries and its next try."""
     record = MessageRecord(

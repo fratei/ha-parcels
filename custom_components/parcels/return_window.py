@@ -6,8 +6,13 @@ The last day to return a parcel counts from its delivery day:
   returns until 30 December") or a number of days ("You have 30 days to
   return it"), read by :mod:`.parsers.return_window`;
 - else a typical window for the shop, marked typical: 30 days at Amazon,
-  14 days elsewhere, the EU's minimum for buying online. The shop's own
-  terms win; Parcels shows typical values, not advice;
+  14 days elsewhere, the EU's minimum for buying online. Leroy Merlin's
+  counts from the purchase: 100 days. Amazon's Christmas returns take what
+  was bought from 1 November to 25 December until 31 January, or its 30
+  days when they end later. The purchase is the order's day, else the day
+  of the parcel's earliest e-mail or tracker news, and no window ends
+  before the EU's 14 days from the delivery. The shop's own terms win; Parcels shows typical values, not
+  advice;
 - a Vinted purchase has no return window but a last day to report a
   problem with the item: 2 days after its delivery.
 
@@ -28,9 +33,11 @@ from datetime import date, datetime, timedelta
 from typing import Any, Final
 
 from .const import ParcelStatus
+from .dedup import ordered_at
 from .models import (
     Parcel,
     ParcelsData,
+    Source,
     dt_from_str,
     dt_to_str,
     local_date,
@@ -41,6 +48,18 @@ S = ParcelStatus
 
 TYPICAL_DAYS: Final = 14
 TYPICAL_DAYS_BY_SHOP: Final[dict[str, int]] = {"amazon": 30}
+# Shops whose typical window counts from the purchase, not the delivery:
+# Leroy Merlin takes returns "até 100 dias após a sua compra".
+TYPICAL_DAYS_FROM_PURCHASE: Final[dict[str, int]] = {"leroymerlin": 100}
+# Amazon's Christmas returns: bought from 1 November to 25 December, an item
+# can be returned until 31 January, or for its usual days after its delivery
+# when they end later. Some Amazon stores give longer in some years
+# (Amazon.es in 2026: bought until 6 January, returned until 6 February),
+# so the 31st, which they all give, is used for every store.
+HOLIDAY_SHOPS: Final = frozenset({"amazon"})
+HOLIDAY_FIRST: Final = (11, 1)
+HOLIDAY_LAST: Final = (12, 25)
+HOLIDAY_RETURN_BY: Final = (1, 31)
 # A marketplace's days to report a problem with an item, from its delivery,
 # and its name. Vinted is no parcel's shop (see derive_state): its e-mails,
 # its sender or its own carrier tell the parcel was bought there.
@@ -95,10 +114,43 @@ def return_window(parcel: Parcel) -> ReturnWindow | None:
             delivered=day,
             marketplace=MARKETPLACE_NAMES.get(shop),
         )
-    days = TYPICAL_DAYS_BY_SHOP.get(shop, TYPICAL_DAYS)
     return ReturnWindow(
-        day + timedelta(days=days), typical=True, report=False, delivered=day
+        _typical_last_day(parcel, shop, day),
+        typical=True,
+        report=False,
+        delivered=day,
     )
+
+
+def _typical_last_day(parcel: Parcel, shop: str, delivered: date) -> date:
+    """Return the last day of a shop's typical window for a delivered parcel."""
+    last = delivered + timedelta(days=TYPICAL_DAYS_BY_SHOP.get(shop, TYPICAL_DAYS))
+    bought = _purchase_day(parcel, delivered)
+    if (days := TYPICAL_DAYS_FROM_PURCHASE.get(shop)) is not None:
+        last = max(bought + timedelta(days=days), last)
+    elif shop in HOLIDAY_SHOPS and date(bought.year, *HOLIDAY_FIRST) <= bought <= date(
+        bought.year, *HOLIDAY_LAST
+    ):
+        last = max(date(bought.year + 1, *HOLIDAY_RETURN_BY), last)
+    return last
+
+
+def _purchase_day(parcel: Parcel, delivered: date) -> date:
+    """Return the day a delivered parcel was bought, as near as Parcels knows.
+
+    Its order's day; else the day of its earliest e-mail or tracker news,
+    which can't come before the purchase; never after its delivery. The
+    user's own entries don't count.
+    """
+    bought = ordered_at(parcel) or min(
+        (
+            origin.time
+            for origin in parcel.origins.values()
+            if origin.source is not Source.MANUAL
+        ),
+        default=None,
+    )
+    return delivered if bought is None else min(local_date(bought), delivered)
 
 
 def _marketplace(parcel: Parcel) -> str:

@@ -838,7 +838,7 @@ entry.
 | Alerts for parcels that need attention | off | A phone notification when a parcel is late, has had no news for some working days, missed its delivery window or is delayed: once per change, between the start time and the cut-off, while phone notifications are on. Private parcels alert their owners only. See [Needs attention](#needs-attention). |
 | Heads-up the evening before | off | A phone notification the evening before a delivery: "Arriving tomorrow: Zalando 09:00–12:00 and Amazon (2) are expected tomorrow." See [Heads-up the evening before](#heads-up-the-evening-before). |
 | Heads-up time | 19:00 | When the heads-up goes. Between the start time and the cut-off; shown while the heads-up is on. |
-| Muted shops | none | These shops' parcels get no Live Activities, phone notifications, alerts, heads-up or reminders to add a tracking number. Lists the shops of your parcels; you can type others. See [Muted shops and carriers](#muted-shops-and-carriers). |
+| Muted shops | none | These shops' parcels start no Live Activity and send no phone notification, alert, heads-up or reminder to add a tracking number; their return pickups and return reminders still notify. Lists the shops of your parcels; you can type others. See [Muted shops and carriers](#muted-shops-and-carriers). |
 | Muted carriers | none | The same for the parcels of these carriers. |
 | Live status from 17TRACK | on | Has effect only when the 17TRACK integration is set up. See [17TRACK](#17track). |
 | Parcel app API key | none | Turns on the [Parcel app](#parcel-app) source; needs Parcel Premium. The Parcel app options below show once a key is entered. Clear it to stop using Parcel. |
@@ -1625,7 +1625,8 @@ phones of the people to notify get one notification at the heads-up time,
 - Private parcels count only on their owners' devices, and muted ones not
   at all. Tapping it opens the Parcels page.
 - `switch.parcels_live_activities` turns it off and on, with the other phone
-  notifications.
+  notifications. Turned back on after the heads-up time and before the
+  cut-off, it sends the evening's heads-up at once.
 
 ### Muted shops and carriers
 
@@ -1633,11 +1634,18 @@ Parcels from a shop in **Muted shops**, or carried by a carrier in **Muted
 carriers**, start no Live Activity and send no phone notification, no
 [alert](#needs-attention), no heads-up and no
 [reminder to add a tracking number](#shipped-without-a-tracking-number).
-A Live Activity already running for one ends when you mute it. They still
-show on the Parcels page, in the persistent notification, in the sensors and
-in the calendar, and their return pickups and
-[return reminders](#return-windows) still go. A parcel's shop is the one
-Parcels shows for it; a marketplace seller counts too.
+Muting one ends its Live Activity and takes its notification off iPads,
+Android phones and iPhones. They still show on the Parcels page, in the
+persistent notification, in the sensors and in the calendar, and their
+return pickups and [return reminders](#return-windows) still go. A parcel's
+shop is the one Parcels shows for it; a marketplace seller counts too.
+
+Unmuting brings back what's current, not what the parcel got while muted.
+On iPads and Android phones its notification comes back quietly with its
+latest news, though Android may still sound once: it holds back the sound
+only of a notification that still shows. On iPhones, a parcel of today
+starts its Live Activity again with its usual sound, as iOS can't start one
+silently. An alert comes only for a concern that's still fresh, once.
 
 ## Needs attention
 
@@ -1712,21 +1720,29 @@ has passed:
   "Rücksendung bis zum 12.12.", "Pode devolver até 12 de dezembro"), or its
   number of days ("You have 30 days to return it"), counted from the
   delivery;
-- otherwise a typical window from the delivery: 30 days at Amazon, 14 days
-  elsewhere, the EU's right to withdraw. It says "Typical for this shop,
-  from the delivery; its own terms decide.": some items can't be returned;
+- otherwise a typical window, which says "Typical for this shop; its own
+  terms decide.": 14 days from the delivery, the EU's right to withdraw; 30
+  at Amazon; and 100 days from the purchase at Leroy Merlin. At Amazon, what
+  was bought from 1 November to 25 December can be returned until 31
+  January, or for 30 days after its delivery when that ends later. The
+  purchase is the order's day when Parcels saw the order, else the day of
+  the parcel's first e-mail or tracker news, and no window ends before 14
+  days from the delivery. Some items can't be returned;
 - for Vinted, the 2 days after the delivery to report a problem with the
   item, as "Report a problem by Sat, 12 Dec 2026".
 
 A parcel known only from its carrier, with no shop, has none, and neither
-has a delivery that Parcels only inferred. The **Remind me 2 days before the
-return window closes** switch under it (for Vinted, **Remind me before the
-last day to report a problem**) sends a phone notification at the start time
+has a delivery that Parcels only inferred. The **Remind everyone 2 days
+before the return window closes** switch under it (for Vinted, **Remind
+everyone before the last day to report a problem**) sends a phone
+notification at the start time
 2 days before the last day, or on the delivery day for Vinted, such as
 "Return window: Zalando: the return window closes Sat 12 Dec, in 2 days.";
 when it's turned on later, at the next start time. It goes once,
 to the people to notify who may see the parcel, while
-`switch.parcels_live_activities` is on; muting doesn't stop it. Anyone who
+`switch.parcels_live_activities` is on: one due while the switch is off
+goes when it's turned back on before the cut-off, or else at the next start
+time, up to the last day. Muting doesn't stop it. Anyone who
 can see the parcel can turn it on, also with `parcels.update` and
 `return_reminder: true`.
 
@@ -2198,7 +2214,7 @@ with made-up e-mails before you rely on it.
 | `sensor.parcels_in_transit` | Parcels on their way. |
 | `sensor.parcels_ready_for_pickup` | Parcels waiting at a pickup point or locker. |
 | `sensor.parcels_delivered_today` | Parcels delivered today. |
-| `sensor.parcels_next_delivery` | When the next parcel is expected: its time window's start, or its day's. Its `text` attribute reads like "Example Shop, today 13:00–14:00". After a missed delivery, a parcel counts on its next attempt. Private and late parcels don't count, nor one whose time window today was missed, and neither do estimates. |
+| `sensor.parcels_next_delivery` | When the next parcel is expected: its time window's start, or its day's. Its `text` attribute reads like "Example Shop, today 13:00–14:00". After a missed delivery, a parcel counts on its next attempt. Private and late parcels don't count, nor one whose time window today was missed or that a delay without a new day put off, and neither do estimates. |
 | `sensor.parcels_pickup_deadline` | The last day to collect the parcel whose day comes first, with `days_left`, `pickup_point` and `text`. Private parcels don't count. |
 | `sensor.parcels_return_deadline` | The last day to return the delivered parcel whose [return window](#return-windows) closes first, with `days_left`, `typical`, `report` (Vinted's window to report a problem), `count` and `text`, such as "Zalando, returns until Sat 12 Dec (typical)". Private parcels don't count. |
 | `sensor.parcels_returns_waiting` | Return pickups still to come, with their day, shop and carrier in `returns`; a private one has only its day. |

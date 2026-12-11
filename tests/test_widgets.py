@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import timedelta
+import json
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
@@ -12,11 +13,16 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 import pytest
 
 from custom_components.parcels import widgets
-from custom_components.parcels.const import SIGNAL_DATA_UPDATED, ParcelStatus
+from custom_components.parcels.const import (
+    SIGNAL_DATA_UPDATED,
+    MailKind,
+    ParcelStatus,
+)
+from custom_components.parcels.models import ParcelEvent, Source
 from custom_components.parcels.notifier import Notifier
 from custom_components.parcels.widgets import MIN_INTERVAL, WidgetRefresh
 
-from .test_notifier import ALEX, DAY, Env, Phone, at, on
+from .test_notifier import ALEX, DAY, Env, Phone, at, on, window
 
 RELOAD = [{"message": "update_widgets"}]
 
@@ -85,6 +91,36 @@ async def test_what_the_sensors_dont_show_changes_nothing(world: World) -> None:
     await world.changed()
 
     assert world.take() == [[], [], []]
+
+
+async def test_a_delay_without_a_day_and_a_return_window_change_it(
+    world: World,
+) -> None:
+    """As the sensors show them, the next delivery drops a parcel delayed
+    without a new day, and the soonest return window counts.
+    """
+    host = world.env.host
+    parcel = world.env.parcel(eta=window(13, 14))
+    assert json.loads(widgets.fingerprint(host, at(9)))[4:6] == [  # type: ignore[arg-type]
+        "2026-06-18T13:00:00+01:00",
+        "Amazon, today 13:00\u201314:00",
+    ]
+    parcel.events.append(
+        ParcelEvent(
+            time=at(9),
+            source=Source.PARSER,
+            status=ParcelStatus.IN_TRANSIT,
+            kind=MailKind.DELAYED,
+        )
+    )
+    parcel.touch(at(9))
+    assert json.loads(widgets.fingerprint(host, at(9, 1)))[4:6] == [None, None]  # type: ignore[arg-type]
+
+    world.env.parcel(ParcelStatus.DELIVERED, eta=on(), when=at(8))
+    assert json.loads(widgets.fingerprint(host, at(9, 2)))[-2:] == [  # type: ignore[arg-type]
+        "2026-07-18",
+        "Amazon, returns until Sat 18 Jul (typical)",
+    ]
 
 
 async def test_at_most_every_fifteen_minutes(world: World) -> None:

@@ -1254,6 +1254,50 @@ _DEADLINE_DAY_RE = re.compile(
 )
 # A participle's agent as a label: "Delivered by: DPD", "Livré par : GLS".
 _AGENT_LABEL_RE = re.compile(r"[ \t]*:")
+# How many lines above and below such a label its block may have.
+_LABEL_BLOCK_LINES = 4
+
+
+def _block_lines(s: str, start: int) -> list[tuple[int, int]]:
+    """Return the bounds of the line at ``start`` and its neighbours, up to blank lines."""
+    first = s.rfind("\n", 0, start) + 1
+    last = s.find("\n", start)
+    lines = [(first, len(s) if last < 0 else last)]
+    for _ in range(_LABEL_BLOCK_LINES):
+        end = lines[0][0] - 1
+        if end < 0:
+            break
+        begin = s.rfind("\n", 0, end) + 1
+        if not s[begin:end].strip():
+            break
+        lines.insert(0, (begin, end))
+    for _ in range(_LABEL_BLOCK_LINES):
+        begin = lines[-1][1] + 1
+        if begin > len(s):
+            break
+        end = s.find("\n", begin)
+        end = len(s) if end < 0 else end
+        if not s[begin:end].strip():
+            break
+        lines.append((begin, end))
+    return lines
+
+
+def _labelled_forecast(s: str, start: int, today: date | None) -> bool:
+    """Return True when the labels around a "Delivered by:" label tell a forecast.
+
+    A time window ("Time slot: 10:49 - 11:49"), or a day after the e-mail's
+    ("Delivery day: Monday") with none on or before it. A date on or before
+    it ("Date: 10.12.2026, 14:32"), a time ("Time: 14:32"), a recipient
+    ("Signed by: Alex") or nothing more tell a delivery.
+    """
+    lines = _block_lines(s, start)
+    for begin, end in lines:
+        window = parse_time_window(s[begin:end])
+        if window is not None and window[0] and window[1]:
+            return True
+    named = {_day_named(s, begin, end, today) for begin, end in lines}
+    return _LATER in named and _EARLIER not in named
 
 
 def _due_by(s: str, start: int, today: date | None) -> bool:
@@ -1289,8 +1333,8 @@ def _expected_delivery(
     an e-mail of the 4th. "Your parcel was delivered by our driver" and
     "was expected on Monday and delivered by our partner today at 14:32"
     were delivered. A deadline is a forecast too ("Delivered by Monday",
-    "Zugestellt bis Montag"), and so is an agent given as a label that
-    nothing dates: "Delivered by: DPD" tells who delivers, not that it did.
+    "Zugestellt bis Montag"), and so is an agent given as a label among
+    labels of a delivery to come (see ``_labelled_forecast``).
     """
     if _due_by(s, match.end, today):
         return True
@@ -1314,7 +1358,10 @@ def _expected_delivery(
         return False
     if cue is not None:
         return cue
-    if above or _AGENT_LABEL_RE.match(s, agent.end()):
+    if above or (
+        _AGENT_LABEL_RE.match(s, agent.end())
+        and _labelled_forecast(s, match.start, today)
+    ):
         return True
     return _role_footer(s, match)
 

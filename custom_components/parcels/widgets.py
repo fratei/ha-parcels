@@ -71,6 +71,7 @@ def fingerprint(host: WidgetHost, now: datetime) -> str:
     parcels = host.visible_parcels()
     found = summary.next_delivery(parcels, today, now)
     deadline = summary.pickup_deadline(parcels, today)
+    returns = summary.return_deadline(host.data.parcels.values(), today)
     return json.dumps(
         [
             len(summary.count(parcels, summary.arriving_today, today)),
@@ -82,6 +83,8 @@ def fingerprint(host: WidgetHost, now: datetime) -> str:
             deadline.day.isoformat() if deadline else None,
             deadline.text if deadline else None,
             len(summary.returns_waiting(host.data, today)),
+            returns.window.last_day.isoformat() if returns else None,
+            returns.text if returns else None,
         ]
     )
 

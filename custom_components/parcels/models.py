@@ -40,6 +40,11 @@ from .const import (
 from .parsers.base import Eta
 from .parsers.carriers import brand_carriers
 from .parsers.items import item_key, loose_same_key, same_key, unique_items
+from .parsers.return_window import (
+    MAX_DAYS as MAX_RETURN_WINDOW_DAYS,
+    MAX_RETURN_DAYS,
+    MIN_DAYS as MIN_RETURN_WINDOW_DAYS,
+)
 from .parsers.senders import (
     KNOWN_SENDERS,
     lookup,
@@ -672,10 +677,11 @@ class Origin:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Origin:
         """Parse a serialised origin."""
+        sent = stored_dt(data.get("time")) or dt_util.utcnow()
         return cls(
             id=str(data["id"]),
             source=_loaded_source(data.get("source"), data["id"]),
-            time=stored_dt(data.get("time")) or dt_util.utcnow(),
+            time=sent,
             label=str(data.get("label", "")),
             carrier=data.get("carrier"),
             tracking_number=data.get("tracking_number"),
@@ -699,11 +705,25 @@ class Origin:
             order_link=link
             if isinstance(link := data.get("order_link"), str) and link
             else None,
-            return_by=date_from_str(data.get("return_by")),
-            return_days=days
-            if isinstance(days := data.get("return_days"), int) and days > 0
-            else None,
+            return_by=_return_by(data.get("return_by"), sent),
+            return_days=_return_days(data.get("return_days")),
         )
+
+
+def _return_by(value: Any, sent: datetime) -> date | None:
+    """Read a stored last day to return, within what an e-mail sent then can give."""
+    day = date_from_str(value)
+    first = local_date(sent)
+    if day is None or not first < day <= first + timedelta(days=MAX_RETURN_DAYS):
+        return None
+    return day
+
+
+def _return_days(value: Any) -> int | None:
+    """Read a stored number of days to return, within what an e-mail can give."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if MIN_RETURN_WINDOW_DAYS <= value <= MAX_RETURN_WINDOW_DAYS else None
 
 
 def _typed_at(value: Any) -> dict[str, datetime]:
