@@ -1822,6 +1822,14 @@ today once it's out for delivery. Packages of one shipment count once, as
 shop handed a parcel to its carrier. Asked about today, Assist also says
 what was delivered today and what waits for pickup.
 
+Asked whether a parcel is on its way ("Is my package on its way?", "A minha
+encomenda está a caminho?", "¿Está mi paquete en camino?", "Ist mein Paket
+unterwegs?", "Mon colis est-il en route ?", "Il mio pacco è in arrivo?",
+"Is mijn pakket onderweg?"), Assist says what's out for delivery today,
+what's expected next, the rest on its way and what waits for pickup, as
+"Expected tomorrow: Amazon (2 packages, 09:00 to 12:00). Also on the way:
+Fnac and Worten."
+
 Assist answers with the parcels the person asking may see on the Parcels
 page. Their own private parcels are counted, never named, since others may
 hear the answer, and other people's aren't mentioned. A voice satellite
@@ -1832,7 +1840,7 @@ it's an AI. Questions that could be about something else, such as "What's
 due today?" or "What do I receive today?", are left to your agent unless
 they name a parcel or a delivery, though "Was kommt heute?", "Qu'est-ce
 qui arrive aujourd'hui ?" and "Wat komt er vandaag?", and the same for
-tomorrow, are taken as about parcels.
+tomorrow, are taken as about parcels, also with words around them.
 Where a parcel is, or when one arrives, is for an AI agent (below).
 
 An AI conversation agent that may control Home Assistant (the Assist API)

@@ -1,9 +1,10 @@
 """Assist's answers about deliveries, in Parcels' 7 languages.
 
 "What arrives today?", "What's coming tomorrow?", "Is my parcel out for
-delivery?": sentence triggers of the conversation integration, so they
-answer in any Assist pipeline, before its conversation agent (the default
-one, or an LLM's), on phones, voice satellites and Siri's "Assist" prompt.
+delivery?", "Is my parcel on its way?": sentence triggers of the
+conversation integration, so they answer in any Assist pipeline, before
+its conversation agent (the default one, or an LLM's), on phones, voice
+satellites and Siri's "Assist" prompt.
 Each answers in the language of the sentence matched, for the user who asks
 (see :mod:`.deliveries`): private parcels are only counted, item names and
 PINs never said.
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import time
+from datetime import time, timedelta
 import logging
 from typing import Any, Final
 import unicodedata
@@ -32,11 +33,13 @@ from homeassistant.util import dt as dt_util
 from .deliveries import (
     DAY_TODAY,
     DAY_TOMORROW,
+    DAY_UPCOMING,
     KIND_ATTEMPT,
     KIND_DELIVERED,
     KIND_EXPECTED,
     KIND_OUT,
     KIND_PICKUP,
+    KIND_WAY,
     OUT_NOW,
     Answer,
     Line,
@@ -190,12 +193,10 @@ _OUT_SENTENCES: Final[dict[str, list[str]]] = {
         "what['s| is] out for delivery [today]",
         "(what|which) (parcels|packages|deliveries) are out for delivery [today]",
         "[is] (there anything|anything|something) out for delivery [today]",
-        "(is|are) (my|the) (parcel|parcels|package|packages|delivery|order|orders) on"
-        " (its|their) way",
     ],
     "pt": [
         "[a|as|o|os] (minha encomenda|minhas encomendas|meu pacote|meus pacotes)"
-        " (está|estão) (em distribuição|em rota de entrega|a caminho)",
+        " (está|estão) (em distribuição|em rota de entrega)",
         "(alguma encomenda|algum pacote|alguma entrega) está em (distribuição|rota de"
         " entrega)",
         "(há|tenho) [alguma|algumas|algum|alguns] (encomenda|encomendas|pacote|"
@@ -207,9 +208,9 @@ _OUT_SENTENCES: Final[dict[str, list[str]]] = {
     ],
     "es": [
         "(está|están) (mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|mis"
-        " envíos) (en reparto|en camino)",
+        " envíos) en reparto",
         "(mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|mis envíos) (está|"
-        "están|va|van) (en reparto|en camino)",
+        "están|va|van) en reparto",
         "(qué|que|cuáles|cuales) (paquetes|pedidos|envíos) (está|están) en reparto",
         "(hay|tengo) [algún] (paquete|pedido|envío|algo) en reparto",
         "(qué|que) está en reparto",
@@ -218,8 +219,7 @@ _OUT_SENTENCES: Final[dict[str, list[str]]] = {
     ],
     "de": [
         "(ist|sind) (mein Paket|meine Pakete|meine Sendung|meine Sendungen|meine"
-        " Lieferung|meine Lieferungen|meine Bestellung) (in [der] Zustellung|"
-        "unterwegs)",
+        " Lieferung|meine Lieferungen|meine Bestellung) in [der] Zustellung",
         "was ist [heute] in [der] Zustellung",
         "(welche|was für) (Pakete|Sendungen|Lieferungen) sind [heute] in [der]"
         " Zustellung",
@@ -227,9 +227,9 @@ _OUT_SENTENCES: Final[dict[str, list[str]]] = {
     ],
     "fr": [
         "(mon colis|mes colis|ma livraison|mes livraisons|ma commande|mes commandes)"
-        " (est|sont) (en [cours de] livraison|en route|en chemin)",
+        " (est|sont) en [cours de] livraison",
         "(mon colis est-il|mes colis sont-ils|ma livraison est-elle|ma commande"
-        " est-elle) (en [cours de] livraison|en route|en chemin)",
+        " est-elle) en [cours de] livraison",
         "(est-ce qu'il y a|y a-t-il|il y a) (un colis|des colis|quelque chose) en"
         " [cours de] livraison",
         "qu'est-ce qui est en [cours de] livraison",
@@ -237,7 +237,7 @@ _OUT_SENTENCES: Final[dict[str, list[str]]] = {
     ],
     "it": [
         "(il mio pacco|i miei pacchi|la mia spedizione|le mie spedizioni|il mio"
-        " ordine|i miei ordini) (è|sono) in (consegna|arrivo)",
+        " ordine|i miei ordini) (è|sono) in consegna",
         "[che] cosa è in consegna",
         "(quali|che) (pacchi|spedizioni) sono in consegna",
         "(c'è|ci sono) (un pacco|pacchi|qualcosa) in consegna",
@@ -245,11 +245,65 @@ _OUT_SENTENCES: Final[dict[str, list[str]]] = {
     ],
     "nl": [
         "(is|zijn) (mijn pakket|mijn pakketten|mijn pakje|mijn pakjes|mijn pakketje|"
-        "mijn pakketjes|mijn bestelling|mijn bestellingen) (in bezorging|onderweg|"
-        "onderweg naar mij|onderweg naar me)",
+        "mijn pakketjes|mijn bestelling|mijn bestellingen) in bezorging",
         "wat is er in bezorging",
         "(welke|wat voor) (pakketten|pakjes|pakketjes) (zijn|is) in bezorging",
         "is er (een pakket|een pakje|een pakketje|iets) in bezorging",
+    ],
+}
+# "Is my parcel on its way?": what's still to come, not only what's out for
+# delivery today.
+_WAY_SENTENCES: Final[dict[str, list[str]]] = {
+    "en": [
+        "(is|are) (my|the|any) (parcel|parcels|package|packages|delivery|deliveries|"
+        "order|orders) on (its|their|the) way",
+        "[is] (there anything|anything|something) on (its|the) way",
+        "(what|which) (parcels|packages|orders) are on (their|the) way",
+    ],
+    "pt": [
+        "[a|as|o|os] (minha encomenda|minhas encomendas|meu pacote|meus pacotes|"
+        "encomenda|encomendas) (está|estão|vem|vêm) a caminho",
+        "(há|tenho|vem) [alguma|algumas|algum|alguns] (encomenda|encomendas|pacote|"
+        "pacotes|coisa|algo) a caminho",
+        "(que|quais) (encomendas|pacotes) (estão|vêm) a caminho",
+    ],
+    "es": [
+        "(está|están) (mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|mis"
+        " envíos) en camino",
+        "(mi paquete|mis paquetes|mi pedido|mis pedidos|mi envío|mis envíos) (está|"
+        "están|va|van|viene|vienen) en camino",
+        "(hay|tengo) [algún|algunos] (paquete|paquetes|pedido|pedidos|envío|envíos|"
+        "algo) en camino",
+        "(qué|que|cuáles|cuales) (paquetes|pedidos|envíos) (están|vienen) en camino",
+    ],
+    "de": [
+        "(ist|sind) (mein Paket|meine Pakete|meine Sendung|meine Sendungen|meine"
+        " Lieferung|meine Lieferungen|meine Bestellung|meine Bestellungen)"
+        " unterwegs",
+        "(ist|sind) (ein Paket|Pakete|etwas) [für mich] unterwegs",
+        "(welche|was für) (Pakete|Sendungen|Lieferungen) sind unterwegs",
+    ],
+    "fr": [
+        "(mon colis|mes colis|ma livraison|mes livraisons|ma commande|mes commandes)"
+        " (est|sont) en (route|chemin)",
+        "(mon colis est-il|mes colis sont-ils|ma livraison est-elle|ma commande"
+        " est-elle) en (route|chemin)",
+        "(est-ce qu'il y a|y a-t-il|il y a) (un colis|des colis|quelque chose) en"
+        " (route|chemin)",
+        "(quels colis|quelles commandes) sont en (route|chemin)",
+    ],
+    "it": [
+        "(il mio pacco|i miei pacchi|la mia spedizione|le mie spedizioni|il mio"
+        " ordine|i miei ordini) (è|sono) in arrivo",
+        "(c'è|ci sono) (un pacco|pacchi|qualcosa) in arrivo",
+        "(quali|che) (pacchi|spedizioni|ordini) sono in arrivo",
+    ],
+    "nl": [
+        "(is|zijn) (mijn pakket|mijn pakketten|mijn pakje|mijn pakjes|mijn pakketje|"
+        "mijn pakketjes|mijn bestelling|mijn bestellingen) onderweg [naar mij|naar"
+        " me]",
+        "is er (een pakket|een pakje|een pakketje|iets) onderweg [naar mij|naar me]",
+        "(welke|wat voor) (pakketten|pakjes|pakketjes) zijn onderweg",
     ],
 }
 # Words around a question that don't change it: "Hey, what's arriving today,
@@ -285,6 +339,7 @@ def _sentences() -> dict[str, dict[str, list[str]]]:
                 *_ONE_DAY_SENTENCES.get(lang, {}).get(ask, ()),
             ]
         questions[OUT_NOW] = list(_OUT_SENTENCES[lang])
+        questions[DAY_UPCOMING] = list(_WAY_SENTENCES[lang])
     return found
 
 
@@ -334,6 +389,11 @@ class Phrases:
     nothing_today: str
     nothing_tomorrow: str
     nothing_out: str
+    # What's still to come: after today and tomorrow, in {n} days.
+    expected_in: str
+    on_way: str
+    also_on_way: str
+    nothing_coming: str
     # Before Parcels has read its parcels after a start.
     starting: str
     window: str
@@ -360,6 +420,10 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Nothing is expected today.",
         nothing_tomorrow="Nothing is expected tomorrow.",
         nothing_out="No parcel is out for delivery.",
+        expected_in="Expected in {n} days: {list}.",
+        on_way="On the way: {list}.",
+        also_on_way="Also on the way: {list}.",
+        nothing_coming="No parcel is on its way.",
         starting="Parcels is still starting.",
         window="{start} to {end}",
         by="by {end}",
@@ -383,6 +447,10 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Não há entregas previstas para hoje.",
         nothing_tomorrow="Não há entregas previstas para amanhã.",
         nothing_out="Nenhuma encomenda está em distribuição.",
+        expected_in="Previstas daqui a {n} dias: {list}.",
+        on_way="A caminho: {list}.",
+        also_on_way="Ainda a caminho: {list}.",
+        nothing_coming="Nenhuma encomenda está a caminho.",
         starting="O Parcels ainda está a iniciar.",
         window="das {start} às {end}",
         by="até às {end}",
@@ -406,6 +474,10 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="No hay entregas previstas para hoy.",
         nothing_tomorrow="No hay entregas previstas para mañana.",
         nothing_out="Ningún paquete está en reparto.",
+        expected_in="Previstos dentro de {n} días: {list}.",
+        on_way="En camino: {list}.",
+        also_on_way="Además, en camino: {list}.",
+        nothing_coming="Ningún paquete está en camino.",
         starting="Parcels todavía se está iniciando.",
         window="de {start} a {end}",
         by="antes de las {end}",
@@ -429,6 +501,10 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Für heute wird nichts erwartet.",
         nothing_tomorrow="Für morgen wird nichts erwartet.",
         nothing_out="Kein Paket ist in Zustellung.",
+        expected_in="In {n} Tagen erwartet: {list}.",
+        on_way="Unterwegs: {list}.",
+        also_on_way="Ebenfalls unterwegs: {list}.",
+        nothing_coming="Kein Paket ist unterwegs.",
         starting="Parcels startet noch.",
         window="{start} bis {end} Uhr",
         by="bis {end} Uhr",
@@ -452,6 +528,10 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Aucune livraison n'est prévue aujourd'hui.",
         nothing_tomorrow="Aucune livraison n'est prévue demain.",
         nothing_out="Aucun colis n'est en cours de livraison.",
+        expected_in="Attendus dans {n} jours : {list}.",
+        on_way="En route : {list}.",
+        also_on_way="En route également : {list}.",
+        nothing_coming="Aucun colis n'est en route.",
         starting="Parcels est encore en train de démarrer.",
         window="de {start} à {end}",
         by="avant {end}",
@@ -475,6 +555,10 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Per oggi non è prevista nessuna consegna.",
         nothing_tomorrow="Per domani non è prevista nessuna consegna.",
         nothing_out="Nessun pacco è in consegna.",
+        expected_in="Previsti tra {n} giorni: {list}.",
+        on_way="In arrivo: {list}.",
+        also_on_way="Inoltre in arrivo: {list}.",
+        nothing_coming="Nessun pacco è in arrivo.",
         starting="Parcels si sta ancora avviando.",
         window="dalle {start} alle {end}",
         by="entro le {end}",
@@ -498,6 +582,10 @@ PHRASES: Final[dict[str, Phrases]] = {
         nothing_today="Er wordt vandaag niets verwacht.",
         nothing_tomorrow="Er wordt morgen niets verwacht.",
         nothing_out="Er is geen pakket in bezorging.",
+        expected_in="Over {n} dagen verwacht: {list}.",
+        on_way="Onderweg: {list}.",
+        also_on_way="Verder onderweg: {list}.",
+        nothing_coming="Er is geen pakket onderweg.",
         starting="Parcels wordt nog gestart.",
         window="{start} tot {end}",
         by="voor {end}",
@@ -540,8 +628,11 @@ def _when(line: Line, phrases: Phrases) -> str | None:
     return None
 
 
-def _labels(lines: list[Line], phrases: Phrases) -> list[str]:
-    """Return what to call each line; alike lines are one, with their packages."""
+def _labels(lines: list[Line], phrases: Phrases, *, windows: bool = True) -> list[str]:
+    """Return what to call each line; alike lines are one, with their packages.
+
+    Without ``windows``, as for parcels of several days, no time windows.
+    """
     keys: list[tuple[str, str | None, bool, str | None]] = []
     packages: dict[tuple[str, str | None, bool, str | None], int] = {}
     for line in lines:
@@ -549,7 +640,8 @@ def _labels(lines: list[Line], phrases: Phrases) -> list[str]:
         place = None
         if line.kind == KIND_PICKUP and line.parcel.state.pickup_point:
             place = _clip(line.parcel.state.pickup_point.split(",", 1)[0])
-        key = (name, _when(line, phrases), line.kind == KIND_ATTEMPT, place)
+        when = _when(line, phrases) if windows else None
+        key = (name, when, line.kind == KIND_ATTEMPT, place)
         if key not in packages:
             keys.append(key)
             packages[key] = 0
@@ -587,10 +679,15 @@ def _join(items: list[str], phrases: Phrases, lang: str) -> str:
 
 
 def _listing(
-    lines: list[Line], private: int, phrases: Phrases, lang: str
+    lines: list[Line],
+    private: int,
+    phrases: Phrases,
+    lang: str,
+    *,
+    windows: bool = True,
 ) -> str | None:
     """Return the names of some lines and the private parcels, or None for none."""
-    labels = _labels(lines, phrases)
+    labels = _labels(lines, phrases, windows=windows)
     more = len(labels) - MAX_LISTED
     # "and 1 more" would take the room of the name it stands for.
     if more > 1:
@@ -602,17 +699,71 @@ def _listing(
     return _join(labels, phrases, lang) if labels else None
 
 
+def _sentence(template: str, listing: str, **values: Any) -> str:
+    """Return a sentence; a clipped name ends it with its "…" alone."""
+    return template.format(list=listing, **values).replace("….", "…")
+
+
+def _coming(found: Answer, phrases: Phrases, lang: str) -> str:
+    """Return what's still to come: what's out for delivery today, what's
+    expected next, the rest on its way, and what waits for pickup.
+
+    Private parcels other than those out or waiting count with the rest:
+    their day isn't told.
+    """
+    parts: list[str] = []
+    if listing := _listing(
+        found.of(KIND_OUT), found.private_of(KIND_OUT), phrases, lang
+    ):
+        parts.append(_sentence(phrases.out, listing))
+    # A late parcel's day is past: it's on its way, not next.
+    days = [
+        line.day
+        for line in found.of(KIND_EXPECTED, KIND_ATTEMPT)
+        if line.day is not None and line.day >= found.today
+    ]
+    day = min(days, default=None)
+    rest = [
+        line
+        for line in found.of(KIND_EXPECTED, KIND_ATTEMPT, KIND_WAY)
+        if day is None or line.day != day
+    ]
+    if day is not None:
+        if day == found.today:
+            template = phrases.also_today if parts else phrases.expected_today
+        elif day == found.today + timedelta(days=1):
+            template = phrases.expected_tomorrow
+        else:
+            template = phrases.expected_in
+        listing = _listing(
+            [line for line in found.of(KIND_EXPECTED, KIND_ATTEMPT) if line.day == day],
+            0,
+            phrases,
+            lang,
+        )
+        parts.append(_sentence(template, listing or "", n=(day - found.today).days))
+    private = found.private_of(KIND_EXPECTED, KIND_ATTEMPT, KIND_WAY)
+    if listing := _listing(rest, private, phrases, lang, windows=False):
+        parts.append(
+            _sentence(phrases.also_on_way if parts else phrases.on_way, listing)
+        )
+    if listing := _listing(
+        found.of(KIND_PICKUP), found.private_of(KIND_PICKUP), phrases, lang
+    ):
+        parts.append(_sentence(phrases.pickup, listing))
+    return " ".join(parts) or phrases.nothing_coming
+
+
 def spoken_answer(found: Answer, lang: str) -> str:
     """Return the answer to say, in a language of Parcels (English otherwise)."""
     phrases = PHRASES.get(lang, PHRASES["en"])
 
     def part(template: str, *kinds: str) -> str | None:
         listing = _listing(found.of(*kinds), found.private_of(*kinds), phrases, lang)
-        if not listing:
-            return None
-        # A clipped name ends the sentence with its "…" alone.
-        return template.format(list=listing).replace("….", "…")
+        return _sentence(template, listing) if listing else None
 
+    if found.ask == DAY_UPCOMING:
+        return _coming(found, phrases, lang)
     if found.ask == OUT_NOW:
         return part(phrases.out, KIND_OUT) or phrases.nothing_out
     if found.ask == DAY_TOMORROW:

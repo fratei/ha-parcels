@@ -203,6 +203,9 @@ def test_mask_codes_keeps_text_without_codes() -> None:
         ("Afhaalpunt Primera ophaalcode 4829", "Afhaalpunt Primera", None),
         ("Kiosk Sol code 4829", "Kiosk Sol", None),
         ("PIN 4829", None, ""),
+        ("código 4821", None, ""),
+        ("Abholcode 1234", None, ""),
+        ("(código de levantamento: 5531)", None, ""),
     ],
 )
 def test_a_places_name_without_its_code(
@@ -221,6 +224,10 @@ def test_a_places_name_without_its_code(
         "Cacifo 24h Locker",
         "Locker PT-LIS-123 Rua Exemplo 12",
         "Packstation 123",
+        # A label's word with a number that isn't a code: too short.
+        "Mercearia do Pin 12",
+        "Rua do Código 12, Lisboa",
+        "Ponto Pickup Code 4",
     ],
 )
 def test_a_places_name_without_a_code_stays(place: str) -> None:

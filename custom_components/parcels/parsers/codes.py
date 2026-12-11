@@ -331,16 +331,33 @@ _LOOKAHEAD_LINES = 3
 
 # A code in a place's name, as some carriers write it right after the name:
 # "GLS ParcelShop Sol PIN 4829", "Cacifo CTT Avenida (código 482913)". Any
-# label counts, a bare "code" or "código" too, but the value needs a digit.
+# label counts, a bare "code" or "código" too, with a value that is a code
+# by the rule of codes in e-mails (``_checked``): "Mercearia do Pin 12" and
+# "Rua do Código 12" keep their names.
 _PLACE_CODE_RE = re.compile(
-    rf"(?:[(\[]{_S}*)?(?<![a-z0-9])"
+    rf"(?P<open>[(\[]{_S}*)?(?<![a-z0-9])"
     rf"(?:{_alternation((*ALL_CODE_LABELS, *LOCKER_CODE_LABELS, *GENERIC_CODE_LABELS))})"
     rf"{_ABBREVIATION}(?:{_S}*[:#=]{_S}*|{_S}+{_VERB}{_S}*:?{_S}+|{_S}*-{_S}*|{_S}+)?"
-    rf"[0-9a-z]*\d[0-9a-z]*(?:{_S}\d{{3}})?(?![0-9a-z])(?:{_S}*[)\]])?"
+    r"(?P<value>[0-9a-z]+)(?![0-9a-z])"
 )
+_PLACE_CLOSE_RE = re.compile(rf"{_S}*[)\]]")
 _PLACE_SEPARATORS = " \t,;:-\u2013\u2014\u00b7|"
 _PLACE_SPACE_BEFORE_RE = re.compile(r"\s+([,;.)\]])")
 _PLACE_REPEATED_RE = re.compile(r"([,;])(?:\s*[,;])+")
+
+
+def _place_codes(place: str) -> list[tuple[int, int]]:
+    """Return where codes are written in a place's name, with their labels."""
+    folded = fold_code_text(place)
+    spans: list[tuple[int, int]] = []
+    for match in _PLACE_CODE_RE.finditer(folded):
+        if (found := _checked(place, folded, match)) is None:
+            continue
+        end = found[2]
+        if match["open"] and (close := _PLACE_CLOSE_RE.match(folded, end)):
+            end = close.end()
+        spans.append((match.start(), end))
+    return spans
 
 
 def cut_at_code(place: str) -> str:
@@ -348,10 +365,10 @@ def cut_at_code(place: str) -> str:
 
     "GLS ParcelShop Sol PIN 4829" gives "GLS ParcelShop Sol".
     """
-    match = _PLACE_CODE_RE.search(fold_code_text(place))
-    if match is None:
+    spans = _place_codes(place)
+    if not spans:
         return place
-    return place[: match.start()].rstrip(_PLACE_SEPARATORS + "([")
+    return place[: spans[0][0]].rstrip(_PLACE_SEPARATORS + "([")
 
 
 def strip_codes(place: str | None) -> str | None:
@@ -359,20 +376,20 @@ def strip_codes(place: str | None) -> str | None:
 
     "Cacifo CTT Avenida (código 482913)" gives "Cacifo CTT Avenida", and
     "Kiosk Sol, PIN 482913, Rua Exemplo 12" "Kiosk Sol, Rua Exemplo 12".
-    A pickup point's name is shown where its code must not be, such as on
+    A pickup point's name is shown where its code must not, such as on
     the lock screen and in calendars; the code is read on its own
     (``find_code``). None when nothing but codes was left.
     """
     if not place:
         return None
-    folded = fold_code_text(place)
+    spans = _place_codes(place)
+    if not spans:
+        return place
     parts: list[str] = []
     pos = 0
-    for match in _PLACE_CODE_RE.finditer(folded):
-        parts.append(place[pos : match.start()])
-        pos = match.end()
-    if not parts:
-        return place
+    for start, end in spans:
+        parts.append(place[pos:start])
+        pos = end
     parts.append(place[pos:])
     text = " ".join("".join(parts).split())
     text = _PLACE_SPACE_BEFORE_RE.sub(r"\1", text)

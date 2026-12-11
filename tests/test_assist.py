@@ -16,7 +16,7 @@ from pytest_homeassistant.common import MockUser
 
 from custom_components.parcels.assist import SENTENCES, TRIGGERS, spoken_answer
 from custom_components.parcels.const import CONF_ITEM_NAMES, ParcelStatus
-from custom_components.parcels.deliveries import DAY_TODAY, answer
+from custom_components.parcels.deliveries import DAY_TODAY, DAY_UPCOMING, answer
 from custom_components.parcels.engine import ParcelsEngine
 from custom_components.parcels.llm import async_get_tools
 from custom_components.parcels.models import Parcel
@@ -163,6 +163,64 @@ async def test_what_arrives_today_in_each_language(
     language: Sam's private parcel isn't Alex's to hear of.
     """
     question, expected = TODAY_ANSWERS[language]
+    assert await ask(hass, question, language, hass_admin_user) == expected
+
+
+ON_ITS_WAY = {
+    "en": (
+        "Is my package on its way?",
+        "Out for delivery: Zalando (13:00 to 14:00). Also expected today: IKEA. Also on"
+        " the way: Amazon (2 packages) and Leroy Merlin (next attempt). Waiting for"
+        " pickup: CTT at Cacifo Saldanha.",
+    ),
+    "pt": (
+        "A minha encomenda está a caminho?",
+        "Em distribuição: Zalando (das 13:00 às 14:00). Também previstas para hoje:"
+        " IKEA. Ainda a caminho: Amazon (2 volumes) e Leroy Merlin (nova tentativa)."
+        " À espera de levantamento: CTT em Cacifo Saldanha.",
+    ),
+    "es": (
+        "¿Está mi paquete en camino?",
+        "En reparto: Zalando (de 13:00 a 14:00). También previstos para hoy: IKEA."
+        " Además, en camino: Amazon (2 bultos) y Leroy Merlin (nuevo intento)."
+        " Pendientes de recoger: CTT en Cacifo Saldanha.",
+    ),
+    "de": (
+        "Ist mein Paket unterwegs?",
+        "In Zustellung: Zalando (13:00 bis 14:00 Uhr). Außerdem heute erwartet: IKEA."
+        " Ebenfalls unterwegs: Amazon (2 Pakete) und Leroy Merlin (neuer"
+        " Zustellversuch). Zur Abholung bereit: CTT bei Cacifo Saldanha.",
+    ),
+    "fr": (
+        "Mon colis est-il en route ?",
+        "En cours de livraison : Zalando (de 13:00 à 14:00). Également attendus"
+        " aujourd'hui : IKEA. En route également : Amazon (2 colis) et Leroy Merlin"
+        " (nouvelle tentative). À retirer : CTT à Cacifo Saldanha.",
+    ),
+    "it": (
+        "Il mio pacco è in arrivo?",
+        "In consegna: Zalando (dalle 13:00 alle 14:00). Previsti anche per oggi: IKEA."
+        " Inoltre in arrivo: Amazon (2 colli) e Leroy Merlin (nuovo tentativo). Da"
+        " ritirare: CTT presso Cacifo Saldanha.",
+    ),
+    "nl": (
+        "Is mijn pakket onderweg?",
+        "In bezorging: Zalando (13:00 tot 14:00). Ook vandaag verwacht: IKEA. Verder"
+        " onderweg: Amazon (2 pakketten) en Leroy Merlin (nieuwe poging). Klaar om op"
+        " te halen: CTT bij Cacifo Saldanha.",
+    ),
+}
+
+
+@pytest.mark.parametrize("language", sorted(ON_ITS_WAY))
+async def test_whats_on_its_way_in_each_language(
+    hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser, language: str
+) -> None:
+    """Whether a parcel is on its way asks what's still to come: what's out
+    for delivery today, what's expected next, the rest on its way and what
+    waits for pickup, not only what's out for delivery.
+    """
+    question, expected = ON_ITS_WAY[language]
     assert await ask(hass, question, language, hass_admin_user) == expected
 
 
@@ -332,8 +390,12 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Which parcels are out for delivery?",
             "Is anything out for delivery?",
             "Is anything out for delivery today?",
+        ],
+        "upcoming": [
             "Is my package on its way?",
             "Are my parcels on their way?",
+            "Is anything on its way?",
+            "Which parcels are on their way?",
         ],
     },
     "pt": {
@@ -369,6 +431,11 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "A encomenda já saiu para entrega?",
             "A minha encomenda esta em distribuicao?",
         ],
+        "upcoming": [
+            "A minha encomenda está a caminho?",
+            "Tenho alguma encomenda a caminho?",
+            "Quais encomendas estão a caminho?",
+        ],
     },
     "es": {
         "today": [
@@ -398,6 +465,11 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "¿Mi pedido ha salido para reparto?",
             "Esta mi paquete en reparto",
         ],
+        "upcoming": [
+            "¿Está mi paquete en camino?",
+            "¿Mi pedido viene en camino?",
+            "¿Hay algo en camino?",
+        ],
     },
     "de": {
         "today": [
@@ -426,8 +498,12 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Was ist in Zustellung?",
             "Welche Pakete sind in Zustellung?",
             "Ist etwas in Zustellung?",
-            "Ist mein Paket unterwegs?",
             "Was ist heute in Zustellung?",
+        ],
+        "upcoming": [
+            "Ist mein Paket unterwegs?",
+            "Ist etwas für mich unterwegs?",
+            "Welche Pakete sind unterwegs?",
         ],
     },
     "fr": {
@@ -458,6 +534,11 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Mon colis est-il en cours de livraison ?",
             "Qu'est-ce qui est en livraison ?",
         ],
+        "upcoming": [
+            "Mon colis est en route ?",
+            "Mon colis est-il en route ?",
+            "Y a-t-il des colis en route ?",
+        ],
     },
     "it": {
         "today": [
@@ -483,9 +564,13 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
             "Cosa è in consegna?",
             "Quali pacchi sono in consegna?",
             "C'è qualcosa in consegna?",
-            "Il mio pacco è in arrivo?",
             "Qualcosa è in consegna?",
             "Il mio pacco e in consegna",
+        ],
+        "upcoming": [
+            "Il mio pacco è in arrivo?",
+            "Ci sono pacchi in arrivo?",
+            "Quali pacchi sono in arrivo?",
         ],
     },
     "nl": {
@@ -508,12 +593,16 @@ SAMPLES: dict[str, dict[str, list[str]]] = {
         ],
         "out_now": [
             "Is mijn pakket in bezorging?",
-            "Is mijn pakket onderweg naar mij?",
             "Wat is er in bezorging?",
             "Welke pakketten zijn in bezorging?",
             "Is er een pakket in bezorging?",
+        ],
+        "upcoming": [
             "Is mijn pakket onderweg?",
+            "Is mijn pakket onderweg naar mij?",
             "Is mijn pakketje onderweg naar mij?",
+            "Is er iets onderweg?",
+            "Welke pakketten zijn onderweg?",
         ],
     },
 }
@@ -693,3 +782,33 @@ def test_long_answers_and_names() -> None:
     assert spoken_answer(found, "en") == (
         "Expected today: Loja de Artigos de Decoração…"
     )
+
+
+def test_whats_still_to_come() -> None:
+    """The next day comes first, in some days when it isn't tomorrow; a late
+    parcel and those without a day are on their way, and private parcels
+    count with them, without their day.
+    """
+    parcels = [
+        parcel(
+            "friday",
+            eta=Eta(date(2026, 11, 19), date(2026, 11, 20)),
+            merchant="Decathlon",
+        ),
+        parcel("late", eta=on(date(2026, 11, 13)), merchant="Fnac"),
+        parcel("way", S.SHIPPED, merchant="Worten"),
+        parcel("hidden", eta=on(TOMORROW), private=True),
+    ]
+    found = answer(parcels, SYSTEM_VIEWER, DAY_UPCOMING, nov(17, 10))
+    assert spoken_answer(found, "en") == (
+        "Expected in 3 days: Decathlon. Also on the way: Fnac, Worten and 1 private"
+        " parcel."
+    )
+    assert spoken_answer(found, "nl") == (
+        "Over 3 dagen verwacht: Decathlon. Verder onderweg: Fnac, Worten en 1"
+        " privépakket."
+    )
+    found = answer(parcels[1:3], SYSTEM_VIEWER, DAY_UPCOMING, nov(17, 10))
+    assert spoken_answer(found, "en") == "On the way: Fnac and Worten."
+    found = answer([], SYSTEM_VIEWER, DAY_UPCOMING, nov(17, 10))
+    assert spoken_answer(found, "de") == "Kein Paket ist unterwegs."
