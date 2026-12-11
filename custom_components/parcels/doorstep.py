@@ -6,9 +6,9 @@ The door
     Doorbells: event entities of the doorbell device class; any event
     counts. Sensors: binary sensors, such as a mailbox sensor; turning on
     counts. Cameras: event entities whose event types include "package";
-    only a package counts. With none chosen, nothing is watched. An event
-    more than 2 minutes old when it shows, as one restored at a restart,
-    doesn't count.
+    only a package counts. With none chosen, nothing is watched, and
+    Parcels' own entities never are. An event more than 2 minutes old when
+    it shows, as one restored at a restart, doesn't count.
 Which parcels
     Those still to come on the day of the ring, as the sensors and Live
     Activities count them: on the last day of their estimate, the day of a
@@ -19,9 +19,10 @@ Which parcels
 The note
     Each such parcel gets a note on its timeline, "Doorbell rang", "Package
     seen" or "Sensor triggered", with the time; rings within 10 minutes of a
-    note make no other. A note is never a status: it changes no expected
-    day, attention, merge or Live Activity, and nothing about the door, the
-    device or a camera's picture is kept.
+    note, before or after it, make no other, and the note keeps the first
+    ring's time, as one arriving late may be earlier. A note is never a
+    status: it changes no expected day, attention, merge or Live Activity,
+    and nothing about the door, the device or a camera's picture is kept.
 The question
     For a parcel without carrier tracking, which no tracker or carrier
     e-mail follows, as Amazon's own drivers' or a shop's own transport's,
@@ -33,7 +34,16 @@ The question
     quiet hours it waits for their end, while the parcel is still to come.
     Item names follow the option, on another line. The question leaves the
     phones once the parcel is no longer to come, as when someone answered
-    Delivered, and two days after the ring.
+    Delivered, or once its shop or carrier is muted, and two days after the
+    ring. It's asked, and kept, the same whoever is home: only its title
+    says when nobody is.
+One alert
+    The doorstep's notifications come quietly to a phone that heard an
+    alert from Parcels in the last 2 minutes, as the first question of a
+    ring or a parcel's news (see "One alert at a time" in :mod:`.notifier`).
+    What waited goes 10 seconds after quiet hours end, and alerts as
+    parcels go out wait for the notifier to tell the phones of the parcels:
+    they come after that news, quietly where it alerted.
 Never
     A ring, a sensor or a camera marks a parcel delivered by itself.
 
@@ -47,17 +57,24 @@ Nobody home
     delivery while nobody's home, as it goes out or as everyone leaves, or
     when its time window starts while nobody's home. Outside quiet hours;
     at their end for what they held; never for a muted shop's or carrier's
-    parcel. The alert leaves the phones once the parcel is no longer to
-    come, and the next day. With the door watched, a ring while nobody's
-    home, with such parcels around, says so once per ring: "Doorbell rang.
-    Nobody's home.", naming the parcel, with its link; it asks no question
-    then. During quiet hours that ring alert doesn't go.
+    parcel. A window that started during quiet hours counts as they end.
+    The alert leaves the phones once the parcel is no longer to come or is
+    muted, and the next day. With the door watched, a ring while nobody's
+    home asks its questions with "Doorbell rang at 14:46. Nobody's home."
+    as their title, and says "Doorbell rang. Nobody's home." once per ring
+    of the other parcels it counts for, those it asks nothing about,
+    naming the first, with its link; that alert leaves a phone once the
+    parcel it names there is no longer to come or is muted, and the next
+    day. During quiet hours it doesn't go, and the questions wait as any
+    do, without saying it.
 Privacy
-    Parcels keeps no location and never stores whether anyone is home: it
-    reads presence when it needs it, and keeps the nobody-home alerts it
-    sent in memory only, each with a random tag, so that what their buttons
-    keep names neither the alert nor its reason. After a restart one may
-    come again, and one sent before it stays on the phones until dismissed.
+    Parcels keeps no location, and nothing it stores depends on whether
+    anyone is home: it reads presence when it needs it, asks and keeps the
+    doorbell's questions the same either way, and keeps the nobody-home
+    and ring alerts it sent, and their buttons, in memory only (see
+    :mod:`.buttons`). After a restart one may come again, in the earlier
+    one's place, and one sent before it stays on the phones until replaced
+    or dismissed.
 
 The questions sent are kept with the engine data, by parcel and day, with
 the phones they went to, and so is each time window that was looked at.
@@ -71,7 +88,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 import json
 import logging
-import secrets
 from typing import TYPE_CHECKING, Any, Final
 
 from homeassistant.config_entries import ConfigEntry
@@ -91,6 +107,7 @@ from homeassistant.core import (
     State,
     callback,
 )
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
@@ -110,6 +127,7 @@ from .const import (
     CONF_NOBODY_HOME_PERSONS,
     CONF_PACKAGE_CAMERAS,
     DEFAULT_NOBODY_HOME,
+    DOMAIN,
     SIGNAL_DATA_UPDATED,
     ParcelStatus,
 )
@@ -158,12 +176,14 @@ FRESH: Final = timedelta(minutes=2)
 PACKAGE_EVENT: Final = "package"
 QUESTION_TAG_PREFIX: Final = "parcels-doorbell-"
 QUESTION_GROUP: Final = "parcels-doorbell"
-# A nobody-home alert's tag is random: what its buttons keep names no reason.
-AWAY_TAG_PREFIX: Final = "parcels-"
+AWAY_TAG_PREFIX: Final = "parcels-away-"
 AWAY_RING_TAG: Final = "parcels-away-ring"
 DOORBELL_ICON: Final = "mdi:doorbell"
 AWAY_ICON: Final = "mdi:home-export-outline"
 DEBOUNCE_COOLDOWN: Final = 10.0
+# What waited goes this long after quiet hours end, and after the devices
+# were told of the parcels: after their news, and quietly where that alerted.
+SETTLE_WAIT: Final = timedelta(seconds=DEBOUNCE_COOLDOWN)
 MAX_NAME: Final = 30
 NOBODY_HOME: Final = "Nobody's home"
 # What each kind of note says, and the question and the ring alert after it.
@@ -276,13 +296,20 @@ def ring_counts(
 
 
 def add_note(parcel: Parcel, kind: str, at: datetime) -> bool:
-    """Note a ring on a parcel; return False when a note within 10 minutes has it."""
-    if any(
-        event.kind == kind and timedelta(0) <= at - event.at < CLUSTER
-        for event in parcel.home_events
-    ):
+    """Note a ring on a parcel; return True when its notes changed.
+
+    A ring within 10 minutes of a note of its kind, before or after it, makes
+    no other: the note keeps the earlier time, as a ring may arrive late.
+    """
+    notes = parcel.home_events
+    near = next(
+        (note for note in notes if note.kind == kind and abs(at - note.at) < CLUSTER),
+        None,
+    )
+    if near is not None and near.at <= at:
         return False
-    parcel.home_events = home_events(parcel.home_events, [HomeEvent(at=at, kind=kind)])
+    kept = [note for note in notes if note is not near]
+    parcel.home_events = home_events(kept, [HomeEvent(at=at, kind=kind)])
     return True
 
 
@@ -300,13 +327,16 @@ def _name(parcel: Parcel) -> str:
     return _clean(state.merchant) or _clean(carrier_label(state))
 
 
-def question_title(kind: str, at: datetime, today: date) -> str:
+def question_title(kind: str, at: datetime, today: date, away: bool = False) -> str:
     """Return the question's title: "Doorbell rang at 14:46".
 
-    "Doorbell rang yesterday at 23:30" when quiet hours held it overnight.
+    "Doorbell rang yesterday at 23:30" when quiet hours held it overnight;
+    "Doorbell rang at 14:46. Nobody's home." when it goes at once while
+    nobody's home.
     """
     when = "yesterday at" if local_date(at) < today else "at"
-    return f"{NOTE_TEXTS[kind]} {when} {_hm(at)}"
+    text = f"{NOTE_TEXTS[kind]} {when} {_hm(at)}"
+    return f"{text}. {NOBODY_HOME}." if away else text
 
 
 def question_message(parcel: Parcel, items: str | None = None) -> str:
@@ -432,9 +462,17 @@ class _Alert:
     """A nobody-home alert sent, kept in memory only."""
 
     day: str
-    tag: str
     devices: dict[str, str] = field(default_factory=dict)
     cleared: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _Ring:
+    """A ring alert on a device, kept in memory only: the parcel it names."""
+
+    day: str
+    parcel: str
+    kind: str
 
 
 class Doorstep:
@@ -460,9 +498,10 @@ class Doorstep:
             (),
             (),
         )
-        # The nobody-home alerts sent, by parcel: never stored, as they'd
-        # tell when nobody was home.
+        # The nobody-home alerts sent, by parcel, and the ring alerts, by
+        # notify service: never stored, as they'd tell when nobody was home.
         self._away: dict[str, _Alert] = {}
+        self._rings: dict[str, _Ring] = {}
         # When the last rings began: a ring while nobody's home says so once.
         self._cluster: datetime | None = None
         self._ready = False
@@ -489,12 +528,25 @@ class Doorstep:
         return self.entry.options.get(CONF_NOBODY_HOME, DEFAULT_NOBODY_HOME) is True
 
     def _doors(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-        """Return the doorbells, sensors and cameras chosen."""
+        """Return the doorbells, sensors and cameras chosen.
+
+        Parcels' own entities never count: they'd note its own deliveries.
+        """
         options = self.entry.options
+        registry = er.async_get(self.hass)
+
+        def chosen(key: str) -> tuple[str, ...]:
+            return tuple(
+                entity
+                for entity in _ids(options.get(key))
+                if (found := registry.async_get(entity)) is None
+                or found.platform != DOMAIN
+            )
+
         return (
-            tuple(_ids(options.get(CONF_DOORBELLS))),
-            tuple(_ids(options.get(CONF_DOOR_SENSORS))),
-            tuple(_ids(options.get(CONF_PACKAGE_CAMERAS))),
+            chosen(CONF_DOORBELLS),
+            chosen(CONF_DOOR_SENSORS),
+            chosen(CONF_PACKAGE_CAMERAS),
         )
 
     async def async_start(self) -> None:
@@ -692,28 +744,35 @@ class Doorstep:
         if noted:
             self._engine.async_schedule_save()
             async_dispatcher_send(self.hass, SIGNAL_DATA_UPDATED)
-        new_cluster = self._cluster is None or not (
-            self._cluster <= at < self._cluster + CLUSTER
-        )
-        if new_cluster:
+        # Rings within 10 minutes of the first, before or after it, are one.
+        new_cluster = self._cluster is None or abs(at - self._cluster) >= CLUSTER
+        if new_cluster or (self._cluster is not None and at < self._cluster):
             self._cluster = at
         if not candidates or not notifier.live_activities_enabled:
             return
-        if self.nobody_home_enabled and self._nobody_home():
-            if new_cluster and not notifier.quiet_now():
-                await self._async_ring_away(kind, candidates, etas, day)
-            return
+        # Read now, never kept: it changes what the phones are told, never
+        # what's stored.
+        away = self.nobody_home_enabled and self._nobody_home()
+        asked: set[str] = set()
         for parcel in untracked:
-            await self._async_ask(parcel, kind, at, day)
+            if await self._async_ask(parcel, kind, at, day, away=away):
+                asked.add(parcel.id)
+        others = [parcel for parcel in candidates if parcel.id not in asked]
+        if away and others and new_cluster and not notifier.quiet_now():
+            await self._async_ring_away(kind, others, etas, day)
 
     async def _async_ask(
-        self, parcel: Parcel, kind: str, at: datetime, day: date
-    ) -> None:
-        """Ask once a day whether a parcel without carrier tracking came."""
+        self, parcel: Parcel, kind: str, at: datetime, day: date, *, away: bool
+    ) -> bool:
+        """Ask once a day whether a parcel without carrier tracking came.
+
+        Return True when it's asked now, or once quiet hours end. ``away``
+        changes only the title of a question that goes now.
+        """
         questions = self._data["questions"]
         record = questions.get(parcel.id)
         if record is not None and record["day"] == day.isoformat():
-            return
+            return False
         if record is not None:
             # Yesterday's question gives way to today's, in its place.
             await self._async_take_off(parcel.id, record)
@@ -727,16 +786,17 @@ class Doorstep:
         }
         notifier = self._notifier
         if notifier is None:
-            return
+            return True
         if notifier.quiet_now():
             # It waits for the end of quiet hours.
             if self._debouncer is not None:
                 self._debouncer.async_schedule_call()
-            return
-        await self._async_send_question(parcel, record)
+            return True
+        await self._async_send_question(parcel, record, away=away)
+        return True
 
     async def _async_send_question(
-        self, parcel: Parcel, record: dict[str, Any]
+        self, parcel: Parcel, record: dict[str, Any], *, away: bool = False
     ) -> None:
         notifier = self._notifier
         at = dt_from_str(record["at"])
@@ -744,7 +804,9 @@ class Doorstep:
         if notifier is None or at is None:
             return
         tag = f"{QUESTION_TAG_PREFIX}{_short(parcel.id)}"
-        title = question_title(record["kind"], at, local_date(dt_util.utcnow()))
+        title = question_title(
+            record["kind"], at, local_date(dt_util.utcnow()), away=away
+        )
         message = question_message(parcel, _items(parcel, notifier.item_names()))
         offer = offers("doorbell", [parcel], tag, notifier.muting(), at=at)
         sent: dict[str, str] = {}
@@ -760,7 +822,9 @@ class Doorstep:
                 actions=actions,
                 group=QUESTION_GROUP,
             )
-            if await notifier.async_notify(device.service, device.kind, payload):
+            if await notifier.async_notify(
+                device.service, device.kind, payload, gentle=True
+            ):
                 sent[device.service] = device.kind.value
             else:
                 notifier.forget_buttons(actions)
@@ -795,7 +859,13 @@ class Doorstep:
             if not shown:
                 continue
             parcel = shown[0]
-            offer = offers("doorbell_away", [parcel], AWAY_RING_TAG, notifier.muting())
+            offer = offers(
+                "doorbell_away",
+                [parcel],
+                AWAY_RING_TAG,
+                notifier.muting(),
+                stored=False,
+            )
             actions = notifier.buttons(offer, device)
             payload = _payload(
                 device.kind,
@@ -809,7 +879,13 @@ class Doorstep:
                 actions=actions,
                 urgent=time_sensitive(parcel.state, day),
             )
-            if not await notifier.async_notify(device.service, device.kind, payload):
+            if await notifier.async_notify(
+                device.service, device.kind, payload, gentle=True
+            ):
+                self._rings[device.service] = _Ring(
+                    day=day.isoformat(), parcel=parcel.id, kind=device.kind.value
+                )
+            else:
                 notifier.forget_buttons(actions)
 
     def _routed_devices(self, parcel: Parcel, notifier: Notifier) -> list[Any]:
@@ -853,9 +929,15 @@ class Doorstep:
             else notifier.notification_window(today + timedelta(days=1))[0]
         ]
         if start <= now < end and notifier.live_activities_enabled:
-            await self._async_waiting_questions()
-            if self.nobody_home_enabled:
-                await self._async_nobody_home(now, today)
+            if now < start + SETTLE_WAIT or not notifier.settled:
+                # What waited, and alerts as parcels go out, wait for the
+                # devices to be told of the parcels, also as quiet hours end:
+                # they come after that news, quietly where it alerted.
+                wakes.append(max(now, start) + SETTLE_WAIT)
+            else:
+                await self._async_waiting_questions()
+                if self.nobody_home_enabled:
+                    await self._async_nobody_home(now, today)
         if self.nobody_home_enabled:
             wakes.extend(self._window_starts(now, today))
         return min(wakes)
@@ -923,8 +1005,9 @@ class Doorstep:
         notifier = self._notifier
         if notifier is None:
             return
-        tag = f"{AWAY_TAG_PREFIX}{secrets.token_hex(8)}"
-        offer = offers("nobody_home", [parcel], tag, notifier.muting())
+        tag = f"{AWAY_TAG_PREFIX}{_short(parcel.id)}"
+        # Its buttons stay in memory: stored, they'd tell when nobody was home.
+        offer = offers("nobody_home", [parcel], tag, notifier.muting(), stored=False)
         message = away_message(parcel, eta, today)
         urgent = time_sensitive(parcel.state, today)
         sent: dict[str, str] = {}
@@ -940,11 +1023,13 @@ class Doorstep:
                 actions=actions,
                 urgent=urgent,
             )
-            if await notifier.async_notify(device.service, device.kind, payload):
+            if await notifier.async_notify(
+                device.service, device.kind, payload, gentle=True
+            ):
                 sent[device.service] = device.kind.value
             else:
                 notifier.forget_buttons(actions)
-        self._away[parcel.id] = _Alert(day=today.isoformat(), tag=tag, devices=sent)
+        self._away[parcel.id] = _Alert(day=today.isoformat(), devices=sent)
 
     def _window_starts(self, now: datetime, today: date) -> list[datetime]:
         """Return when the time windows of today's parcels start, after now."""
@@ -968,26 +1053,46 @@ class Doorstep:
     async def _async_tidy(self, today: date) -> None:
         """Take off the phones what no longer holds, and forget old records.
 
-        A question once its parcel is no longer to come, or two days after
-        the ring; an alert once its parcel is no longer to come, or the next
-        day. The time windows of other days are forgotten.
+        A question once its parcel is no longer to come or its shop or
+        carrier is muted, or two days after the ring; a nobody-home alert
+        once its parcel is no longer to come or muted, or the next day; a
+        ring alert once the parcel it names is, or the next day. The time
+        windows of other days are forgotten.
         """
         parcels = self._engine.data.parcels
         data = self._data
+        notifier = self._notifier
+        muting = notifier.muting() if notifier is not None else None
+
+        def gone(parcel_id: str) -> bool:
+            parcel = parcels.get(parcel_id)
+            return (
+                parcel is None
+                or not _coming(parcel)
+                or (muting is not None and muting.mutes(parcel.state))
+            )
+
+        key = today.isoformat()
         yesterday = (today - timedelta(days=1)).isoformat()
         for parcel_id, record in list(data["questions"].items()):
             old = record["day"] < yesterday
-            if old or not _coming(parcels.get(parcel_id)):
+            if old or gone(parcel_id):
                 await self._async_take_off(parcel_id, record)
             if old:
                 del data["questions"][parcel_id]
         for parcel_id, alert in list(self._away.items()):
-            other_day = alert.day != today.isoformat()
-            if (other_day or not _coming(parcels.get(parcel_id))) and not alert.cleared:
-                await self._async_clear(alert.tag, alert.devices)
+            other_day = alert.day != key
+            if (other_day or gone(parcel_id)) and not alert.cleared:
+                await self._async_clear(
+                    f"{AWAY_TAG_PREFIX}{_short(parcel_id)}", alert.devices
+                )
                 alert.cleared = True
             if other_day:
                 del self._away[parcel_id]
+        for service, ring in list(self._rings.items()):
+            if ring.day != key or gone(ring.parcel):
+                del self._rings[service]
+                await self._async_clear(AWAY_RING_TAG, {service: ring.kind})
         zone = dt_util.get_default_time_zone()
         for parcel_id, key in list(data["windows"].items()):
             first = dt_from_str(key.split("/")[0])

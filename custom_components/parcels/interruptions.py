@@ -8,7 +8,9 @@ Quiet hours
     the cut-off to the start time of Live Activities unless set otherwise,
     as notifications waited before 0.4.0. What comes during them waits for
     their end, and goes then only if it still holds; a button's reply goes
-    at once or not at all. Live Activities keep their own start time and
+    at once or not at all. In the first 2 minutes after they end, only a
+    device's first notification alerts (see "One alert at a time" in
+    :mod:`.notifier`). Live Activities keep their own start time and
     cut-off, and the persistent notification in Home Assistant doesn't
     wait.
 Time-sensitive

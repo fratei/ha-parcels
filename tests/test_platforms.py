@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
 import json
 from typing import Any
+from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.recorder.db_schema import StateAttributes
@@ -745,6 +746,19 @@ async def test_current_event(
         assert state.attributes["message"] == "Worten"
         assert state.attributes["all_day"] is True
         assert state.attributes["start_time"] == "2026-11-19 00:00:00"
+
+
+async def test_switches_wake_the_doorstep(hass: HomeAssistant) -> None:
+    """Turned back on, phone notifications send what the doorstep held."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    assert engine.doorstep is not None
+    with patch.object(engine.doorstep, "async_parcels_changed") as woken:
+        for service in ("turn_off", "turn_on"):
+            await hass.services.async_call(
+                "switch", service, target={ATTR_ENTITY_ID: SWITCHES[0]}, blocking=True
+            )
+    assert woken.call_count == 2
 
 
 async def test_switches(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:

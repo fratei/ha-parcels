@@ -199,6 +199,30 @@ export function formatDateTime(value: string | null, locale: LocaleOptions): str
   return formatter(locale, { dateStyle: "medium", timeStyle: "short" }, false).format(ms);
 }
 
+/**
+ * "11 Dec 2026, 21:30 – 21:41": two ISO date-times as `formatDateTime` shows
+ * them, as one range; one of them when they're the same or one is invalid.
+ */
+export function formatDateTimeRange(from: string, to: string, locale: LocaleOptions): string {
+  const start = parseInstant(from);
+  const end = parseInstant(to);
+  if (start === null || end === null || start === end) {
+    return formatDateTime(start === null ? to : from, locale);
+  }
+  return formatter(locale, { dateStyle: "medium", timeStyle: "short" }, false).formatRange(
+    Math.min(start, end),
+    Math.max(start, end),
+  );
+}
+
+const DAY_KEY: Intl.DateTimeFormatOptions = { year: "numeric", month: "2-digit", day: "2-digit" };
+
+/** The day of an ISO date-time in the user's zone, as a key to compare; "" when invalid. */
+export function dayKey(value: string, locale: LocaleOptions): string {
+  const ms = parseInstant(value);
+  return ms === null ? "" : formatter(locale, DAY_KEY, false).format(ms);
+}
+
 const CLOCK_PARTS: Intl.DateTimeFormatOptions = {
   hour: "2-digit",
   minute: "2-digit",

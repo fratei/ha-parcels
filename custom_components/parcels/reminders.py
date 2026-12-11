@@ -602,7 +602,7 @@ class NumberReminders:
                 link=link,
                 actions=actions,
             )
-            await notifier.async_notify(service, kind, payload)
+            await notifier.async_notify(service, kind, payload, answer=True)
 
     # -- Helpers ----------------------------------------------------------
 

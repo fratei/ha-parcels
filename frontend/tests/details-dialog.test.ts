@@ -6,6 +6,7 @@ import "./dom.ts";
 import type { TemplateResult } from "lit";
 
 import { ParcelsDetailsDialog, type DetailsOpenOptions } from "../src/details-dialog.ts";
+import type { LocaleOptions } from "../src/format.ts";
 import { normalizeDetails, normalizeSnapshot } from "../src/normalize.ts";
 import type { Concern, Estimate, Parcel, ParcelDetails, Snapshot, TimelineEntry } from "../src/types.ts";
 import { flush, makeParcel } from "./helpers.ts";
@@ -29,6 +30,7 @@ interface DetailsHost {
   _renderActions(parcel: Parcel): TemplateResult;
   _renderStatus(): TemplateResult;
   _renderTimeline(timeline: readonly TimelineEntry[]): TemplateResult;
+  locale: LocaleOptions;
   _undoDelivery(): void;
   _unarchive(): void;
   _undoMerge(): void;
@@ -664,26 +666,75 @@ describe("a return window", () => {
 });
 
 describe("what Home Assistant saw at the door", () => {
-  test("is a grey note of the timeline, under the delivery of its time", () => {
+  const UTC = { language: "en-GB", hour12: false, timeZone: "UTC" };
+
+  function timeline(rows: Array<[string, string, string?]>): string {
     const details = normalizeDetails({
       parcel: { id: "p1", status: "delivered" },
-      timeline: [
-        { time: "2030-03-04T09:05:00+00:00", status: "out_for_delivery", source: "parser", label: "" },
-        { time: "2030-03-04T10:42:00+00:00", status: "home", home: "doorbell", source: "home", label: "" },
-        { time: "2030-03-04T10:42:00+00:00", status: "delivered", source: "manual", label: "" },
-        { time: "2030-03-04T11:15:00+00:00", status: "home", home: "camera", source: "home", label: "" },
-        { time: "2030-03-04T11:20:00+00:00", status: "home", home: "sensor", source: "home", label: "" },
-      ],
+      timeline: rows.map(([time, status, home]) => ({
+        time,
+        status,
+        ...(home ? { home, source: "home" } : { source: "parser" }),
+        label: "",
+      })),
     });
     assert.ok(details);
-    const html = renderText(dialog()._renderTimeline(details.timeline));
-    const titles = [...html.matchAll(/<div class="entry-title">([^<]*)<\/div>/g)].map((found) => found[1]);
-    assert.deepEqual(titles, ["Sensor triggered", "Package seen", "Delivered", "Doorbell rang", "Out for delivery"]);
-    const note = html.slice(html.indexOf("Doorbell rang"));
-    assert.match(note, /^Doorbell rang<\/div>\s*<div class="entry-meta">[^<]* · Home Assistant<\/div>/);
+    const host = dialog();
+    host.locale = UTC;
+    return renderText(host._renderTimeline(details.timeline));
+  }
+
+  function rows(html: string): Array<[string, string, string]> {
+    return [...html.matchAll(/<li ([^>]*)>.*?<div class="entry-title">([^<]*)<\/div>\s*(?:<div class="entry-meta">([^<]*)<\/div>)?/gs)].map(
+      (found) => [found[1]?.startsWith('class="note"') ? "note" : "status", found[2] ?? "", found[3] ?? ""],
+    );
+  }
+
+  test("is a lighter note of the timeline, under the delivery of its time", () => {
+    const html = timeline([
+      ["2030-03-04T09:05:00+00:00", "out_for_delivery"],
+      ["2030-03-04T10:42:00+00:00", "home", "doorbell"],
+      ["2030-03-04T10:42:00+00:00", "delivered"],
+      ["2030-03-04T11:15:00+00:00", "home", "camera"],
+      ["2030-03-04T11:20:00+00:00", "home", "sensor"],
+    ]);
+    assert.deepEqual(rows(html), [
+      ["note", "Sensor triggered", "4 Mar 2030, 11:20 · Home Assistant"],
+      ["note", "Package seen", "4 Mar 2030, 11:15 · Home Assistant"],
+      ["status", "Delivered", "4 Mar 2030, 10:42 · E-mail"],
+      ["note", "Doorbell rang", "4 Mar 2030, 10:42 · Home Assistant"],
+      ["status", "Out for delivery", "4 Mar 2030, 09:05 · E-mail"],
+    ]);
     const items = html.split("<li ").slice(1);
-    assert.match(items[3] ?? "", /--dot-color: var\(--secondary-text-color, #727272\)/);
-    assert.doesNotMatch(items[2] ?? "", /--dot-color: var\(--secondary-text-color/);
+    assert.match(items[3] ?? "", /^class="note" style="--dot-color: var\(--secondary-text-color, #727272\)"/);
+    assert.doesNotMatch(items[2] ?? "", /class="note"|--dot-color: var\(--secondary-text-color/);
+  });
+
+  test("folds one day's notes of one kind between two statuses into one row", () => {
+    const html = timeline([
+      ["2030-03-04T09:05:00+00:00", "out_for_delivery"],
+      ["2030-03-04T21:30:00+00:00", "home", "doorbell"],
+      ["2030-03-04T21:31:00+00:00", "home", "camera"],
+      ["2030-03-04T21:36:00+00:00", "home", "sensor"],
+      ["2030-03-04T21:41:00+00:00", "home", "doorbell"],
+      ["2030-03-04T21:45:00+00:00", "home", "camera"],
+      ["2030-03-04T21:52:00+00:00", "home", "doorbell"],
+      ["2030-03-04T21:55:00+00:00", "delivered"],
+      ["2030-03-04T22:10:00+00:00", "home", "doorbell"],
+      ["2030-03-05T00:05:00+00:00", "home", "doorbell"],
+      ["2030-03-05T00:20:00+00:00", "home", "doorbell"],
+    ]);
+    // How a range spaces its dash depends on the browser.
+    const found = rows(html).map(([kind, title, meta]) => [kind, title, meta.replace(/\s*–\s*/g, "–")]);
+    assert.deepEqual(found, [
+      ["note", "Doorbell rang twice", "5 Mar 2030, 00:05–00:20 · Home Assistant"],
+      ["note", "Doorbell rang", "4 Mar 2030, 22:10 · Home Assistant"],
+      ["status", "Delivered", "4 Mar 2030, 21:55 · E-mail"],
+      ["note", "Doorbell rang 3 times", "4 Mar 2030, 21:30–21:52 · Home Assistant"],
+      ["note", "Package seen twice", "4 Mar 2030, 21:31–21:45 · Home Assistant"],
+      ["note", "Sensor triggered", "4 Mar 2030, 21:36 · Home Assistant"],
+      ["status", "Out for delivery", "4 Mar 2030, 09:05 · E-mail"],
+    ]);
   });
 });
 

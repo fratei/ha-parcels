@@ -38,6 +38,11 @@ Taps
     and says so, quietly, in the notification's place; the same tap within
     two minutes, as when a phone sends it twice, says nothing, nor does a
     tap during quiet hours (see :mod:`.interruptions`).
+Kept in memory
+    The buttons of a notification whose sending tells something Parcels
+    doesn't store, as the nobody-home alerts tell when nobody was home, are
+    kept in memory only (see ``Offer.stored``): after a restart their taps
+    do nothing.
 """
 
 from __future__ import annotations
@@ -202,6 +207,9 @@ class Offer:
     muting: Muting
     # When the doorbell rang: Delivered marks the parcel delivered then.
     at: datetime | None = None
+    # False keeps the buttons in memory only, and housekeeping off the stored
+    # ones, for a notification whose sending tells when nobody was home.
+    stored: bool = True
 
 
 def shop_to_mute(parcel: Parcel) -> str | None:
@@ -265,6 +273,8 @@ class NotificationButtons:
         self.entry = entry
         self._engine = engine
         self._state: dict[str, dict[str, Any]] = {}
+        # The buttons of offers not stored (see Offer.stored).
+        self._memory: dict[str, dict[str, Any]] = {}
         self._admins: frozenset[str] = frozenset()
         self._lock = asyncio.Lock()
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -314,7 +324,11 @@ class NotificationButtons:
         )
 
     def diagnostics(self) -> dict[str, Any]:
-        """Return counts for the diagnostics: no tokens or IDs."""
+        """Return counts for the diagnostics: no tokens or IDs.
+
+        Only the stored buttons count: those kept in memory would tell when
+        their notifications went.
+        """
         now = dt_util.utcnow()
         records = self._data.values()
         return {
@@ -336,7 +350,8 @@ class NotificationButtons:
         if self._stopped or (buttons := self._buttons(offer, device)) == []:
             return []
         now = dt_util.utcnow()
-        self._forget(now)
+        self._forget(now, stored=offer.stored)
+        records = self._data if offer.stored else self._memory
         state = offer.parcel.state
         actions: list[dict[str, Any]] = []
         for button in buttons:
@@ -359,7 +374,7 @@ class NotificationButtons:
                     record["shop"] = shop_to_mute(offer.parcel) or ""
                 if button is Button.ARRIVED and offer.at is not None:
                     record["at"] = dt_to_str(offer.at)
-                self._data[token] = record
+                records[token] = record
                 action: dict[str, Any] = {
                     "action": f"{ACTION_PREFIX}{token}",
                     "title": title,
@@ -374,7 +389,7 @@ class NotificationButtons:
                     "uri": self._uri(offer, button),
                 }
             actions.append(action)
-        if any(button in ACTIONS for button in buttons):
+        if offer.stored and any(button in ACTIONS for button in buttons):
             self._engine.async_schedule_save()
         return actions
 
@@ -384,6 +399,7 @@ class NotificationButtons:
             value = action.get("action")
             if isinstance(value, str) and (found := _ACTION_RE.fullmatch(value)):
                 self._data.pop(found.group(1), None)
+                self._memory.pop(found.group(1), None)
 
     def _buttons(self, offer: Offer, device: Recipient) -> list[Button]:
         """Return the buttons a device gets, in order."""
@@ -432,15 +448,20 @@ class NotificationButtons:
             Button.ORDER: links.order,
         }.get(button)
 
-    def _forget(self, now: datetime) -> None:
-        """Forget buttons long expired, and those of parcels gone."""
+    def _forget(self, now: datetime, *, stored: bool = True) -> None:
+        """Forget buttons long expired, and those of parcels gone.
+
+        Those kept in memory always; the stored ones with ``stored``, so that
+        a notification whose buttons aren't stored changes nothing stored.
+        """
         parcels = self._engine.data.parcels
-        for token, record in list(self._data.items()):
-            if (
-                record["parcel"] not in parcels
-                or _until(record) + REMEMBER_EXPIRED < now
-            ):
-                del self._data[token]
+        for records in (self._data, self._memory) if stored else (self._memory,):
+            for token, record in list(records.items()):
+                if (
+                    record["parcel"] not in parcels
+                    or _until(record) + REMEMBER_EXPIRED < now
+                ):
+                    del records[token]
 
     # -- Taps -------------------------------------------------------------
 
@@ -454,7 +475,8 @@ class NotificationButtons:
         async with self._lock:
             if self._stopped:
                 return
-            record = self._data.get(found.group(1))
+            token = found.group(1)
+            record = self._data.get(token) or self._memory.get(token)
             if record is None or record["user"] != user_id:
                 return
             user = await self.hass.auth.async_get_user(user_id)
@@ -585,10 +607,13 @@ def offers(
     tag: str,
     muting: Muting,
     at: datetime | None = None,
+    *,
+    stored: bool = True,
 ) -> Offer | None:
     """Return the offer of a notification about ``parcels``: one parcel only.
 
-    ``at`` is when the doorbell rang, for the doorbell's question.
+    ``at`` is when the doorbell rang, for the doorbell's question. Without
+    ``stored``, its buttons are kept in memory only (see ``Offer.stored``).
     """
     if len(parcels) != 1 or key not in BUTTON_SETS:
         return None
@@ -600,4 +625,5 @@ def offers(
         links=parcel_links(parcel),
         muting=muting,
         at=at,
+        stored=stored,
     )

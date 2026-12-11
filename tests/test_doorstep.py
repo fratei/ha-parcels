@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import datetime
+from datetime import datetime, timedelta
+from itertools import count
 import json
 import re
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components import persistent_notification
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockUser
@@ -25,6 +28,8 @@ from custom_components.parcels.const import (
     CONF_NOBODY_HOME_PERSONS,
     CONF_PACKAGE_CAMERAS,
     CONF_QUIET_START,
+    DOMAIN,
+    PERSISTENT_NOTIFICATION_ID,
     ParcelStatus,
 )
 from custom_components.parcels.dedup import (
@@ -33,7 +38,7 @@ from custom_components.parcels.dedup import (
     mark_not_mine,
     merge_parcels,
 )
-from custom_components.parcels.doorstep import Doorstep, ring_counts
+from custom_components.parcels.doorstep import SETTLE_WAIT, Doorstep, ring_counts
 from custom_components.parcels.models import (
     MAX_HOME_EVENTS,
     HomeEvent,
@@ -43,6 +48,7 @@ from custom_components.parcels.models import (
     Source,
     home_events,
 )
+from custom_components.parcels.notifier import sounds
 from custom_components.parcels.views import SYSTEM_VIEWER, details, parcel_json
 
 from .common import add_hub, async_setup_parcels
@@ -68,8 +74,8 @@ S = ParcelStatus
 DOORBELL = "event.front_door_doorbell"
 CAMERA = "event.porch_camera"
 MAILBOX = "binary_sensor.mailbox_flap"
-# The doorbell's questions, the ring alert, and the nobody-home alerts' random tags.
-DOOR_TAG = re.compile(r"parcels-(?:doorbell-.+|away-ring|[0-9a-f]{16})")
+# The doorbell's questions, the nobody-home alerts and the ring alert.
+DOOR_TAG = re.compile(r"parcels-(?:doorbell|away)-.+")
 
 
 class Host(FakeHost):
@@ -175,13 +181,23 @@ async def env(
             await service.async_stop()
 
 
-def heard(phone: Any) -> list[dict[str, Any]]:
-    """Return the doorstep's notifications a phone got, and forget all it got."""
+def door(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the doorstep's notifications among pushes."""
     return [
         payload
-        for payload in phone.take()
+        for payload in payloads
         if DOOR_TAG.fullmatch(str(payload.get("data", {}).get("tag", "")))
     ]
+
+
+def heard(phone: Any) -> list[dict[str, Any]]:
+    """Return the doorstep's notifications a phone got, and forget all it got."""
+    return door(phone.take())
+
+
+def alerting(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the pushes that alert: sounding, not quiet."""
+    return [payload for payload in payloads if sounds(payload)]
 
 
 def question_tag(parcel: Parcel) -> str:
@@ -189,11 +205,9 @@ def question_tag(parcel: Parcel) -> str:
     return f"parcels-doorbell-{parcel.id.removeprefix('p_')}"
 
 
-def away_tag(payload: dict[str, Any]) -> str:
-    """Return a nobody-home alert's tag: random, naming no parcel or reason."""
-    tag = payload["data"]["tag"]
-    assert re.fullmatch(r"parcels-[0-9a-f]{16}", tag)
-    return tag
+def away_tag(parcel: Parcel) -> str:
+    """Return the tag of the nobody-home alert about a parcel."""
+    return f"parcels-away-{parcel.id.removeprefix('p_')}"
 
 
 def cleared(tag: str) -> dict[str, Any]:
@@ -343,6 +357,23 @@ async def test_a_camera_counts_packages_and_a_sensor_turning_on(env: World) -> N
     await env.goto(at(12, 6))
     await env.turn("on")
     assert notes(parcel) == [(at(12, 5), "camera"), (at(12, 6), "sensor")]
+
+
+async def test_parcels_own_entities_are_never_watched(env: World) -> None:
+    """Its "Delivery today" sensor would note every delivery day."""
+    own = "binary_sensor.parcels_delivery_today"
+    er.async_get(env.hass).async_get_or_create(
+        "binary_sensor", DOMAIN, "delivery-today", suggested_object_id=own.split(".")[1]
+    )
+    env.hass.states.async_set(own, "off")
+    parcel = env.parcel(eta=on(), carrier=None)
+    await env.start_doorstep(**{CONF_DOOR_SENSORS: [own, MAILBOX]})
+    await env.goto(at(12))
+
+    await env.turn("on", own)
+    assert parcel.home_events == []
+    await env.turn("on")
+    assert notes(parcel) == [(at(12), "sensor")]
 
 
 async def test_nothing_is_watched_until_chosen(env: World) -> None:
@@ -527,6 +558,8 @@ async def test_quiet_hours_hold_the_question(env: World) -> None:
     assert heard(ipad) == []
 
     await env.goto(at(8, day=NEXT_DAY))
+    assert heard(ipad) == []
+    await env.goto(at(8, day=NEXT_DAY) + SETTLE_WAIT)
     [question] = heard(ipad)
     assert (question["title"], question["message"]) == (
         "Doorbell rang yesterday at 21:30",
@@ -551,21 +584,21 @@ async def test_no_question_while_phone_notifications_are_off(env: World) -> None
 # -- Nobody home --------------------------------------------------------------
 
 
-async def test_nobody_home_as_a_parcel_goes_out(env: World) -> None:
+async def test_nobody_home_as_everyone_leaves(env: World) -> None:
     """Once per parcel a day, with Manage delivery and Mute this shop.
 
-    The alert leaves the phones once the parcel is delivered.
+    Out for delivery, it's time-sensitive. The alert leaves the phones once
+    the parcel is delivered.
     """
     ipad = env.phone("Alex iPad", ALEX, "ipad")
     pixel = env.phone("Sam Pixel", SAM, "android")
-    parcel = amazon_parcel(env, eta=on())
+    parcel = amazon_parcel(env, S.OUT_FOR_DELIVERY, on())
     await env.start_doorstep(**{CONF_DOORBELLS: [], CONF_NOBODY_HOME: True})
     await env.goto(at(9, 30))
-    await env.everyone("not_home")
-    assert heard(ipad) == []
+    ipad.take()
+    pixel.take()
 
-    env.change(parcel, S.OUT_FOR_DELIVERY)
-    await env.settle()
+    await env.everyone("not_home")
 
     [alert] = heard(ipad)
     [sams] = heard(pixel)
@@ -573,7 +606,7 @@ async def test_nobody_home_as_a_parcel_goes_out(env: World) -> None:
     assert titles(sams) == ["Manage delivery"]
     alert["data"].pop("actions")
     sams["data"].pop("actions")
-    tag = away_tag(alert)
+    tag = away_tag(parcel)
     message = "Your Amazon parcel is out for delivery with DPD."
     assert alert == {
         "title": "Nobody's home",
@@ -595,11 +628,47 @@ async def test_nobody_home_as_a_parcel_goes_out(env: World) -> None:
     await env.goto(at(10))
     env.change(parcel, S.OUT_FOR_DELIVERY, eta=window(12, 14))
     await env.settle()
+    env.presence("home", ALEX)
+    await env.settle()
+    env.presence("not_home", ALEX)
+    await env.settle()
     assert heard(ipad) == []
 
     env.change(parcel, S.DELIVERED)
     await env.settle()
     assert heard(ipad) == heard(pixel) == [cleared(tag)]
+
+
+async def test_one_alert_per_device_as_a_parcel_goes_out(env: World) -> None:
+    """Its news and the nobody-home alert alert each device once.
+
+    The alert comes after the news, quietly: on an iPhone after its Live
+    Activity's update, or its start, which can't be quiet.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    today = amazon_parcel(env, eta=on())
+    early = amazon_parcel(env, eta=on(NEXT_DAY), number=1)
+    await env.start_doorstep(**{CONF_DOORBELLS: [], CONF_NOBODY_HOME: True})
+    await env.goto(at(9, 30))
+    await env.everyone("not_home")
+    for phone in (iphone, ipad, pixel):
+        phone.take()
+
+    for parcel, minute in ((today, 0), (early, 30)):
+        await env.goto(at(10, minute))
+        env.change(parcel, S.OUT_FOR_DELIVERY)
+        await env.settle()
+        await env.settle()
+        for phone in (iphone, ipad, pixel):
+            pushes = phone.take()
+            [alert] = door(pushes)
+            link = alert["data"].get("url") or alert["data"]["clickAction"]
+            assert (alert["title"], link) == ("Nobody's home", link_of(parcel))
+            assert alerting(pushes) == [pushes[0]]
+            assert pushes.index(alert) > 0
+    assert iphone.take() == ipad.take() == pixel.take() == []
 
 
 async def test_unknown_presence_counts_as_maybe_home(env: World) -> None:
@@ -652,6 +721,7 @@ async def test_nobody_home_as_a_time_window_starts(env: World) -> None:
 
     await env.goto(at(14))
     [alert] = heard(ipad)
+    assert alert["data"]["tag"] == away_tag(first)
     assert alert["data"]["url"] == link_of(first)
     assert (
         alert["message"] == "Your Amazon parcel is expected 14:00\u201316:00 with DPD."
@@ -671,7 +741,7 @@ async def test_nobody_home_as_a_time_window_starts(env: World) -> None:
     env.change(second, S.OUT_FOR_DELIVERY, eta=window(15, 17))
     await env.settle()
     [out] = heard(ipad)
-    assert away_tag(out) != away_tag(alert)
+    assert out["data"]["tag"] == away_tag(second)
     assert (out["data"]["url"], out["message"]) == (
         link_of(second),
         "Your Amazon parcel is out for delivery with DPD.",
@@ -691,17 +761,86 @@ async def test_nobody_home_waits_for_the_end_of_quiet_hours(env: World) -> None:
     assert heard(ipad) == []
 
     await env.goto(at(8))
-    assert [payload["title"] for payload in heard(ipad)] == ["Nobody's home"]
+    pushes = ipad.take()
+    await env.goto(at(8) + SETTLE_WAIT)
+    pushes += ipad.take()
+    assert [payload["title"] for payload in door(pushes)] == ["Nobody's home"]
+    assert alerting(pushes) == [pushes[0]]
 
 
-async def test_a_ring_while_nobody_is_home(env: World) -> None:
-    """It says so once per ring, naming the parcel, and asks nothing.
+async def test_what_quiet_hours_held_makes_one_alert_per_device(env: World) -> None:
+    """As they end, a device's first notification alerts and the rest are quiet.
 
-    Not during quiet hours.
+    The parcels' news and the doorstep's, which goes after it; an iPhone's
+    Live Activity, which can't start quietly, comes first.
     """
+    iphone = env.phone("Alex iPhone", ALEX)
     ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    shop = env.parcel(eta=on(), merchant="Leroy Merlin", carrier=None)
+    out = amazon_parcel(env, eta=on(NEXT_DAY))
+    await env.start_doorstep(**{CONF_QUIET_START: "21:00:00", CONF_NOBODY_HOME: True})
+    await env.goto(at(21, 30))
+    await env.ring()
+    await env.goto(at(23))
+    await env.everyone("not_home")
+    await env.goto(at(7, 30, day=NEXT_DAY))
+    env.change(out, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    for phone in (iphone, ipad, pixel):
+        phone.take()
+
+    await env.goto(at(8, day=NEXT_DAY))
+    await env.goto(at(8, day=NEXT_DAY) + SETTLE_WAIT)
+    for phone in (iphone, ipad, pixel):
+        pushes = phone.take()
+        assert sorted(payload["title"] for payload in door(pushes)) == [
+            "Doorbell rang yesterday at 21:30",
+            "Nobody's home",
+        ]
+        assert alerting(pushes) == [pushes[0]]
+        assert pushes[0]["data"]["tag"] not in (question_tag(shop), away_tag(out))
+
+
+async def test_muting_takes_the_question_and_the_alert_off(env: World) -> None:
+    """As when Mute this shop is tapped on the alert: on every phone."""
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    shop = env.parcel(eta=on(), merchant="Leroy Merlin", carrier=None)
     out = track(amazon_parcel(env, S.OUT_FOR_DELIVERY, on()))
-    env.parcel(eta=on(), merchant="Leroy Merlin", carrier=None)
+    await env.start_doorstep(**{CONF_NOBODY_HOME: True})
+    await env.goto(at(9, 30))
+    await env.ring()
+    await env.goto(at(9, 45))
+    await env.everyone("not_home")
+    assert [payload["data"]["tag"] for payload in heard(ipad)] == [
+        question_tag(shop),
+        away_tag(out),
+    ]
+    heard(pixel)
+
+    assert env.entry is not None
+    env.hass.config_entries.async_update_entry(
+        env.entry, options={**env.entry.options, CONF_MUTED_SHOPS: ["Leroy Merlin"]}
+    )
+    env.changed()
+    await env.settle()
+    assert heard(ipad) == heard(pixel) == [cleared(question_tag(shop))]
+
+    env.hass.config_entries.async_update_entry(
+        env.entry,
+        options={**env.entry.options, CONF_MUTED_SHOPS: ["Leroy Merlin", "Amazon"]},
+    )
+    env.changed()
+    await env.settle()
+    assert heard(ipad) == heard(pixel) == [cleared(away_tag(out))]
+
+
+async def test_the_ring_alert_leaves_with_the_parcel_it_names(env: World) -> None:
+    """Once it's delivered, and the next day."""
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    first = track(amazon_parcel(env, S.OUT_FOR_DELIVERY, on()))
+    second = track(amazon_parcel(env, eta=window(16, 18), number=1))
     await env.start_doorstep(**{CONF_NOBODY_HOME: True})
     await env.goto(at(9, 30))
     await env.everyone("not_home")
@@ -710,12 +849,91 @@ async def test_a_ring_while_nobody_is_home(env: World) -> None:
     await env.goto(at(14, 46))
     await env.ring()
     [ring] = heard(ipad)
+    assert ring["data"]["url"] == link_of(first)
+    env.change(first, S.DELIVERED)
+    await env.settle()
+    assert sorted(payload["data"]["tag"] for payload in heard(ipad)) == [
+        away_tag(first),
+        "parcels-away-ring",
+    ]
+
+    await env.goto(at(16, 10))
+    await env.ring()
+    [again] = [
+        payload
+        for payload in heard(ipad)
+        if payload["data"]["tag"] == "parcels-away-ring"
+    ]
+    assert again["data"]["url"] == link_of(second)
+    await env.goto(at(8, day=NEXT_DAY))
+    assert cleared("parcels-away-ring") in heard(ipad)
+
+
+async def test_the_nobody_home_alerts_buttons_stay_in_memory(env: World) -> None:
+    """Mute this shop works until a restart, and nothing of the alert is stored."""
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    amazon = amazon_parcel(env, eta=on())
+    zalando = env.parcel(eta=on(), merchant="Zalando")
+    await env.start_doorstep(**{CONF_DOORBELLS: [], CONF_NOBODY_HOME: True})
+    await env.goto(at(9, 30))
+    await env.everyone("not_home")
+    await env.goto(at(10))
+    env.change(amazon, S.OUT_FOR_DELIVERY)
+    env.change(zalando, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    alerts = {payload["data"]["tag"]: payload for payload in heard(ipad)}
+    assert set(alerts) == {away_tag(amazon), away_tag(zalando)}
+    stored = env.host.data.engine["buttons"].values()
+    assert {record["tag"] for record in stored}.isdisjoint(alerts)
+    assert all(record["button"] != "mute_shop" for record in stored)
+
+    await tap(env, button(alerts[away_tag(amazon)], "Mute this shop"))
+    assert env.entry is not None
+    assert env.entry.options[CONF_MUTED_SHOPS] == ["Amazon"]
+
+    host = env.host
+    assert host.buttons is not None
+    await host.buttons.async_stop()
+    host.buttons = NotificationButtons(env.hass, env.entry, host)
+    await host.buttons.async_start()
+    await tap(env, button(alerts[away_tag(zalando)], "Mute this shop"))
+    assert env.entry.options[CONF_MUTED_SHOPS] == ["Amazon"]
+    assert heard(ipad) == []
+
+
+async def test_a_ring_while_nobody_is_home(env: World) -> None:
+    """Its question says so; once per ring, the ring alert names the others.
+
+    The others are the parcels it asks nothing about. Not during quiet hours.
+    """
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    out = track(amazon_parcel(env, S.OUT_FOR_DELIVERY, on()))
+    shop = env.parcel(eta=on(), merchant="Leroy Merlin", carrier=None)
+    await env.start_doorstep(**{CONF_NOBODY_HOME: True})
+    await env.goto(at(9, 30))
+    await env.everyone("not_home")
+    heard(ipad)
+
+    await env.goto(at(14, 46))
+    await env.ring()
+    question, ring = heard(ipad)
+    assert titles(question) == ["Delivered", "Not yet"]
+    assert (question["title"], question["message"], question["data"]["tag"]) == (
+        "Doorbell rang at 14:46. Nobody's home.",
+        "Did the Leroy Merlin parcel arrive?",
+        question_tag(shop),
+    )
     assert titles(ring) == ["Manage delivery"]
     ring["data"].pop("actions")
+    # Quietly, after the question.
     assert ring == {
         "title": "Doorbell rang. Nobody's home.",
-        "message": "It may be your Amazon parcel, out for delivery with DPD (+1 more).",
-        "data": {"tag": "parcels-away-ring", "url": link_of(out), "push": URGENT},
+        "message": "It may be your Amazon parcel, out for delivery with DPD.",
+        "data": {
+            "tag": "parcels-away-ring",
+            "url": link_of(out),
+            "push": {"interruption-level": "passive"},
+        },
     }
 
     await env.goto(at(14, 50))
@@ -723,17 +941,18 @@ async def test_a_ring_while_nobody_is_home(env: World) -> None:
     assert heard(ipad) == []
     await env.goto(at(15))
     await env.ring()
-    assert [payload["title"] for payload in heard(ipad)] == [
-        "Doorbell rang. Nobody's home."
-    ]
+    [again] = heard(ipad)
+    assert (again["title"], again["message"], again["data"]["push"]) == (
+        "Doorbell rang. Nobody's home.",
+        "It may be your Amazon parcel, out for delivery with DPD (+1 more).",
+        URGENT,
+    )
 
     env.presence("home", ALEX)
     await env.settle()
     await env.goto(at(15, 20))
     await env.ring()
-    assert [payload["message"] for payload in heard(ipad)] == [
-        "Did the Leroy Merlin parcel arrive?"
-    ]
+    assert heard(ipad) == []
 
     env.presence("not_home", ALEX)
     await env.settle()
@@ -743,35 +962,162 @@ async def test_a_ring_while_nobody_is_home(env: World) -> None:
     assert len(out.home_events) == 4
 
 
-async def test_nothing_says_whether_anyone_was_home(env: World) -> None:
-    """Neither what's stored nor the diagnostics."""
+async def test_a_ring_arriving_late_joins_the_one_after_it(env: World) -> None:
+    """Rings within 10 minutes of the first are one, in whatever order they come.
+
+    One note, at the first ring's time, and one ring alert.
+    """
     ipad = env.phone("Alex iPad", ALEX, "ipad")
-    amazon_parcel(env, S.OUT_FOR_DELIVERY, on())
-    amazon_parcel(env, eta=window(14, 16), number=1)
-    doorstep = await env.start_doorstep(**{CONF_NOBODY_HOME: True})
-    await env.goto(at(10))
+    out = track(amazon_parcel(env, S.OUT_FOR_DELIVERY, on()))
+    await env.start_doorstep(**{CONF_NOBODY_HOME: True})
+    await env.goto(at(9, 30))
     await env.everyone("not_home")
+    heard(ipad)
+    first = at(15, 29) + timedelta(seconds=30)
+
+    await env.goto(at(15, 30))
+    await env.ring()
+    await env.goto(at(15, 30) + timedelta(seconds=30))
+    await env.ring(when=first)
+    assert notes(out) == [(first, "doorbell")]
+    assert [payload["title"] for payload in heard(ipad)] == [
+        "Doorbell rang. Nobody's home."
+    ]
+
+    await env.goto(first + timedelta(minutes=10))
+    await env.ring()
+    assert notes(out) == [
+        (first, "doorbell"),
+        (first + timedelta(minutes=10), "doorbell"),
+    ]
+    assert [payload["title"] for payload in heard(ipad)] == [
+        "Doorbell rang. Nobody's home."
+    ]
+
+
+async def live_the_day(env: World, *, away: bool) -> tuple[str, list[str]]:
+    """Live a day with the door watched and the nobody-home alert on.
+
+    Alex and Sam leave at 09:30; Jo stays home, unless ``away``. Return what's
+    stored, with the diagnostics, as JSON, without the random tokens of the
+    buttons and IDs of the events; and the titles the phones heard from the
+    doorstep.
+    """
+    hass = env.hass
+    env.freezer.move_to(at(9))
+    env.host = Host()
+    env._numbers = count(1)
+    env.tokens.clear()
+    persistent_notification.async_dismiss(hass, PERSISTENT_NOTIFICATION_ID)
+    hass.states.async_set(DOORBELL, STATE_UNKNOWN, {"device_class": "doorbell"})
+    env.presence("home", ALEX, SAM, JO)
+    van = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="IKEA", carrier=None)
+    tracked = track(amazon_parcel(env, eta=on()))
+    gift = env.parcel(
+        eta=window(14, 16),
+        merchant="Worten",
+        carrier=None,
+        private=True,
+        owners=(SAM,),
+    )
+    late = env.parcel(eta=window(21, 23), merchant="Leroy Merlin", carrier=None)
+    host = env.host
+    doorstep = await env.start_doorstep(**{CONF_NOBODY_HOME: True})
+    heard_titles: list[str] = []
+
+    def listen() -> list[dict[str, Any]]:
+        payloads = [
+            payload for phone in env.push.phones.values() for payload in heard(phone)
+        ]
+        heard_titles.extend(payload.get("title", "") for payload in payloads)
+        return payloads
+
+    await env.goto(at(9, 30))
+    env.presence("not_home", ALEX, SAM)
+    env.presence("not_home" if away else "home", JO)
+    await env.settle()
+    await env.goto(at(10))
+    env.change(tracked, S.OUT_FOR_DELIVERY)
+    await env.settle()
     await env.goto(at(14))
     await env.goto(at(14, 46))
     await env.ring()
-    assert [payload["title"] for payload in heard(ipad)] == [
-        "Nobody's home",
+    await env.goto(at(14, 47))
+    await env.ring(when=at(14, 45) + timedelta(seconds=30))
+    question = next(
+        (
+            payload
+            for payload in listen()
+            if payload["data"]["tag"] == question_tag(van) and "url" in payload["data"]
+        ),
+        None,
+    )
+    await env.goto(at(15))
+    if question is not None:
+        await tap(env, button(question, "Not yet"))
+    await env.goto(at(16))
+    env.change(gift, S.DELIVERED)
+    await env.settle()
+    await env.goto(at(21))
+    await env.goto(at(22, 30))
+    await env.ring()
+    await env.goto(at(8, day=NEXT_DAY))
+    await env.goto(at(8, 30, day=NEXT_DAY))
+
+    assert host.buttons is not None
+    assert host.notifier is not None
+    stored = host.data.as_dict()
+    for parcel in stored["parcels"]:
+        for number, event in enumerate(parcel["events"]):
+            # Random in each run, as the tokens are.
+            event["id"] = number
+    stored["engine"]["buttons"] = sorted(
+        json.dumps(record, sort_keys=True)
+        for record in stored["engine"]["buttons"].values()
+    )
+    snapshot = json.dumps(
+        {
+            "store": stored,
+            "doorstep": doorstep.diagnostics(),
+            "buttons": host.buttons.diagnostics(),
+            "notifier": host.notifier.diagnostics(),
+        },
+        sort_keys=True,
+        default=str,
+    )
+    listen()
+    for service in (host.doorstep, host.notifier, host.buttons):
+        if service is not None:
+            await service.async_stop()
+    host.doorstep = host.notifier = host.buttons = None
+    assert len(late.home_events) == 1
+    return snapshot, heard_titles
+
+
+async def test_nothing_stored_says_whether_anyone_was_home(env: World) -> None:
+    """The same day, with Jo home and with nobody home, stores the same.
+
+    The store, the buttons and the diagnostics: only what the phones hear
+    differs.
+    """
+    env.phone("Alex iPhone", ALEX)
+    env.phone("Alex iPad", ALEX, "ipad")
+    env.phone("Sam Pixel", SAM, "android")
+
+    home, home_heard = await live_the_day(env, away=False)
+    away, away_heard = await live_the_day(env, away=True)
+
+    assert away == home
+    assert not any("Nobody's home" in title for title in home_heard)
+    for title in (
         "Nobody's home",
         "Doorbell rang. Nobody's home.",
-    ]
-
-    stored = env.host.data.engine["doorstep"]
-    assert set(stored) == {"questions", "windows"}
-    assert stored["questions"] == {}
-    text = json.dumps(
-        [env.host.data.engine, [p.as_dict() for p in env.host.data.parcels.values()]]
-    )
-    for word in ("not_home", "away", ALEX, SAM, JO):
-        assert word not in text
-    diagnostics = doorstep.diagnostics()
-    assert diagnostics["doorbells"] == 1
-    assert diagnostics["notes"] == 2
-    assert "away" not in json.dumps(diagnostics)
+        "Doorbell rang at 14:46. Nobody's home.",
+    ):
+        assert title in away_heard
+    assert "Doorbell rang at 14:46" in home_heard
+    assert "Doorbell rang yesterday at 22:30" in home_heard
+    assert "Doorbell rang yesterday at 22:30" in away_heard
 
 
 # -- Kept with the parcel -------------------------------------------------------

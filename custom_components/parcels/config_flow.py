@@ -211,12 +211,20 @@ def _mobile_app_devices(*, multiple: bool) -> DeviceSelector:
     )
 
 
-def _entities(domain: str, device_class: str | None = None) -> EntitySelector:
-    """Return a selector of entities of a domain, and of a device class."""
+def _entities(
+    domain: str, device_class: str | None = None, exclude: Iterable[str] = ()
+) -> EntitySelector:
+    """Return a selector of entities of a domain, and of a device class.
+
+    It doesn't offer ``exclude``, which Home Assistant also refuses on submit.
+    """
     found = EntityFilterSelectorConfig(domain=domain)
     if device_class is not None:
         found["device_class"] = device_class
-    return EntitySelector(EntitySelectorConfig(filter=found, multiple=True))
+    config = EntitySelectorConfig(filter=found, multiple=True)
+    if excluded := sorted(set(exclude)):
+        config["exclude_entities"] = excluded
+    return EntitySelector(config)
 
 
 def _persons(*, multiple: bool) -> EntitySelector:
@@ -241,12 +249,21 @@ _PARCEL_APP_ADDING = [
 _MUTABLE_CARRIERS = sorted(code for code in CARRIER_NAMES if code != "other")
 
 
-def hub_schema(shops: Iterable[str] = ()) -> probatio.Schema:
-    """Return the hub options' schema; ``shops`` are the names to mute from."""
-    return probatio.Schema(_hub_fields(sorted(set(shops), key=str.casefold)))
+def hub_schema(
+    shops: Iterable[str] = (), exclude: Mapping[str, Iterable[str]] | None = None
+) -> probatio.Schema:
+    """Return the hub options' schema; ``shops`` are the names to mute from.
+
+    ``exclude`` gives, by door option, the entities its picker doesn't offer.
+    """
+    return probatio.Schema(
+        _hub_fields(sorted(set(shops), key=str.casefold), exclude or {})
+    )
 
 
-def _hub_fields(shops: list[str]) -> dict[Any, Any]:
+def _hub_fields(
+    shops: list[str], exclude: Mapping[str, Iterable[str]]
+) -> dict[Any, Any]:
     return {
         probatio.Optional(CONF_NOTIFY_PERSONS): _persons(multiple=True),
         probatio.Optional(CONF_EXCLUDED_DEVICES): _mobile_app_devices(multiple=True),
@@ -278,9 +295,15 @@ def _hub_fields(shops: list[str]) -> dict[Any, Any]:
             visible={"field": CONF_HEADS_UP, "value": True},
         ): TimeSelector(),
         # What Home Assistant sees at the door, and who's home (doorstep.py).
-        probatio.Optional(CONF_DOORBELLS): _entities("event", "doorbell"),
-        probatio.Optional(CONF_DOOR_SENSORS): _entities("binary_sensor"),
-        probatio.Optional(CONF_PACKAGE_CAMERAS): _entities("event"),
+        probatio.Optional(CONF_DOORBELLS): _entities(
+            "event", "doorbell", exclude.get(CONF_DOORBELLS, ())
+        ),
+        probatio.Optional(CONF_DOOR_SENSORS): _entities(
+            "binary_sensor", exclude=exclude.get(CONF_DOOR_SENSORS, ())
+        ),
+        probatio.Optional(CONF_PACKAGE_CAMERAS): _entities(
+            "event", exclude=exclude.get(CONF_PACKAGE_CAMERAS, ())
+        ),
         probatio.Required(
             CONF_NOBODY_HOME, default=DEFAULT_NOBODY_HOME
         ): BooleanSelector(),
@@ -593,10 +616,16 @@ class HubOptionsFlow(OptionsFlow):
             if not errors:
                 return self.async_create_entry(data=options)
         shops = [*self._shops(), *_names(values.get(CONF_MUTED_SHOPS))]
+        schema = hub_schema(shops, self._door_exclusions(values))
         return self.async_show_form(
             step_id="hub",
-            data_schema=self.add_suggested_values_to_schema(hub_schema(shops), values),
+            data_schema=self.add_suggested_values_to_schema(schema, values),
             errors=errors,
+            description_placeholders={
+                "cameras": ", ".join(
+                    map(self._entity_name, self._without_packages(values))
+                )
+            },
         )
 
     def _shops(self) -> list[str]:
@@ -757,7 +786,7 @@ class HubOptionsFlow(OptionsFlow):
             errors[CONF_HEADS_UP_TIME] = "heads_up_in_quiet_hours"
         if options[CONF_PURGE_DAYS] <= options[CONF_ARCHIVE_DAYS]:
             errors[CONF_PURGE_DAYS] = "purge_before_archive"
-        if not all(map(self._detects_packages, options[CONF_PACKAGE_CAMERAS])):
+        if self._without_packages(options):
             errors[CONF_PACKAGE_CAMERAS] = "camera_no_package"
         if ai_task := options.get(CONF_AI_TASK):
             check = await safety.async_check_ai_task(self.hass, ai_task)
@@ -766,6 +795,42 @@ class HubOptionsFlow(OptionsFlow):
         if CONF_PARCEL_APP_KEY in options:
             await self._async_validate_parcel_app(options, errors)
         return errors
+
+    def _door_exclusions(self, values: Mapping[str, Any]) -> dict[str, list[str]]:
+        """Return the entities each door picker doesn't offer.
+
+        Parcels' own, which would note its own deliveries, and as cameras,
+        event entities that can't detect packages. Those already chosen stay,
+        so that the form can be saved and says what's wrong.
+        """
+        entries = er.async_get(self.hass).entities.values()
+        own = {entry.entity_id for entry in entries if entry.platform == DOMAIN}
+        events = {entry.entity_id for entry in entries if entry.domain == "event"}
+        events.update(self.hass.states.async_entity_ids("event"))
+        without = {entity for entity in events if not self._detects_packages(entity)}
+        return {
+            key: sorted((own | extra).difference(_names(values.get(key))))
+            for key, extra in (
+                (CONF_DOORBELLS, set()),
+                (CONF_DOOR_SENSORS, set()),
+                (CONF_PACKAGE_CAMERAS, without),
+            )
+        }
+
+    def _without_packages(self, values: Mapping[str, Any]) -> list[str]:
+        """Return the cameras chosen that can't detect packages."""
+        return [
+            entity
+            for entity in _names(values.get(CONF_PACKAGE_CAMERAS))
+            if not self._detects_packages(entity)
+        ]
+
+    def _entity_name(self, entity_id: str) -> str:
+        """Return an entity's name as Home Assistant shows it, else its ID."""
+        if (state := self.hass.states.get(entity_id)) is not None:
+            return state.name
+        entry = er.async_get(self.hass).async_get(entity_id)
+        return (entry and (entry.name or entry.original_name)) or entity_id
 
     def _detects_packages(self, entity_id: str) -> bool:
         """Return False for an event entity whose event types lack "package".

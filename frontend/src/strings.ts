@@ -434,6 +434,9 @@ export const STRINGS = {
   delivered: "Delivered",
   timeline: "Timeline",
   noTimeline: "No events yet.",
+  /** One day's notes of the door of one kind, between two statuses: "Doorbell rang twice". */
+  homeTwice: "{note} twice",
+  homeTimes: "{note} {count} times",
   provisional: "Provisional",
   provisionalHint: "Made from an order e-mail. It's completed when the shipping e-mail arrives.",
   archived: "Archived",

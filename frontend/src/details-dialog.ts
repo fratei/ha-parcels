@@ -25,9 +25,11 @@ import {
   statusFact,
 } from "./facts.ts";
 import {
+  dayKey,
   formatDate,
   formatDateRange,
   formatDateTime,
+  formatDateTimeRange,
   formatDayWithoutTime,
   formatWindow,
   localeOptions,
@@ -88,6 +90,7 @@ import { baseStyles, dialogStyles } from "./styles.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type {
   CustomerReturn,
+  HomeKind,
   OrderInfo,
   OrderLink,
   Parcel,
@@ -130,6 +133,46 @@ function newestFirst(entries: readonly TimelineEntry[]): TimelineEntry[] {
     .map((entry, index) => ({ entry, index, time: parseInstant(entry.time) ?? -Infinity }))
     .sort((a, b) => b.time - a.time || b.index - a.index)
     .map(({ entry }) => entry);
+}
+
+/** One day's notes of what Home Assistant saw at the door, of one kind, between two statuses. */
+interface NoteRow {
+  home: HomeKind;
+  count: number;
+  /** The oldest note's time, and the newest's. */
+  first: string;
+  last: string;
+}
+
+/**
+ * The timeline's rows, newest first: its entries, but between two statuses
+ * one day's notes of the door of one kind make one row, where its newest
+ * note would be, so that notes don't crowd the statuses out.
+ */
+function timelineRows(
+  timeline: readonly TimelineEntry[],
+  locale: LocaleOptions,
+): Array<TimelineEntry | NoteRow> {
+  const rows: Array<TimelineEntry | NoteRow> = [];
+  let notes = new Map<string, NoteRow>();
+  for (const entry of newestFirst(timeline)) {
+    if (!entry.home) {
+      notes = new Map();
+      rows.push(entry);
+      continue;
+    }
+    const key = `${entry.home} ${dayKey(entry.time, locale)}`;
+    const row = notes.get(key);
+    if (row) {
+      row.count += 1;
+      row.first = entry.time;
+    } else {
+      const added: NoteRow = { home: entry.home, count: 1, first: entry.time, last: entry.time };
+      notes.set(key, added);
+      rows.push(added);
+    }
+  }
+  return rows;
 }
 
 /** Tells a parcel's automatic merge from a later one, or null when it has none. */
@@ -421,6 +464,23 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       .timeline .entry-meta {
         font-size: 0.8125rem;
         color: var(--secondary-text-color, #727272);
+      }
+      .timeline li.note {
+        padding-bottom: 8px;
+        font-size: 0.875rem;
+        color: var(--secondary-text-color, #727272);
+      }
+      .timeline li.note .entry-title {
+        font-weight: 400;
+      }
+      .timeline li.note .entry-meta {
+        font-size: 0.75rem;
+      }
+      .timeline li.note .dot {
+        top: 5px;
+        inset-inline-start: 2px;
+        width: 8px;
+        height: 8px;
       }
       fieldset {
         margin: 0;
@@ -1481,9 +1541,11 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     }
     const locale = this.locale;
     return html`<ol class="timeline">
-      ${newestFirst(timeline).map((entry) => {
-        // A note of the door is never a status: it says what was seen, with a grey dot.
-        const status = entry.home ? homeLabel(entry.home) : statusLabel(entry.status);
+      ${timelineRows(timeline, locale).map((entry) => {
+        if ("count" in entry) {
+          return this._renderNotes(entry, locale);
+        }
+        const status = statusLabel(entry.status);
         const label = entry.label.trim();
         const time = entry.undated
           ? (entry.timeless && formatDayWithoutTime(entry.time, locale, MEDIUM_DATE)) || STRINGS.dateNotKnown
@@ -1499,6 +1561,21 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         </li>`;
       })}
     </ol>`;
+  }
+
+  /** Notes of the door: never a status, so lighter, with a small grey dot. */
+  private _renderNotes(row: NoteRow, locale: LocaleOptions): TemplateResult {
+    const note = homeLabel(row.home);
+    const title =
+      row.count === 1 ? note : fmt(row.count === 2 ? STRINGS.homeTwice : STRINGS.homeTimes, { note, count: row.count });
+    const time =
+      row.count === 1 ? formatDateTime(row.last, locale) : formatDateTimeRange(row.first, row.last, locale);
+    const meta = [time, sourceLabel("home")].filter(Boolean).join(" · ");
+    return html`<li class="note" style=${styleMap({ "--dot-color": statusColor("home") })}>
+      <span class="dot" aria-hidden="true"></span>
+      <div class="entry-title">${title}</div>
+      <div class="entry-meta">${meta}</div>
+    </li>`;
   }
 
   private _renderDateForm(): TemplateResult {

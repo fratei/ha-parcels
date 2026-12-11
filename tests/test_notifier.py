@@ -77,6 +77,7 @@ from custom_components.parcels.notifier import (
     DeviceKind,
     Notifier,
     classify_device,
+    sounds,
 )
 from custom_components.parcels.parsers.base import Eta
 
@@ -1063,6 +1064,53 @@ async def test_a_delivery_held_through_midnight_goes_when_quiet_hours_end(
     assert summary(iphone.take()) == [(news_tag(parcel), delivered)]
     await env.goto(at(12, 0, NEXT_DAY))
     assert iphone.take() == ipad.take() == pixel.take() == []
+
+
+async def test_what_quiet_hours_held_alerts_each_device_once(env: Env) -> None:
+    """As they end, a device's first notification alerts; the rest are quiet.
+
+    Not time-sensitive either. On Android, quiet is ``alert_once``. An
+    iPhone's Live Activity starts first, as it can't start quietly. News
+    after those first 2 minutes alerts again.
+    """
+    env.hub()
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    first = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    second = env.parcel(eta=on(), merchant="IKEA", carrier="ctt")
+    third = env.parcel(eta=on(NEXT_DAY), merchant="Fnac", carrier="ctt")
+    await env.start()
+    await env.goto(at(9))
+    await env.goto(at(23, 20))
+    for parcel in (first, second):
+        env.change(parcel, S.DELIVERED, when=at(23, 20))
+    await env.settle()
+    iphone.take()
+    ipad.take()
+    pixel.take()
+
+    await env.goto(at(8, 0, NEXT_DAY))
+    first_pushes = []
+    for phone in (iphone, ipad, pixel):
+        payloads = phone.take()
+        news = [payload for payload in payloads if "live_update" not in payload["data"]]
+        assert len(news) == 2
+        assert [payload for payload in payloads if sounds(payload)] == [payloads[0]]
+        assert quiet_keys(news[-1]["data"]) == {
+            "alert_once" if phone is pixel else "push"
+        }
+        first_pushes.append(payloads[0])
+    assert ["live_update" in push["data"] for push in first_pushes] == [
+        True,
+        False,
+        False,
+    ]
+    await env.goto(at(8, 2, NEXT_DAY))
+    env.change(third, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    [out] = ipad.take()
+    assert out["data"]["push"] == URGENT
 
 
 async def test_a_delivery_before_the_day_opens_goes_when_quiet_hours_end(

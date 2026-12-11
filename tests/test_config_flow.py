@@ -17,7 +17,7 @@ from homeassistant.components.application_credentials import (
 )
 from homeassistant.config_entries import SOURCE_USER, ConfigFlowResult
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import config_entry_oauth2_flow, entity_registry as er
 from homeassistant.helpers.config_entry_oauth2_flow import (
     LocalOAuth2ImplementationWithPkce,
@@ -533,31 +533,71 @@ async def test_hub_options(
     assert checked == ["ai_task.local_ollama"]
 
 
+def _excluded(result: ConfigFlowResult, key: str) -> list[str]:
+    """Return the entities an options form's picker doesn't offer."""
+    schema = result["data_schema"]
+    assert schema is not None
+    [selector] = [value for marker, value in schema.schema.items() if marker == key]
+    return selector.config.get("exclude_entities", [])
+
+
 async def test_hub_options_doorstep(
     hass: HomeAssistant, hub_entry: MockConfigEntry
 ) -> None:
-    """Cameras must detect packages; the people chosen stay while the alert is off."""
+    """The pickers offer cameras that detect packages and none of Parcels' own.
+
+    A camera chosen before that can't detect packages is named; the people
+    chosen stay while the alert is off.
+    """
     hass.states.async_set(
-        "event.porch_camera", "unknown", {"event_types": ["motion", "package"]}
+        "event.porch_camera",
+        "unknown",
+        {"event_types": ["motion", "package"], "friendly_name": "Porch camera"},
     )
-    hass.states.async_set("event.drive_camera", "unknown", {"event_types": ["motion"]})
-    er.async_get(hass).async_get_or_create(
+    hass.states.async_set(
+        "event.drive_camera",
+        "unknown",
+        {"event_types": ["motion"], "friendly_name": "Drive camera"},
+    )
+    hass.states.async_set(
+        "event.front_door",
+        "unknown",
+        {"event_types": ["ring"], "device_class": "doorbell"},
+    )
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
         "event",
         "example",
         "gate-camera",
         suggested_object_id="gate_camera",
+        original_name="Gate camera",
         capabilities={"event_types": ["person"]},
     )
+    registry.async_get_or_create(
+        "binary_sensor", DOMAIN, "delivery-today", suggested_object_id="delivery_today"
+    )
+    stale = ["event.drive_camera", "event.gate_camera"]
+    hass.config_entries.async_update_entry(
+        hub_entry, options={**hub_entry.options, "package_cameras": stale}
+    )
+
     result = await hass.config_entries.options.async_init(hub_entry.entry_id)
-    for cameras in (
-        ["event.porch_camera", "event.drive_camera"],
-        ["event.gate_camera"],
-    ):
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"], HUB_INPUT | {"package_cameras": cameras}
+    own = "binary_sensor.delivery_today"
+    assert _excluded(result, "doorbells") == [own]
+    assert _excluded(result, "door_sensors") == [own]
+    assert _excluded(result, "package_cameras") == [own, "event.front_door"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], HUB_INPUT | {"package_cameras": stale}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"package_cameras": "camera_no_package"}
+    assert result["description_placeholders"] == {
+        "cameras": "Drive camera, Gate camera"
+    }
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], HUB_INPUT | {"package_cameras": ["event.front_door"]}
         )
-        assert result["type"] is FlowResultType.FORM
-        assert result["errors"] == {"package_cameras": "camera_no_package"}
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], HUB_INPUT | {"package_cameras": ["event.porch_camera"]}
@@ -565,8 +605,14 @@ async def test_hub_options_doorstep(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert hub_entry.options["package_cameras"] == ["event.porch_camera"]
 
-    hidden = {k: v for k, v in HUB_INPUT.items() if k != "nobody_home_persons"}
     result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    assert _excluded(result, "package_cameras") == [
+        own,
+        "event.drive_camera",
+        "event.front_door",
+        "event.gate_camera",
+    ]
+    hidden = {k: v for k, v in HUB_INPUT.items() if k != "nobody_home_persons"}
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], hidden | {"nobody_home": False}
     )
