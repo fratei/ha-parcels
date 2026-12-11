@@ -2956,8 +2956,14 @@ class Notifier:
             await self._async_live_device(ctx, day, device, parcels, pickups)
             if ctx.now >= ctx.cutoff:
                 # Its activities ended: news comes as notifications until
-                # quiet hours. Before the start time, its activities bring it.
+                # quiet hours.
                 await self._async_key_notifications(ctx, day, device, parcels)
+            elif ctx.now < ctx.start:
+                # Its activities bring the news as they start, but a delivered
+                # parcel starts none: a delivery comes as a notification.
+                await self._async_key_notifications(
+                    ctx, day, device, parcels, only=S.DELIVERED
+                )
         else:
             await self._async_end_all(ctx, day, device_id, REASON_REMOVED)
             await self._async_key_notifications(ctx, day, device, parcels, pickups)
@@ -2998,6 +3004,7 @@ class Notifier:
                 [parcels.get(parcel_id) for parcel_id in prev["board"]],
                 yesterday,
                 skip=frozenset(day["board"]),
+                also=day,
             )
         delivered = [
             parcel
@@ -3024,11 +3031,15 @@ class Notifier:
         candidates: Iterable[Parcel | None],
         on: date,
         skip: frozenset[str] = frozenset(),
+        also: dict[str, Any] | None = None,
     ) -> bool:
         """Send a device the held key news of parcels; return False on a failure.
 
         ``record`` is the state of the day ``on`` that the news goes with, and
-        ``skip`` holds parcels whose news goes with another day.
+        ``skip`` holds parcels whose news goes with another day. ``also`` is
+        today's state when that is another day: it learns what was sent, so
+        a correction that brings the parcel back to today replaces it, as a
+        correction does within a day.
         """
         iphone = device.kind is DeviceKind.IPHONE
         shown = record["shown"].get(device.device_id, {}) if iphone else None
@@ -3066,6 +3077,10 @@ class Notifier:
                 ctx, record, device, parcel, content, tag
             ):
                 sent = False
+            elif also is not None:
+                also["notified"].setdefault(device.device_id, {})[parcel.id] = (
+                    parcel.state.status.value
+                )
         return sent
 
     async def _async_clear(
@@ -3693,9 +3708,32 @@ class Notifier:
             "shown": {},
         }
         _note_shown(day, device, day["activities"][device.device_id][key], content)
+        await self._async_clear_news(ctx, day, device, content)
         if pin_later or route is _Route.OTHER:
             self._pin_later(ctx.now, first=True)
         return True
+
+    async def _async_clear_news(
+        self, ctx: _Context, day: dict[str, Any], device: _Device, content: _Content
+    ) -> None:
+        """Take off an iPhone the notifications of parcels its activity shows.
+
+        Its activity shows their news now: a notification sent before, on the
+        parcel's news tag, would stay next to it, as a delivery a correction
+        then took back.
+        """
+        notified = day["notified"].get(device.device_id, {})
+        for parcel_id, _ in content.shows:
+            if parcel_id not in notified:
+                continue
+            tag = _news_tag(_tag_owner(day, device.device_id, parcel_id))
+            result = await self._async_send(
+                device.service, device.kind, _end_payload(tag)
+            )
+            if result is _Result.SENT:
+                del notified[parcel_id]
+            elif result is _Result.FAILED:
+                self._retry(ctx.now)
 
     async def _async_update(
         self,
@@ -3754,6 +3792,7 @@ class Notifier:
                     record["status"] = content.status
                     record["service"] = device.service
                     _note_shown(day, device, record, content)
+                    await self._async_clear_news(ctx, day, device, content)
                 else:
                     self._retry(ctx.now)
                 return
@@ -3776,6 +3815,7 @@ class Notifier:
             record["pin"] = False
             record["plain"] = None
             _note_shown(day, device, record, content)
+            await self._async_clear_news(ctx, day, device, content)
             if pinned is not None and not silent:
                 self._pin_later(ctx.now, first=True)
         elif result is _Result.FAILED:
@@ -4094,11 +4134,15 @@ class Notifier:
         device: _Device,
         parcels: dict[str, Parcel],
         pickups: Sequence[_DayReturn] = (),
+        *,
+        only: ParcelStatus | None = None,
     ) -> None:
         """Notify a device of key changes of today's parcels.
 
         That is an iPad or an Android phone, and an iPhone after the cut-off,
         once its activities ended: news one of them showed isn't news then.
+        Before the start time, an iPhone gets only deliveries (``only``),
+        which no activity shows.
         Each return pickup gets one notification while it waits. An inferred
         delivery isn't news, so it notifies no one. News waits for the end of
         quiet hours, the only times it waits for, and a muted status's news
@@ -4117,7 +4161,7 @@ class Notifier:
         ]
         entries, possibly, riding = _packages(self._host.data, board, ctx.today)
         for parcel in entries:
-            if not (
+            if (only is not None and parcel.state.status is not only) or not (
                 _key_news(day, device.device_id, parcel, shown)
                 or _taken_back(day, device.device_id, parcel)
                 or self._due_again(device.device_id, parcel)

@@ -1813,11 +1813,9 @@ NEIGHBOUR_PHRASES: Final[tuple[str, ...]] = (
 # "eventueel bij de buren", "bei Abwesenheit an einen Nachbarn", "left with
 # a neighbour if needed", "to the neighbour you chose", "as arranged", "beim
 # Nachbarn Ihrer Wahl", "ao vizinho que indicou", "signed for by an adult
-# only", "nur von Erwachsenen unterschrieben". So does a signer who is a
-# role, not someone: "signed for by the recipient", "firmado por el
-# destinatario". OPTION_WORDS tell it too ("auch an Nachbarn"). "O" and "of"
-# are "or" only right next to the neighbour: "a ti o a tu vecino", "bij jou
-# of bij de buren".
+# only", "nur von Erwachsenen unterschrieben". OPTION_WORDS tell it too
+# ("auch an Nachbarn"). "O" and "of" are "or" only right next to the
+# neighbour: "a ti o a tu vecino", "bij jou of bij de buren".
 HANDOVER_DOUBT_WORDS: Final[frozenset[str]] = frozenset(
     {
         "or",
@@ -1955,7 +1953,13 @@ HANDOVER_DOUBT_WORDS: Final[frozenset[str]] = frozenset(
         "uitsluitend",
         "verplicht",
         "moet",
-        # A role, not someone.
+    }
+)
+# A signer who is a role, not someone: "signed for by the recipient",
+# "firmado por el destinatario". Still a sign that it may have come: "signed
+# for by Alex, the recipient".
+HANDOVER_ROLE_WORDS: Final[frozenset[str]] = frozenset(
+    {
         "recipient",
         "recipients",
         "addressee",
@@ -1990,6 +1994,34 @@ HANDOVER_DOUBT_WORDS: Final[frozenset[str]] = frozenset(
         "volwassenen",
         "iemand",
     }
+)
+# A safe place or a photo in a delivery's sentence: a sign that it may have
+# come, which never confirms it, as forecasts name them too: "Delivered by
+# DPD today to your safe place", "Zugestellt von DPD heute an Ihrem
+# Ablageort", "Entregue pela DPD hoje, com foto da entrega".
+HANDOVER_HINT_PHRASES: Final[tuple[str, ...]] = (
+    "safe place",
+    "local seguro",
+    "lugar seguro",
+    "ablageort",
+    "wunschablageort",
+    "lieu sur",
+    "luogo sicuro",
+    "veilige plek",
+    "photo",
+    "photos",
+    "foto",
+    "fotos",
+    "zustellfoto",
+    "ablagefoto",
+    "bezorgfoto",
+    "proof of delivery",
+    "comprovativo de entrega",
+    "prueba de entrega",
+    "zustellnachweis",
+    "preuve de livraison",
+    "prova di consegna",
+    "bewijs van bezorging",
 )
 # When a signature or a hand-over is to happen, told as how a delivery goes:
 # "signed for by the recipient upon delivery", "bei Zustellung

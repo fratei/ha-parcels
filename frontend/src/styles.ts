@@ -550,10 +550,20 @@ export const plainStyles = css`
   :host([appearance="plain"]) ha-card a {
     color: var(--parcels-accent, var(--primary-color, #03a9f4));
   }
+  :host([appearance="plain"]) ha-card :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline-color: var(--parcels-accent, var(--primary-color, #03a9f4));
+  }
+  :host([appearance="plain"]) ha-card .chip.return .ret-icon {
+    --mdc-icon-size: 24px;
+  }
   .status-icon {
     flex: none;
     color: var(--chip-color);
     --mdc-icon-size: 24px;
+  }
+  /* On a light fill, the status colours alone are too faint: mixed with the text colour, they keep 3:1. */
+  :host([appearance="plain"]:not([dark])) .status-icon {
+    color: color-mix(in srgb, var(--chip-color) 60%, var(--primary-text-color, #212121));
   }
 `;
 

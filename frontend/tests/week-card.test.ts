@@ -276,6 +276,46 @@ describe("the week card's line for parcels not for this home", () => {
     }
   });
 
+  test("focus left on a name brought back goes to the parcel's box once it leaves", () => {
+    // Escape before the details show the Undo: focus is back on the name when
+    // the update takes it off the line.
+    const card = weekCard([
+      expectedOn("y", TODAY, { archived: true, not_mine: true }),
+      expectedOn("z", TODAY),
+    ]) as unknown as WeekHost & {
+      willUpdate(changed: Map<string, unknown>): void;
+      _restoreFocus(): void;
+    };
+    class Element {
+      readonly dataset = { notMine: "z" };
+      closest(selector: string): Element | null {
+        return selector === "[data-not-mine]" ? this : null;
+      }
+    }
+    const root: { activeElement: Element | null } = { activeElement: new Element() };
+    const focused: string[] = [];
+    const host = globalThis as { CSS?: unknown; HTMLElement?: unknown; document?: unknown };
+    const body = {};
+    host.CSS = { escape: (value: string) => value };
+    host.HTMLElement = Element;
+    host.document = { body, activeElement: body };
+    try {
+      Object.defineProperty(card, "shadowRoot", { value: root });
+      card.renderRoot = {
+        querySelector: (selector: string) =>
+          selector === chipSelector("z") ? { focus: () => focused.push("box z") } : null,
+      };
+      card.willUpdate(new Map());
+      root.activeElement = null;
+      card._restoreFocus();
+      assert.deepEqual(focused, ["box z"]);
+    } finally {
+      delete host.CSS;
+      delete host.HTMLElement;
+      delete host.document;
+    }
+  });
+
   test("names a late one and one without a date in today's week, each other one in its week", () => {
     const late = expectedOn("y", "2030-03-02", { archived: true, not_mine: true });
     const undated = makeParcel({ id: "z", merchant: "Shop z", archived: true, not_mine: true });

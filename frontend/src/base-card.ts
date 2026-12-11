@@ -351,7 +351,11 @@ export abstract class ParcelsChipCard extends ParcelsCardBase {
     super.willUpdate(changed);
     const active = this.shadowRoot?.activeElement;
     const chip = active instanceof HTMLElement ? active.closest<HTMLElement>(".chip") : null;
-    this._focusedParcel = chip?.dataset.parcelId ?? null;
+    // A name on the week's line of parcels not for this home: brought back,
+    // it leaves the line, and focus goes to the parcel's box.
+    const named =
+      active instanceof HTMLElement ? active.closest<HTMLElement>("[data-not-mine]") : null;
+    this._focusedParcel = chip?.dataset.parcelId ?? named?.dataset.notMine ?? null;
     this._focusedReturn = chip?.dataset.returnId ?? null;
   }
 

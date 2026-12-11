@@ -1078,10 +1078,16 @@ the Today card's next delivery is a link in the text colour, underlined only
 while you point at it or it has focus. A theme can match them with
 `parcels-row-background` (the boxes' fill; default: the theme's
 `secondary-background-color`), `parcels-row-radius` (default `16px`) and
-`parcels-accent` (the colour of links and of the focus ring; default: the
-theme's `primary-color`). Details and dialogs keep their look, and the
-default appearance doesn't change. With `title: ""`, a header of the
-dashboard's own can name the card.
+`parcels-accent` (the colour of links and of focus rings; default: the
+theme's `primary-color`). The defaults follow the theme's light and dark
+modes by themselves; colours you set follow them only when you set them per
+mode, as below, or light rows would stay light under light text in dark
+mode. In light mode, the status icons are mixed with the text colour, so
+they stay visible on a light fill. Details and dialogs keep their look, and
+the default appearance doesn't change. With `title: ""`, a header of the
+dashboard's own can name the card. `appearance` takes `card` or `plain`:
+any other value shows Home Assistant's configuration error, as the cards'
+other options do.
 
 ```yaml
 type: custom:parcels-today-card
@@ -1089,12 +1095,18 @@ title: ""
 appearance: plain
 ```
 
-In a theme:
+In a theme with light and dark modes:
 
 ```yaml
-parcels-row-background: "#efe8dc"
-parcels-row-radius: 16px
-parcels-accent: "#7a5c2e"
+My theme:
+  parcels-row-radius: 16px
+  modes:
+    light:
+      parcels-row-background: "#efe8dc"
+      parcels-accent: "#7a5c2e"
+    dark:
+      parcels-row-background: "#2f2d2a"
+      parcels-accent: "#d9b27c"
 ```
 
 A package that a shop shipped without a tracking number says **No tracking
@@ -1819,12 +1831,12 @@ parcel's news reaches:
   before the start time and after the cut-off.
 - **iPhones** through the parcel's Live Activity from the start time to the
   cut-off, during quiet hours too, and as a notification when the activity
-  can't show it, as after the user dismissed it, outside quiet hours. From
+  can't show it, as after the user dismissed it, outside quiet hours; once
+  a Live Activity shows the parcel, that notification goes. From
   the cut-off, once their activities end, as notifications until quiet
-  hours start. Before the start time, only what quiet hours held that no
-  Live Activity shows, as last night's or this morning's delivery, as a
-  notification: the Live Activity brings the rest of the day's news as it
-  starts.
+  hours start. Before the start time, a delivery, which no Live Activity
+  shows, comes as a notification, outside quiet hours or as they end: the
+  Live Activity brings the rest of the day's news as it starts.
 
 Alerts, the heads-up, reminders and the replies to buttons reach every
 phone outside quiet hours.
@@ -1837,11 +1849,13 @@ cut-off and the start time. 00:00 to 00:00 is none. When they end, what
 still holds goes, also what they held before midnight: a parcel that went
 out for delivery and was delivered during them gets one notification, that
 it was delivered, on iPhones too, as no Live Activity shows it. They release
-it once, as they end: last night's delivery e-mail read after that, or a
-correction that morning of a delivery they released, reaches no phone, and
-the Parcels page and the persistent notification show it. Live Activities
-keep their own start and cut-off times, and the persistent notification in
-Home Assistant doesn't wait. The heads-up time must be outside quiet hours.
+it once, as they end: last night's delivery e-mail read after that reaches
+no phone, and the Parcels page shows it. A correction that morning of a
+delivery they released reaches no phone when it moves the parcel to another
+day; one that brings it back to today replaces it quietly on iPads and
+Android phones, and on an iPhone the parcel's Live Activity takes its
+place. Live Activities keep their own start and cut-off times, and the persistent notification in Home Assistant doesn't
+wait. The heads-up time must be outside quiet hours.
 
 ### Time-sensitive notifications
 
@@ -3073,10 +3087,12 @@ actions:
   instruction, and not with "on its way", a time window or a delivery
   tomorrow anywhere in the e-mail, unless that's about another parcel, as
   "Your other parcel is on its way". A safe place, a photo or a proof of
-  delivery doesn't count, as forecasts name them too, and a
-  delivery without a day followed by a service's hours, as in "Delivered
-  by DPD. Customer service: 9:00 - 18:00.", reads as on its way. A delivery
-  an e-mail tells only that way, as in "Delivered by our partner on
+  delivery doesn't count, as forecasts name them too. Told for today
+  without a time, a delivery that names who took it, a safe place or a
+  photo, but reads as to come, waits in **Needs review** instead of
+  starting a Live Activity. A delivery without a day followed by a
+  service's hours, as in "Delivered by DPD. Customer service: 9:00 -
+  18:00.", reads as on its way. A delivery an e-mail tells only that way, as in "Delivered by our partner on
   Sunday" sent the Friday after, now waits for the next news: if the
   parcel came, select **Mark delivered** in its details. For a parcel read
   before the update, run `parcels.reprocess` with its `parcel_id`.

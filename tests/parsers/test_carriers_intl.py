@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from custom_components.parcels.const import MailKind
+from custom_components.parcels.const import CONFIDENCE_APPLY, MailKind
 from custom_components.parcels.parsers.base import Eta, MailMessage, SenderVerdict
 from custom_components.parcels.parsers.carriers import parse_carrier
 from custom_components.parcels.parsers.normalize import html_to_text
@@ -2127,6 +2127,249 @@ def test_another_parcel_still_to_come_is_never_delivered(
     kinds = {shipment.tracking_number: shipment.kind for shipment in result.shipments}
     assert kinds[INTERNATIONAL] is first
     assert kinds.get(SECOND_INTERNATIONAL) is not MailKind.DELIVERED
+
+
+_ON_ITS_WAY = "Your parcel is on its way"
+
+
+@pytest.mark.parametrize(
+    ("line", "subject"),
+    [
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nCustomer"
+            " service: 9:00 - 18:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nCustomer"
+            " service: Monday to Friday, 9:00 - 18:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje no seu local seguro.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.\n\nLinha"
+            " de apoio: 9:00 - 18:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Envío {n}\nEntregado por SEUR hoy, firmado por Alex.\n\nAtención al"
+            " cliente: de 9:00 a 18:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.\n\nKundenservice:"
+            " 9:00 - 18:00 Uhr.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.\n\nServizio clienti:"
+            " 9:00 - 18:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag bij de buren.\n\nKlantenservice: 9:00"
+            " - 18:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nWith DPD"
+            " Predict you get a 1-hour window, 10:00 - 11:00 for example.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.\n\nCom o"
+            " DPD Predict recebe uma janela de 1 hora, por exemplo 10:00 - 11:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Envío {n}\nEntregado por SEUR hoy, firmado por Alex.\n\nCon SEUR Predict"
+            " recibes una franja de 1 hora, por ejemplo 10:00 - 11:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.\n\nMit DPD"
+            " Predict erhalten Sie ein Zeitfenster von 1 Stunde, z. B. 10:00 - 11:00"
+            " Uhr.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.\n\nCon DPD Predict"
+            " ricevi una fascia di 1 ora, ad esempio 10:00 - 11:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag bij de buren.\n\nMet DPD Predict"
+            " krijg je een tijdvak van 1 uur, bijvoorbeeld 10:00 - 11:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nYour next"
+            " delivery is tomorrow.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.\n\nA sua"
+            " próxima entrega é amanhã.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Envío {n}\nEntregado por SEUR hoy, firmado por Alex.\n\nTu próxima"
+            " entrega es mañana.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.\n\nIhre nächste"
+            " Zustellung ist morgen.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.\n\nLa tua prossima"
+            " consegna è domani.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag bij de buren.\n\nJe volgende"
+            " bezorging is morgen.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nWhat"
+            ' customers say: "Delivered by DPD on Monday, as promised!"',
+            _ON_ITS_WAY,
+        ),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.\n\nO que"
+            ' dizem os clientes: "Entregue pela DPD na segunda-feira, como prometido!"',
+            _ON_ITS_WAY,
+        ),
+        (
+            "Envío {n}\nEntregado por SEUR hoy, firmado por Alex.\n\nLo que dicen los"
+            " clientes: «Entregado por SEUR el lunes, ¡como prometieron!»",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.\n\nDas sagen"
+            " Kunden: „Zugestellt von DPD am Montag, wie versprochen!“",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.\n\nCosa dicono i"
+            ' clienti: "Consegnato da DPD lunedì, come promesso!"',
+            _ON_ITS_WAY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag bij de buren.\n\nWat klanten zeggen:"
+            ' "Bezorgd door DPD op maandag, zoals beloofd!"',
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nShipped with"
+            " Example Shop · Delivered by DPD",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nShipped with"
+            " Example Shop · Delivered by DPD",
+            "Update",
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\nYour predicted"
+            " window was 10:49 - 11:49.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nYour next"
+            " parcel will be delivered tomorrow between 10:00 and 11:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nYour next"
+            " parcel will be delivered tomorrow between 10:00 and 11:00.",
+            "Update",
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today, received by Alex.\n\nNew: evening"
+            " delivery slots 18:00 - 21:00.",
+            _ON_ITS_WAY,
+        ),
+        (
+            'Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\n"Arrived'
+            ' between 10:00 and 11:00, great!" \u2013 Sam, Lisbon',
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex, the recipient.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today to your safe place. See the photo"
+            " below.",
+            _ON_ITS_WAY,
+        ),
+        ("Sendung {n}\nZugestellt von DPD heute an Ihrem Ablageort.", _ON_ITS_WAY),
+    ],
+)
+def test_a_handover_today_read_as_to_come_waits_for_review(
+    line: str, subject: str
+) -> None:
+    """A delivery today with someone who took it, a safe place or a photo in
+    its sentence, read as one to come because of a time window, a delivery
+    tomorrow or a delivery to come elsewhere, may well have come: the
+    reading waits in Needs review, neither delivered nor out for delivery
+    on its own, under a subject that says the parcel is on its way too.
+
+    In every language. The e-mail is Thursday 10 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), subject, day=10)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("line", "subject", "kind"),
+    [
+        (
+            "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nCustomer"
+            " service: 9:00 - 18:00.",
+            "Your parcel has been delivered",
+            MailKind.DELIVERED,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today to your safe place. See the photo"
+            " below.",
+            "Your parcel has been delivered",
+            MailKind.DELIVERED,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today to you or your neighbour.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today to the neighbour you chose.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+    ],
+)
+def test_a_handover_today_waits_for_review_only_when_in_doubt(
+    line: str, subject: str, kind: MailKind
+) -> None:
+    """A delivered subject still decides, and a delivery today told as an
+    option or the user's choice is still a delivery under way.
+
+    The e-mail is Thursday 10 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), subject, day=10)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is kind
+    assert result.confidence >= CONFIDENCE_APPLY
 
 
 @pytest.mark.parametrize(

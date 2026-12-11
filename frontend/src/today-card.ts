@@ -86,6 +86,7 @@ export class ParcelsTodayCard extends ParcelsChipCard {
       :host([appearance="plain"]) .next .link-btn {
         padding: 0;
         color: var(--primary-text-color, #212121);
+        text-align: start;
         text-decoration: none;
       }
       :host([appearance="plain"]) .next .link-btn:hover,

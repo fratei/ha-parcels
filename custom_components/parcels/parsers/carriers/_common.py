@@ -102,10 +102,12 @@ from ._phrases import (
     HANDOVER_FACILITY_PLACES,
     HANDOVER_FACILITY_WORDS,
     HANDOVER_FILLER_WORDS,
+    HANDOVER_HINT_PHRASES,
     HANDOVER_NAMED_COUNTRIES,
     HANDOVER_OR_WORDS,
     HANDOVER_PARTNER_WORDS,
     HANDOVER_PLACE_WORDS,
+    HANDOVER_ROLE_WORDS,
     HANDOVER_TO_WORDS,
     HANDOVER_WHERE_WORDS,
     HOUR_WORDS,
@@ -797,7 +799,7 @@ def _tokens_before(s: str, clause_start: int, start: int) -> list[str]:
     return _TOKEN_RE.findall(s, clause_start, start)
 
 
-def _negated(tokens: list[str]) -> bool:
+def _negated(tokens: list[str], lang: str | None = None) -> bool:
     last = tokens[-3:]
     for index, token in enumerate(last):
         # French elides "ne" before a vowel: "n'est plus", "n'a pas".
@@ -806,8 +808,9 @@ def _negated(tokens: list[str]) -> bool:
         if token not in NEGATION_WORDS:
             continue
         following = last[index + 1] if index + 1 < len(last) else ""
-        # "nº 123" folds to "no 123": a number sign, not a negation.
-        if token == "no" and following[:1].isdigit():
+        # "nº 123" folds to "no 123": a number sign, not a negation. Given
+        # the language, Portuguese "no" is "in the": "no seu local seguro".
+        if token == "no" and (following[:1].isdigit() or lang == "pt"):
             continue
         return True
     return False
@@ -1606,7 +1609,9 @@ _QUOTED_RE = re.compile(
 )
 
 
-def _handed_to_user(s: str, text: str, start: int, end: int, lang: str | None) -> bool:
+def _handed_to_user(
+    s: str, text: str, start: int, end: int, lang: str | None, *, hints: bool = False
+) -> bool:
     """Return True when the rest of a delivery's sentence tells who took it.
 
     ``s[start:end]`` follows its participle. Someone signed for it or
@@ -1625,7 +1630,10 @@ def _handed_to_user(s: str, text: str, start: int, end: int, lang: str | None) -
     "signed for by an adult only". Nor in quoted words, a note's or an
     instruction's: 'with your note "leave with the neighbour at no. 5"'. A
     place it was left at may be a pickup point or a safe place to come, and
-    a service's name is no one: "Royal Mail Signed For".
+    a service's name is no one: "Royal Mail Signed For". With ``hints``, a
+    signer who is a role, a safe place and a photo count too, as signs that
+    it may have come: "signed for by Alex, the recipient", "Delivered by DPD
+    today to your safe place" (see ``_handover_doubted``).
     """
     stop = end
     # "at no. 12 or …": a number after the full stop goes on with the sentence.
@@ -1644,6 +1652,7 @@ def _handed_to_user(s: str, text: str, start: int, end: int, lang: str | None) -
         or any(
             token in FUTURE_WORDS
             or token in HANDOVER_DOUBT_WORDS
+            or (token in HANDOVER_ROLE_WORDS and not hints)
             or token in OPTION_WORDS
             or token.endswith("'ll")
             for token in _TOKEN_RE.findall(s, start, stop)
@@ -1681,6 +1690,37 @@ def _handed_to_user(s: str, text: str, start: int, end: int, lang: str | None) -
             or any(token in HANDOVER_OR_WORDS for token in before[-2:])
             or (after is not None and after.group(1) in HANDOVER_OR_WORDS)
             or any(low <= found.start() < high for low, high in quoted)
+        ):
+            return True
+    return hints and any(
+        not (
+            _negated(_tokens_before(s, start, found.start()), lang)
+            or any(low <= found.start() < high for low, high in quoted)
+        )
+        for found in phrase_regex(HANDOVER_HINT_PHRASES).finditer(s, start, stop)
+    )
+
+
+def _handover_doubted(doc: _Doc) -> bool:
+    """Return True when a delivery today, told with who took it, reads as to come.
+
+    A participle with its agent and today, without a time, read as a
+    delivery to come (see ``_expected_delivery``), whose sentence says who
+    took it, or names a safe place or a photo (see ``_handed_to_user``):
+    "Delivered by DPD today and signed for by Alex" in an e-mail that gives
+    a time window or a delivery tomorrow, "Delivered by DPD today to your
+    safe place". It may well have come: the reading waits for the user,
+    neither a delivery nor a delivery under way that applies on its own.
+    """
+    s, text, lang = doc.folded, doc.text, doc.language
+    for match, clause_start, clause_end in _agent_participles(s, text, lang):
+        if (
+            phrase_regex(TODAY).search(s, match.end, clause_end)
+            and not _delivery_time(s, match.end, clause_end)
+            and _handed_to_user(s, text, match.end, clause_end, lang, hints=True)
+            and _expected_delivery(
+                s, text, match, clause_start, clause_end, lang, doc.sender_today
+            )
         ):
             return True
     return False
@@ -5610,6 +5650,8 @@ def parse_with_spec(
         confidence = min(confidence, CONFIDENCE_UNCLEAR)
     if decision.unclear:
         notes.append(NOTE_KINDS_DIFFER)
+        confidence = min(confidence, CONFIDENCE_UNCLEAR)
+    if kind is not MailKind.DELIVERED and _handover_doubted(doc):
         confidence = min(confidence, CONFIDENCE_UNCLEAR)
     if decision.numbers:
         numbers = [
