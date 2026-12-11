@@ -1008,8 +1008,10 @@ add a resource.
   card also adds parcels by tracking number, and its calendar button gives
   you a private link for your phone's calendar (see
   [Calendar on your phone](#calendar-on-your-phone)). Options: `title` (an
-  empty string hides it) and `show_archived` (default `true`); a parcel
-  archived as not for this home never shows.
+  empty string hides it) and `show_archived` (default `true`). A parcel
+  archived as not for this home stays off the days whatever the option: a
+  line under the week names it (see
+  [Buttons on notifications](#buttons-on-notifications)).
 - **Parcels without a date** (`custom:parcels-list-card`): active parcels that
   don't have a delivery date yet, with an estimate when Parcels has one, as
   "Estimated Fri 11 Dec – Mon 14 Dec", and why one needs attention, as "No
@@ -1161,11 +1163,18 @@ A parcel's details link its carrier's and its shop's own pages, which the
 
 - **Track on the carrier's site**: the carrier's tracking page for the
   number, when the number is in one of the carrier's full formats, with its
-  check digit where the format has one. Any other number, partial, mistyped
-  or of a format Parcels can't check, opens the carrier's search page
-  instead, where you type it, so that a link can't show someone else's
-  parcel. GLS's and Paack's pages also ask for the delivery postcode, which
-  Parcels doesn't keep: you type it there.
+  check digit where the format has one. Any other number, partial, with a
+  wrong check digit or of a format Parcels can't check, opens the carrier's
+  search page instead, where you type it, so that such a number can't show
+  someone else's parcel. Such formats include SEUR's numbers other than its
+  14-digit parcel numbers, GLS's of 12 or 13 digits, DHL Paket's 12-digit
+  and JVGL numbers, DHL eCommerce's, Correos Express's and CTT Expresso's
+  13-digit numbers, and CTT's that aren't UPU S10 numbers. A check digit
+  catches most typos, but a typo in a number without one, as GLS's,
+  SEUR's, DPD's without its check character and DHL's JJD numbers, or in
+  an S10 number's letters, still opens the page for the number as typed:
+  check a number you type. GLS's and Paack's pages also ask for the
+  delivery postcode, which Parcels doesn't keep: you type it there.
 - **Manage delivery**: where the carrier lets you change a delivery, to
   another day, address, pickup point or safe place: DPD's myDPD, SEUR's
   "Change my delivery" and DHL Express's On Demand Delivery, where you type
@@ -1182,7 +1191,8 @@ A parcel's details link its carrier's and its shop's own pages, which the
 - **Open order**: Amazon's order details, in the store the order came from,
   and Leroy Merlin Portugal's orders page. Both ask you to sign in. The
   details show it to everyone who may see the parcel, as they show its
-  order numbers; its button goes only to the phones of the parcel's owners.
+  order numbers; its button goes only to the phones of the parcel's owners,
+  or of administrators when it has none.
 
 Each follows a pattern from the carrier's or the shop's own site, cited in
 Parcels' code, and goes to its own address only. Someone else's private
@@ -1745,8 +1755,10 @@ Unmuting brings back what's current, not what the parcel got while muted.
 A parcel the phones already knew comes back quietly with its latest news,
 but iPhones restart its activity with a sound and Android may sound once:
 iOS can't start an activity silently, and Android holds back the sound only
-of a notification that still shows. A parcel first heard of while muted
-arrives as new news, with its sound, and a still-fresh alert can go once.
+of a notification that still shows. One delivered while muted starts no
+activity: an iPhone gets the delivery as a notification, quietly from the
+start time to the cut-off. A parcel first heard of while muted arrives as
+new news, with its sound, and a still-fresh alert can go once.
 
 ### Muted statuses
 
@@ -1780,8 +1792,9 @@ parcel's news reaches:
   cut-off, during quiet hours too, and as a notification when the activity
   can't show it, as after the user dismissed it, outside quiet hours. From
   the cut-off, once their activities end, as notifications until quiet
-  hours start. Before the start time, not at all: the Live Activity brings
-  it as it starts.
+  hours start. Before the start time, only news held from the evening
+  before, as a notification: the Live Activity brings the day's news as it
+  starts.
 
 Alerts, the heads-up, reminders and the replies to buttons reach every
 phone outside quiet hours.
@@ -1791,10 +1804,12 @@ midnight: from the cut-off to the start time, 22:00 to 08:00 by default,
 unless you set them, as notifications waited before 0.4.0. Saved as the
 options show them while unset, they stay unset, and go on following the
 cut-off and the start time. 00:00 to 00:00 is none. When they end, what
-still holds goes: a parcel that went out for delivery and was delivered
-during them gets one notification, that it was delivered. Live Activities
-keep their own start and cut-off times, and the persistent notification in
-Home Assistant doesn't wait. The heads-up time must be outside quiet hours.
+still holds goes, also what they held before midnight: a parcel that went
+out for delivery and was delivered during them gets one notification, that
+it was delivered. One of the evening before gets it on iPhones too, as no
+Live Activity shows it. Live Activities keep their own start and cut-off
+times, and the persistent notification in Home Assistant doesn't wait. The
+heads-up time must be outside quiet hours.
 
 ### Time-sensitive notifications
 
@@ -1842,14 +1857,19 @@ tracking number keep their own buttons.
   takes it back. The phone that tapped hears of the delivery quietly, the
   others as usual.
 - **Not mine** archives a parcel that isn't for this home: its notifications
-  leave every phone, news doesn't bring it back, and it leaves the week and
-  **Active**. Its details on the Parcels page say so, with **Undo**, which
-  brings it back, as `parcels.unarchive` does. Merged with one of your
+  leave every phone, news doesn't bring it back, and it leaves the week's
+  days, **Active**, **Needs attention**, `calendar.parcels` and the phone
+  calendars. While it would be in the week shown, or, without a date, in
+  this week, a line under the week names it: "Not for this home: Example
+  Shop". Select its name to open its details, which say so, with **Undo**,
+  which brings it back, as `parcels.unarchive` does. Merged with one of your
   parcels, by hand or as Parcels joins their e-mails, it keeps the merged
   parcel archived as not for this home: bring that back the same way. A
   parcel brought back comes back with its latest news, as an unmuted one
   does: quietly on iPads, while an iPhone starts its Live Activity again
-  with its usual sound and an Android phone may sound once.
+  with its usual sound and an Android phone may sound once. One delivered
+  meanwhile starts no Live Activity: an iPhone gets the delivery as a
+  notification, quietly from the start time to the cut-off.
 - **Mute this shop** adds the parcel's shop, or its marketplace seller, to
   **Muted shops** (see [Muted shops and carriers](#muted-shops-and-carriers));
   remove it there to unmute.
@@ -2057,10 +2077,11 @@ link**, and add it as a subscribed calendar:
 
 The calendar has the events of `calendar.parcels` that you may see: each
 parcel on the days it's expected or was delivered, at its time window when
-it has one, and return pickups on their day. Each event keeps its parcel,
-so it moves when the day changes. The calendar asks apps to look for
-changes every hour, but each app decides how often it does: Google can take
-hours. Each event links to its parcel on the Parcels page.
+it has one, and return pickups on their day. A parcel archived as not for
+this home, with a notification's **Not mine**, isn't in either. Each event
+keeps its parcel, so it moves when the day changes. The calendar asks apps
+to look for changes every hour, but each app decides how often it does:
+Google can take hours. Each event links to its parcel on the Parcels page.
 
 An event shows what the lock screen shows: the shop, carrier, status and
 time window, and the pickup point. Item names come only with **Show item
@@ -2552,7 +2573,7 @@ with made-up e-mails before you rely on it.
 | `sensor.parcels_return_deadline` | The last day to return the delivered parcel whose [return window](#return-windows) closes first, with `days_left`, `typical`, `report` (Vinted's window to report a problem), `count` and `text`, such as "Zalando, returns until Sat 12 Dec (typical)". Private parcels don't count. |
 | `sensor.parcels_returns_waiting` | Return pickups still to come, with their day, shop and carrier in `returns`; a private one has only its day. |
 | `sensor.parcels_ai_queue` | E-mails waiting for the local AI. |
-| `calendar.parcels` | Expected and actual deliveries, and return pickups. Late parcels stay on their expected days. |
+| `calendar.parcels` | Expected and actual deliveries, and return pickups. Late parcels stay on their expected days. Parcels archived as not for this home aren't in it. |
 | `switch.parcels_live_activities` | Live Activities and phone notifications, including the [reminders to add a tracking number](#shipped-without-a-tracking-number). |
 | `switch.parcels_daily_notification` | The persistent notification. |
 
@@ -2998,21 +3019,29 @@ actions:
   that day, in its time window when the e-mail gives one: in doubt, Parcels
   doesn't mark a parcel delivered, as the next news corrects a delivery to
   come, while nothing corrects a false delivery. A guess at its time is a
-  forecast too, as in "ETA 14:00", "depois das 14:00" or "después de las
-  14:00". A delivery with a time, also in words, as in "Delivered by DPD
+  forecast too, as in "ETA 14:00", "depois das 14:00", "después de las
+  14:00", "às 14:00 aproximadamente", "at 2 o'clock or later" or "über
+  Mittag". A delivery with a time, also in words, as in "Delivered by DPD
   on Monday at 14:32", "… at noon" or "às 14 horas", after "was" or
   another past word, as in "was delivered", "foi entregue" or "wurde
-  zugestellt", with someone who took it or where it was left, as in "…
-  and signed for by Alex", "… left with your neighbour", "… at your safe
-  place" or a photo of it, yesterday, a date on or before the e-mail's, or
-  a weekday the e-mail places in the past, as in "last Monday",
-  "segunda-feira passada" or "lundi dernier", is still one, also with a
-  time window nearby. A service's hours, as in "Customer service: 9:00 -
-  18:00", aren't a delivery's window. A delivery an e-mail tells only that
-  way, as in "Delivered by our partner on Sunday" sent the Friday after,
-  now waits for the next news: if the parcel came, select **Mark
-  delivered** in its details. For a parcel read before the update, run
-  `parcels.reprocess` with its `parcel_id`.
+  zugestellt", yesterday, a date on or before the e-mail's, or a weekday
+  the e-mail places in the past, as in "last Monday", "segunda-feira
+  passada" or "lundi dernier", is still one, also with a time window
+  nearby, as in "Delivered by DPD yesterday between 10:49 and 11:49", as
+  long as the day is the delivery's own, not another event's, as in
+  "(shipped yesterday)". So is one that says who took it in its own
+  sentence, as in "… and signed for by Alex", "… received by Alex", "…
+  left with your neighbour" or "Entregue pela DPD hoje ao seu vizinho",
+  when nothing in the e-mail says the parcel is still to come: not "to you
+  or your neighbour", "if you're out, …" or "bei Abwesenheit an einen
+  Nachbarn", nor with "on its way" or a time window. A safe place, a photo
+  or a proof of delivery doesn't count, as forecasts name them too, and a
+  delivery without a day followed by a service's hours, as in "Delivered
+  by DPD. Customer service: 9:00 - 18:00.", reads as on its way. A delivery
+  an e-mail tells only that way, as in "Delivered by our partner on
+  Sunday" sent the Friday after, now waits for the next news: if the
+  parcel came, select **Mark delivered** in its details. For a parcel read
+  before the update, run `parcels.reprocess` with its `parcel_id`.
 - **An e-mail about a parcel on its way marked it delivered.** Before
   0.1.31, Parcels read these as a delivery, and fired `parcels_delivered`:
   - the steps of a tracking bar laid out one per line, which list every
@@ -3596,12 +3625,11 @@ actions:
   [quiet hours](#quiet-hours), from the cut-off to the start time unless you
   set them. Live Activities don't wait for them.
 - **A notification's button did nothing.** A button works for a day, once,
-  for the user signed in on the phone it was sent to, who must still be
-  allowed to see the parcel. A tap that changes nothing says why in the
-  notification's place, except during quiet hours and for the same tap
-  within two minutes. Mark delivered, Not mine and Mute this shop need the
-  phone unlocked, and an Apple Watch shows the buttons with the Home
-  Assistant Watch app (see
+  for its user, on any of their phones, while they may still see the
+  parcel. A tap that changes nothing says why in the notification's place,
+  except during quiet hours and for the same tap within two minutes. Mark
+  delivered, Not mine and Mute this shop need the phone unlocked, and an
+  Apple Watch shows the buttons with the Home Assistant Watch app (see
   [Buttons on notifications](#buttons-on-notifications)).
 - **A return pickup has no Live Activity.** One set for today before the
   start time starts only within 15 minutes of it, not after a restart or an

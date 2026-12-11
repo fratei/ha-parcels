@@ -15,6 +15,7 @@ from custom_components.parcels.models import (
     FilteredItem,
     MessageRecord,
     MessageState,
+    Parcel,
     ParcelEvent,
     ParcelsData,
     ReviewItem,
@@ -91,6 +92,14 @@ def _parcel(data: ParcelsData, name: str, kind: MailKind, days: float, **kwargs)
     )
     assert applied.parcel_id
     return applied.parcel_id
+
+
+def test_only_true_marks_a_stored_parcel_as_not_mine() -> None:
+    """A damaged mark, such as the text "false", doesn't make a parcel not mine."""
+    stored = Parcel(id="p_1", created=T0, updated=T0, not_mine=True).as_dict()
+    assert Parcel.from_dict(stored).not_mine
+    for damaged in ("false", "true", 1, None):
+        assert not Parcel.from_dict({**stored, "not_mine": damaged}).not_mine
 
 
 def test_parcel_retention() -> None:

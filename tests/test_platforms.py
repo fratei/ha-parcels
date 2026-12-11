@@ -641,6 +641,26 @@ async def test_calendar_week(hass: HomeAssistant, engine: ParcelsEngine) -> None
     assert [event["summary"] for event in tomorrow] == ["Example Outfitters", "Yoox"]
 
 
+async def test_calendar_leaves_out_a_parcel_not_for_the_home(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """A parcel archived as not for the home has no event; one archived
+    otherwise keeps its day. Brought back, the first comes back.
+    """
+    engine.not_mine(parcel_with(engine, ZALANDO).id)
+    engine.archive(parcel_with(engine, WORTEN).id)
+    await hass.async_block_till_done()
+    week = ("2026-11-16T00:00:00+00:00", "2026-11-23T00:00:00+00:00")
+    summaries = [event["summary"] for event in await async_get_events(hass, *week)]
+    assert "Zalando" not in summaries
+    assert "Worten" in summaries
+
+    engine.unarchive(parcel_with(engine, ZALANDO).id)
+    await hass.async_block_till_done()
+    summaries = [event["summary"] for event in await async_get_events(hass, *week)]
+    assert "Zalando" in summaries
+
+
 async def test_calendar_api(
     hass: HomeAssistant,
     engine: ParcelsEngine,

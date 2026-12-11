@@ -21,10 +21,12 @@ import { cardTitle, weekCardConfig, type WeekCardConfig } from "./config.ts";
 import { addDays, diffDays, startOfWeek } from "./dates.ts";
 import { FILTER_HINTS, FILTER_LABELS, PARCEL_FILTERS, type ParcelFilter } from "./filter.ts";
 import { RANGE_FORMAT, formatDate, formatDateRange } from "./format.ts";
+import { parcelTitle } from "./labels.ts";
 import {
   isLateItem,
   itemKey,
   layoutWeek,
+  notMineInWeek,
   type LayoutItem,
   type WeekItem,
   type WeekLayout,
@@ -460,7 +462,10 @@ export class ParcelsWeekCard extends ParcelsChipCard {
         ${snapshot && layout
           ? html`${this._narrow
               ? this._renderStacked(snapshot, layout, range)
-              : this._renderGrid(snapshot, layout, range)}${this._renderLater(snapshot, layout)}`
+              : this._renderGrid(snapshot, layout, range)}${this._renderLater(
+              snapshot,
+              layout,
+            )}${this._renderNotMine(snapshot, layout)}`
           : html`<div class="content">${this.renderLoading()}</div>`}
         ${this.renderAnnouncement()}
       </ha-card>
@@ -572,6 +577,36 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       >
         ${count === 1 ? STRINGS.attentionLaterOne : fmt(STRINGS.attentionLater, { count })}
       </button>
+    </p>`;
+  }
+
+  /**
+   * "Not for this home: Shop A · Shop B", whatever the filter or
+   * `show_archived`: the parcels archived with a notification's Not mine
+   * button leave the week's days, and each name opens its parcel's details,
+   * where Undo brings it back (see notMineInWeek).
+   */
+  private _renderNotMine(snapshot: Snapshot, layout: WeekLayout): TemplateResult | typeof nothing {
+    const context = { today: snapshot.settings.today, timeZone: snapshot.settings.time_zone };
+    const parcels = notMineInWeek(snapshot.parcels, layout.start, context);
+    if (!parcels.length) {
+      return nothing;
+    }
+    return html`<p class="later not-mine">
+      ${STRINGS.notMineLine}
+      ${parcels.map((parcel, index) => {
+        const title = parcelTitle(parcel);
+        return html`${index ? html`<span aria-hidden="true"> · </span>` : nothing}<button
+            type="button"
+            class="link-btn"
+            title=${STRINGS.notMineOpenTitle}
+            aria-label=${fmt(STRINGS.notMineOpenLabel, { title })}
+            data-not-mine=${parcel.id}
+            @click=${(event: Event) => this.openDetails(parcel, event.currentTarget as HTMLElement)}
+          >
+            ${title}
+          </button>`;
+      })}
     </p>`;
   }
 

@@ -1580,8 +1580,9 @@ HOUR_WORDS: Final[tuple[str, ...]] = (
 )
 # Words before a clock that make it a window or a guess, not when a parcel
 # was delivered: "between 10:00 and 12:00", "ab 14:00 Uhr", "por volta das
-# 14:00", "jusqu'à 18h00", "ETA 14:00", "después de las 14:00". Those after
-# them only right before it: "by 18:00".
+# 14:00", "jusqu'à 18h00", "ETA 14:00", "después de las 14:00", "über
+# Mittag", "in the late morning or at midday". Those after them only right
+# before it: "by 18:00".
 WINDOW_WORDS: Final[frozenset[str]] = frozenset(
     {
         "between",
@@ -1597,6 +1598,7 @@ WINDOW_WORDS: Final[frozenset[str]] = frozenset(
         "eta",
         "earliest",
         "within",
+        "or",
         "zwischen",
         "ab",
         "nach",
@@ -1605,6 +1607,8 @@ WINDOW_WORDS: Final[frozenset[str]] = frozenset(
         "gegen",
         "spatestens",
         "fruhestens",
+        "uber",
+        "oder",
         "entre",
         "partir",
         "desde",
@@ -1613,12 +1617,17 @@ WINDOW_WORDS: Final[frozenset[str]] = frozenset(
         "volta",
         "depois",
         "cerca",
+        "perto",
         "previsivelmente",
+        "aproximadamente",
+        "aprox",
+        "ou",
         "hasta",
         "hacia",
         "despues",
         "sobre",
         "alrededor",
+        "eso",
         "jusqu",
         "jusqu'a",
         "jusqu'au",
@@ -1632,6 +1641,7 @@ WINDOW_WORDS: Final[frozenset[str]] = frozenset(
         "verso",
         "dopo",
         "intorno",
+        "oppure",
         "circa",
         "ca",
         "tussen",
@@ -1646,13 +1656,29 @@ WINDOW_WORDS: Final[frozenset[str]] = frozenset(
     }
 )
 WINDOW_NEXT_WORDS: Final[frozenset[str]] = frozenset({"by", "des", "na"})
+# Words right after a clock that make it a guess too: "às 14 horas
+# aproximadamente", "at 2 o'clock or later", "a las catorce horas aprox.",
+# "à 14h environ".
+WINDOW_AFTER_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "approximately",
+        "approx",
+        "or",
+        "aproximadamente",
+        "aprox",
+        "ou",
+        "oder",
+        "ungefahr",
+        "etwa",
+        "environ",
+        "circa",
+        "oppure",
+        "ongeveer",
+    }
+)
 # Words that end a delivery to a country: it reached the user there.
 # "Delivered to Portugal and signed for by Alex today at 14:32". They keep
-# it delivered whatever the next sentence says. Someone took it, it was
-# left somewhere or a photo shows it: after a delivery's agent, in its
-# sentence or the next, they tell it came ("Delivered by DPD today and
-# signed for by Alex", "Delivered by DPD on Monday. Photo proof of delivery
-# attached.").
+# it delivered whatever the next sentence says.
 DELIVERED_THERE_PHRASES: Final[tuple[str, ...]] = (
     "signed for",
     "signed by",
@@ -1661,91 +1687,197 @@ DELIVERED_THERE_PHRASES: Final[tuple[str, ...]] = (
     "left on",
     "left with",
     "received by",
-    "proof of delivery",
-    "delivery photo",
-    "photo of the delivery",
-    "photo of your delivery",
     "unterschrieben",
     "abgelegt",
     "entgegengenommen",
-    "empfangen von",
-    "zustellnachweis",
-    "zustellfoto",
-    "ablagefoto",
     "assinado",
     "assinada",
     "recebido por",
     "recebida por",
-    "comprovativo de entrega",
-    "foto da entrega",
     "firmado",
     "firmada",
     "recibido por",
     "recibida por",
-    "prueba de entrega",
-    "foto de la entrega",
     "signe",
     "signee",
     "recu par",
     "recue par",
-    "preuve de livraison",
-    "photo de livraison",
-    "photo de la livraison",
     "firmato",
     "firmata",
     "ricevuto da",
     "ricevuta da",
-    "prova di consegna",
-    "foto della consegna",
     "getekend",
     "ontvangen door",
-    "bewijs van bezorging",
-    "bezorgfoto",
-    "foto van de bezorging",
 )
-# A neighbour or a safe place a delivery reached, after its agent in its
-# sentence: "Delivered by DPD today to your neighbour", "Entregue pela DPD
-# hoje ao seu vizinho", "Zugestellt von DPD heute an Ihrem Ablageort",
-# "Livré par DPD aujourd'hui chez votre voisin". Not in the next sentence:
-# "Choose a safe place" offers one. French and Italian with a determiner:
-# "le relais voisin" and "vicino a te" are near.
-DELIVERED_TO_PHRASES: Final[tuple[str, ...]] = (
-    "neighbour",
-    "neighbours",
-    "neighbor",
-    "neighbors",
-    "safe place",
-    "vizinho",
-    "vizinha",
-    "vizinhos",
-    "local seguro",
-    "vecino",
-    "vecina",
-    "vecinos",
-    "lugar seguro",
-    "nachbar",
-    "nachbarn",
-    "nachbarin",
-    "ablageort",
-    "wunschablageort",
+# Someone who took a delivery, told after its agent: "Delivered by DPD today
+# and signed for by Alex", "…, left with your neighbour at no. 12",
+# "Entregado por SEUR el lunes, firmado por Alex". Not a place it was left
+# at, which may be a pickup point or a forecast's safe place.
+TAKEN_BY_PHRASES: Final[tuple[str, ...]] = (
+    "signed for by",
+    "signed by",
+    "left with",
+    "received by",
+    "unterschrieben",
+    "entgegengenommen",
+    "assinado",
+    "assinada",
+    "recebido por",
+    "recebida por",
+    "firmado",
+    "firmada",
+    "recibido por",
+    "recibida por",
+    "signe",
+    "signee",
+    "recu par",
+    "recue par",
+    "firmato",
+    "firmata",
+    "ricevuto da",
+    "ricevuta da",
+    "getekend",
+    "ontvangen door",
+)
+# The user's neighbour, named as such: "Delivered by DPD today to your
+# neighbour at no. 12", "Entregue pela DPD hoje ao seu vizinho", "Zugestellt
+# von DPD heute bei Ihrem Nachbarn", "Bezorgd door DPD vandaag bij de buren".
+# Any neighbour ("a neighbour", "um vizinho", "einen Nachbarn") may be one to
+# come, and so may a safe place, which a forecast names too.
+NEIGHBOUR_PHRASES: Final[tuple[str, ...]] = (
+    "your neighbour",
+    "your neighbours",
+    "your neighbor",
+    "your neighbors",
+    "the neighbour",
+    "the neighbours",
+    "the neighbor",
+    "the neighbors",
+    "seu vizinho",
+    "sua vizinha",
+    "seus vizinhos",
+    "teu vizinho",
+    "tua vizinha",
+    "ao vizinho",
+    "a vizinha",
+    "aos vizinhos",
+    "o vizinho",
+    "os vizinhos",
+    "tu vecino",
+    "tu vecina",
+    "tus vecinos",
+    "su vecino",
+    "su vecina",
+    "sus vecinos",
+    "al vecino",
+    "el vecino",
+    "la vecina",
+    "los vecinos",
+    "ihrem nachbarn",
+    "ihren nachbarn",
+    "ihrer nachbarin",
+    "deinem nachbarn",
+    "deinen nachbarn",
+    "deiner nachbarin",
+    "dem nachbarn",
+    "den nachbarn",
+    "beim nachbarn",
     "votre voisin",
     "votre voisine",
     "vos voisins",
-    "un voisin",
-    "une voisine",
+    "ton voisin",
+    "ta voisine",
+    "tes voisins",
     "au voisin",
-    "lieu sur",
     "tuo vicino",
+    "tua vicina",
+    "tuoi vicini",
     "suo vicino",
+    "sua vicina",
+    "suoi vicini",
     "vostro vicino",
-    "al vicino",
-    "dal vicino",
-    "ai vicini",
-    "luogo sicuro",
-    "buren",
-    "buurman",
-    "buurvrouw",
-    "veilige plek",
+    "vostra vicina",
+    "de buren",
+    "je buren",
+    "uw buren",
+    "jouw buren",
+    "de buurman",
+    "je buurman",
+    "uw buurman",
+    "de buurvrouw",
+    "je buurvrouw",
+    "uw buurvrouw",
+)
+# Words that make who takes a delivery one of its options or a condition, in
+# its sentence: "to you or your neighbour", "eventueel bij de buren", "bei
+# Abwesenheit an einen Nachbarn", "bij afwezigheid bij de buren", "left with
+# a neighbour if needed". OPTION_WORDS tell it too ("auch an Nachbarn"). "O"
+# and "of" are "or" only right next to the neighbour: "a ti o a tu vecino",
+# "bij jou of bij de buren".
+HANDOVER_DOUBT_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "or",
+        "ou",
+        "oder",
+        "oppure",
+        "ofwel",
+        "eventueel",
+        "eventuell",
+        "eventualmente",
+        "gegebenenfalls",
+        "ggf",
+        "possibly",
+        "if",
+        "needed",
+        "necessary",
+        "required",
+        "possible",
+        "choice",
+        "service",
+        "necessario",
+        "necesario",
+        "necessaire",
+        "notig",
+        "nodig",
+        "possivel",
+        "posible",
+        "possibile",
+        "moglich",
+        "mogelijk",
+        "notfalls",
+        "desnoods",
+        "absence",
+        "absent",
+        "abwesenheit",
+        "abwesend",
+        "afwezigheid",
+        "afwezig",
+        "ausencia",
+        "ausente",
+        "assenza",
+        "assente",
+    }
+)
+HANDOVER_OR_WORDS: Final[frozenset[str]] = frozenset({"o", "of"})
+# Auxiliaries of the future, without the modal FUTURE_WORDS ("can", "pode",
+# "kann"), which a delivered e-mail uses too: "We will deliver it on
+# Monday", "Wir werden Ihre Sendung zustellen", "O estafeta vai entregá-la".
+FUTURE_AUXILIARIES: Final[tuple[str, ...]] = (
+    "will",
+    "ll",
+    "shall",
+    "wird",
+    "werden",
+    "zal",
+    "zullen",
+    "sera",
+    "serao",
+    "vai",
+    "vao",
+    "ira",
+    "irao",
+    "sara",
+    "saranno",
 )
 # Where a delivery is a hand-over, as to a partner: a carrier's depot, hub,
 # delivery station or sorting centre, the destination's post or a local
@@ -3563,32 +3695,6 @@ OPENING_HOURS_WORDS: Final[tuple[str, ...]] = (
     "mo-fr",
     "lun-ven",
     "ma-vr",
-)
-# Words of a line about when someone answers, not when a parcel comes:
-# "Customer service: 9:00 - 18:00", "Apoio ao cliente das 9h às 18h",
-# "Unser Kundenservice ist von 9 bis 18 Uhr erreichbar".
-SERVICE_HOURS_WORDS: Final[tuple[str, ...]] = (
-    "customer service",
-    "customer services",
-    "customer care",
-    "customer support",
-    "helpline",
-    "hotline",
-    "apoio ao cliente",
-    "linha de apoio",
-    "servico de apoio",
-    "servico ao cliente",
-    "atendimento ao cliente",
-    "atencion al cliente",
-    "servicio al cliente",
-    "horario de atencion",
-    "kundenservice",
-    "kundendienst",
-    "servicezeit*",
-    "service client*",
-    "servizio clienti",
-    "assistenza clienti",
-    "klantenservice",
 )
 # Lines with these words carry other dates than the delivery day.
 NOT_ETA_WORDS: Final[tuple[str, ...]] = (

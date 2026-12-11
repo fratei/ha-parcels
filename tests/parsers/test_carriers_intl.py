@@ -1369,8 +1369,6 @@ def test_a_past_marker_or_a_time_keeps_a_bare_participle_delivered(line: str) ->
         " Friday, 9:00 - 18:00.",
         "Parcel {n}\nDelivered by DPD last Monday. Your next parcel arrives 10:49 -"
         " 11:49 on Friday.",
-        "Parcel {n}\nDelivered by DPD. Customer service: Monday to Friday, 9:00 -"
-        " 18:00.",
         "Encomenda {n}\nEntregue pela DPD ontem. Apoio ao cliente das 9h às 18h.",
         "Encomenda {n}\nEntregue pela DPD ontem.\n\nLinha de apoio: dias úteis, das"
         " 9:00 às 18:00.",
@@ -1397,11 +1395,10 @@ def test_a_past_marker_or_a_time_keeps_a_bare_participle_delivered(line: str) ->
 )
 @pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
 def test_a_past_day_beats_a_time_window(line: str, subject: str) -> None:
-    """Yesterday, an earlier date or a weekday placed in the past tell a
-    delivery whatever time window comes, in its sentence or the next.
-
-    A window counts only when it's about the delivery, not a service's
-    hours. The e-mail is Thursday 10 December's.
+    """Yesterday, an earlier date or a weekday placed in the past, first after
+    the agent, tell a delivery whatever time window comes, in its sentence
+    or the next: a service's hours, another parcel's slot or the delivery's
+    own. The e-mail is Thursday 10 December's.
     """
     message = _dhl_notice(line.format(n=INTERNATIONAL), subject, day=10)
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
@@ -1415,53 +1412,38 @@ def test_a_past_day_beats_a_time_window(line: str, subject: str) -> None:
     [
         "Parcel {n}\nDelivered by DPD today and signed for by Alex.",
         "Parcel {n}\nDelivered by DPD today to your neighbour at no. 12.",
-        "Parcel {n}\nDelivered by DPD today to your safe place. See the photo below.",
         "Parcel {n}\nDelivered by DPD on Monday and signed for by Alex.",
         "Parcel {n}\nDelivered by DPD on Monday, left with your neighbour at no. 12.",
-        "Parcel {n}\nDelivered by DPD on Monday to your safe place. See the photo.",
         "Parcel {n}\nDelivered by DPD on Monday, received by Alex.",
-        "Parcel {n}\nDelivered by DPD on Monday. Photo proof of delivery attached.",
         "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.",
         "Encomenda {n}\nEntregue pela DPD hoje, assinado por Alex.",
         "Encomenda {n}\nEntregue pela DPD na segunda-feira ao seu vizinho do n.º 12.",
         "Encomenda {n}\nEntregue pela DPD na segunda-feira, recebida por Alex.",
-        "Encomenda {n}\nEntregue pela DPD na segunda-feira no local seguro. Veja a"
-        " foto da entrega.",
         "Envío {n}\nEntregado por SEUR hoy a tu vecino del n.º 12.",
         "Envío {n}\nEntregado por SEUR hoy, firmado por Alex.",
         "Envío {n}\nEntregado por SEUR el lunes a tu vecino del n.º 12.",
         "Envío {n}\nEntregado por SEUR el lunes, firmado por Alex.",
-        "Envío {n}\nEntregado por SEUR el lunes en tu lugar seguro. Mira la foto de"
-        " la entrega.",
         "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.",
-        "Sendung {n}\nZugestellt von DPD heute an Ihrem Ablageort.",
         "Sendung {n}\nZugestellt von DPD am Montag bei Ihrem Nachbarn.",
         "Sendung {n}\nZugestellt von DPD am Montag, entgegengenommen von Alex.",
-        "Sendung {n}\nZugestellt von DPD am Montag. Den Zustellnachweis finden Sie"
-        " in der App.",
         "Votre colis livré par DPD aujourd'hui chez votre voisin. Colis {n}.",
         "Votre colis livré par DPD lundi, signé par Alex. Colis {n}.",
-        "Votre colis livré par DPD lundi en lieu sûr. Voir la photo de livraison."
-        " Colis {n}.",
         "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.",
         "Spedizione {n}\nConsegnato da DPD lunedì al tuo vicino.",
         "Spedizione {n}\nConsegnato da DPD lunedì, firmato da Alex.",
-        "Spedizione {n}\nConsegnato da DPD lunedì in un luogo sicuro. Guarda la foto"
-        " della consegna.",
         "Pakket {n}\nBezorgd door DPD vandaag bij de buren.",
         "Pakket {n}\nBezorgd door DPD op maandag bij de buren.",
         "Pakket {n}\nBezorgd door DPD op maandag, ontvangen door Alex.",
-        "Pakket {n}\nBezorgd door DPD op maandag op een veilige plek. Bekijk de"
-        " bezorgfoto.",
     ],
 )
 @pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
 def test_who_took_it_keeps_a_bare_participle_delivered(line: str, subject: str) -> None:
-    """Someone who signed for it or received it, a neighbour or a safe place it
-    was left with or at, or a photo of the delivery, tell it came, as a past
+    """Someone who signed for it, received it or had it left with them, or the
+    user's neighbour, in the delivered sentence, tell it came, as a past
     auxiliary does: today and a weekday without a time stay a delivery.
 
-    In every language. The e-mail is Thursday 10 December's.
+    In every language, under a subject that says it's on its way too. The
+    e-mail is Thursday 10 December's.
     """
     message = _dhl_notice(line.format(n=INTERNATIONAL), subject, day=10)
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
@@ -1489,6 +1471,321 @@ def test_a_french_delivery_to_a_neighbour_is_not_out_for_delivery(
     assert result is not None
     assert result.kind is not MailKind.OUT_FOR_DELIVERY
     assert all(shipment.eta is None for shipment in result.shipments)
+
+
+def _expected_on(line: str, subject: str, day: int) -> None:
+    """Assert a Thursday 10 December e-mail is no delivery, expected on ``day``."""
+    message = _dhl_notice(line.format(n=INTERNATIONAL), subject, day=10)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    expected = result.shipments[0].eta
+    assert expected is not None
+    assert expected.start == date(2026, 12, day)
+
+
+@pytest.mark.parametrize(
+    ("line", "day"),
+    [
+        ("Parcel {n}\nDelivered by DPD on Monday to you or your neighbour.", 14),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday \u2013 neighbour delivery enabled.",
+            14,
+        ),
+        ("Parcel {n}\nDelivered by DPD on Monday with photo proof of delivery.", 14),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday. Our driver takes a delivery photo.",
+            14,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday. You'll get a photo of your delivery.",
+            14,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday to your door, a neighbour or a safe"
+            " place.",
+            14,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday. We'll send you a delivery photo.",
+            14,
+        ),
+        (
+            "Today's the day! Delivered by DPD today, to you or a neighbour. Parcel {n}.",
+            10,
+        ),
+        ("Encomenda {n}\nEntregue pela DPD na segunda-feira a si ou a um vizinho.", 14),
+        (
+            "Encomenda {n}\nEntregue pela DPD na segunda-feira, com comprovativo de"
+            " entrega.",
+            14,
+        ),
+        ("Envío {n}\nEntregado por SEUR el lunes a ti o a un vecino.", 14),
+        ("Envío {n}\nEntregado por SEUR el lunes, con prueba de entrega.", 14),
+        (
+            "Envío {n}\nEntregado por SEUR el lunes. Recibirás una foto de la entrega.",
+            14,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD am Montag, bei Abwesenheit an einen"
+            " Nachbarn.",
+            14,
+        ),
+        ("Sendung {n}\nZugestellt von DPD am Montag \u2013 auch an Nachbarn.", 14),
+        ("Sendung {n}\nZugestellt von DPD am Montag. Mit Zustellfoto.", 14),
+        (
+            "Sendung {n}\nZugestellt von DPD am Montag. Sie erhalten ein Zustellfoto.",
+            14,
+        ),
+        ("Spedizione {n}\nConsegnato da DPD lunedì con prova di consegna.", 14),
+        (
+            "Spedizione {n}\nConsegnato da DPD lunedì. Riceverai una foto della"
+            " consegna.",
+            14,
+        ),
+        ("Pakket {n}\nBezorgd door DPD op maandag, eventueel bij de buren.", 14),
+        ("Pakket {n}\nBezorgd door DPD op maandag, bij afwezigheid bij de buren.", 14),
+        ("Pakket {n}\nBezorgd door DPD op maandag. Met bezorgfoto.", 14),
+        ("Pakket {n}\nBezorgd door DPD op maandag. Je ontvangt een bezorgfoto.", 14),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday to your neighbour or a safe place.",
+            14,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today to your neighbour at no. 12 or to a"
+            " parcel shop.",
+            10,
+        ),
+        ("Parcel {n}\nDelivered by DPD on Monday, not to your neighbour.", 14),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday and left with a neighbour if"
+            " needed.",
+            14,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD on Monday and we'll leave it with your"
+            " neighbour at no. 12.",
+            14,
+        ),
+        ("Parcel {n}\nDelivered by DPD on Monday, signed for on delivery.", 14),
+        ("Parcel {n}\nDelivered by DPD on Monday \u2013 Signed For service.", 14),
+        ("Parcel {n}\nDelivered by DPD on Monday and received by our local depot.", 14),
+        ("Parcel {n}\nDelivered by DPD on Monday and left in your safe place.", 14),
+        ("Envío {n}\nEntregado por SEUR el lunes a tu vecino o en tu buzón.", 14),
+        ("Pakket {n}\nBezorgd door DPD op maandag bij jou of bij de buren.", 14),
+    ],
+)
+@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
+def test_who_may_take_it_keeps_a_bare_participle_to_come(
+    line: str, day: int, subject: str
+) -> None:
+    """A neighbour or a safe place offered, as an option ("to you or your
+    neighbour", "eventueel bij de buren", "auch an Nachbarn") or on absence
+    ("bei Abwesenheit", "bij afwezigheid"), a photo or a proof of delivery, a
+    signature service, a depot or a place it may be left at, and anything to
+    come tell no delivery: the day is when it's expected.
+
+    In every language. The e-mail is Thursday 10 December's.
+    """
+    _expected_on(line, subject, day)
+
+
+@pytest.mark.parametrize(
+    ("line", "day"),
+    [
+        (
+            "Your parcel {n} is on its way.\nDelivered by DPD on Monday.\nOur driver"
+            " takes a photo as proof of delivery.",
+            14,
+        ),
+        (
+            "Good news! Your parcel {n} is on its way.\nDelivered by DPD on Monday to"
+            " you or a neighbour.\nTrack it in the DPD app.",
+            14,
+        ),
+        (
+            "Your parcel {n} is on its way.\nDelivered by DPD on Monday between 10:49"
+            " and 11:49 to you or your neighbour.",
+            14,
+        ),
+        (
+            "Your parcel {n} is on its way.\nDelivered by DPD on Monday.\nYou'll see a"
+            " photo of the delivery in the app.",
+            14,
+        ),
+        (
+            "Your parcel {n} is on its way.\nDelivered by DPD today to you or a"
+            " neighbour.",
+            10,
+        ),
+        (
+            "A sua encomenda {n} está a caminho.\nEntregue pela DPD na segunda-feira,"
+            " com comprovativo de entrega.",
+            14,
+        ),
+        (
+            "A sua encomenda {n} está a caminho.\nEntregue pela DPD hoje, a si ou a um"
+            " vizinho.",
+            10,
+        ),
+        (
+            "Tu envío {n} está en camino.\nEntregado por SEUR el lunes, con prueba de"
+            " entrega.",
+            14,
+        ),
+        (
+            "Tu envío {n} está en camino.\nEntregado por SEUR hoy a ti o a un vecino.",
+            10,
+        ),
+        (
+            "Ihr Paket {n} ist unterwegs.\nZugestellt von DPD am Montag, bei"
+            " Abwesenheit an einen Nachbarn.\nMit Zustellfoto.",
+            14,
+        ),
+        (
+            "Ihr Paket {n} ist unterwegs.\nZugestellt von DPD am Montag.\nSie erhalten"
+            " ein Zustellfoto.",
+            14,
+        ),
+        (
+            "Ihr Paket {n} ist unterwegs.\nZugestellt von DPD heute \u2013 auch an"
+            " Nachbarn.",
+            10,
+        ),
+        (
+            "Il tuo pacco {n} è in viaggio.\nConsegnato da DPD lunedì, con prova di"
+            " consegna.",
+            14,
+        ),
+        (
+            "Je pakket {n} is onderweg.\nBezorgd door DPD op maandag, bij afwezigheid"
+            " bij de buren.",
+            14,
+        ),
+        (
+            "Je pakket {n} is onderweg.\nBezorgd door DPD op maandag.\nJe ontvangt een"
+            " bezorgfoto.",
+            14,
+        ),
+        (
+            "Je pakket {n} is onderweg.\nBezorgd door DPD vandaag, eventueel bij de"
+            " buren.",
+            10,
+        ),
+        (
+            "Your parcel {n} is on its way.\nDelivered by DPD on Monday and signed for"
+            " by Alex.",
+            14,
+        ),
+        (
+            "We will deliver your parcel {n} today. Delivered by DPD today to your"
+            " neighbour at no. 12.",
+            10,
+        ),
+    ],
+)
+@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
+def test_on_its_way_beats_who_may_take_it(line: str, day: int, subject: str) -> None:
+    """An e-mail that says the parcel is on its way, or that it will be
+    delivered, tells a delivery to come, whatever neighbour, signature,
+    safe place, photo or proof of delivery it names.
+
+    In every language. The e-mail is Thursday 10 December's.
+    """
+    _expected_on(line, subject, day)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Parcel {n}\nDelivered by DPD on Monday between 10:49 and 11:49 (shipped"
+        " yesterday).",
+        "Parcel {n}\nDelivered by DPD on Monday 14 December between 10:49 and 11:49,"
+        " dispatched yesterday.",
+        "Parcel {n}\nDelivered by DPD on Monday between 10:49 and 11:49, as last"
+        " Monday.",
+        "Parcel {n}\nDelivered by DPD on Monday, 10:49\u201311:49 \u2014 order of"
+        " 07/12/2026.",
+        "Your parcel {n} is on its way.\nDelivered by DPD on Monday between 10:49 and"
+        " 11:49 (shipped yesterday).",
+        "Your parcel {n} is on its way.\nDelivered by DPD on Monday, 10:49\u201311:49"
+        " \u2014 order of 07/12/2026.",
+        "Encomenda {n}\nEntregue pela DPD na segunda-feira entre as 10:49 e as 11:49,"
+        " expedida ontem.",
+        "Envío {n}\nEntregado por SEUR el lunes entre las 10:49 y las 11:49 (enviado"
+        " ayer).",
+        "Sendung {n}\nZugestellt von DPD am Montag zwischen 10:49 und 11:49 Uhr,"
+        " versendet gestern.",
+        "Spedizione {n}\nConsegnato da DPD lunedì tra le 10:49 e le 11:49, spedito"
+        " ieri.",
+        "Pakket {n}\nBezorgd door DPD op maandag tussen 10:49 en 11:49, gisteren"
+        " verzonden.",
+        "Parcel {n}\nDelivered by DPD on Monday for your order of 07/12/2026, between"
+        " 10:49 and 11:49.",
+    ],
+)
+@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
+def test_another_events_day_doesnt_beat_a_window(line: str, subject: str) -> None:
+    """Only the first day after the agent dates the delivery: a past day after
+    it belongs to another event ("shipped yesterday", "order of
+    07/12/2026"), and the window stays the slot of a delivery to come.
+
+    In every language. The e-mail is Thursday 10 December's.
+    """
+    _expected_on(line, subject, 14)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Parcel {n}\nDelivered by DPD. Your slot, set by customer service: 10:49 -"
+        " 11:49.",
+        "Encomenda {n}\nEntregue pela DPD. O apoio ao cliente confirmou a janela:"
+        " 10:49 - 11:49.",
+        "Envío {n}\nEntregado por SEUR. Atención al cliente ha reservado tu franja:"
+        " 10:49 - 11:49.",
+        "Sendung {n}\nZugestellt von DPD. Ihr Zeitfenster laut Kundenservice: 10:49 -"
+        " 11:49 Uhr.",
+    ],
+)
+@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
+def test_a_slot_from_customer_service_is_to_come(line: str, subject: str) -> None:
+    """A delivery slot that customer service set or confirmed, in the next
+    sentence, is a delivery to come.
+
+    The e-mail is Thursday 10 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), subject, day=10)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Parcel {n}\nDelivered by DPD on Monday in the late morning or at midday.",
+        "Parcel {n}\nDelivered by DPD on Monday at 2 o'clock or later.",
+        "Parcel {n}\nDelivered by DPD on Monday at 2pm or later.",
+        "Encomenda {n}\nEntregue pela DPD na segunda-feira, perto do meio-dia.",
+        "Encomenda {n}\nEntregue pela DPD na segunda-feira, às 14 horas"
+        " aproximadamente.",
+        "Encomenda {n}\nEntregue pela DPD na segunda-feira, às 14:00 aproximadamente.",
+        "Envío {n}\nEntregado por SEUR el lunes, a eso del mediodía.",
+        "Envío {n}\nEntregado por SEUR el lunes a las catorce horas aprox.",
+        "Sendung {n}\nZugestellt von DPD am Montag über Mittag.",
+        "Sendung {n}\nZugestellt von DPD am Montag um 14 Uhr ungefähr.",
+    ],
+)
+@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
+def test_a_hedged_hour_is_a_guess(line: str, subject: str) -> None:
+    """An hour with a hedge before or right after it, in words or figures, is
+    a guess, not when the parcel came: "über Mittag", "perto do meio-dia",
+    "at 2 o'clock or later", "às 14 horas aproximadamente".
+
+    The e-mail is Thursday 10 December's.
+    """
+    _expected_on(line, subject, 14)
 
 
 @pytest.mark.parametrize(

@@ -32,6 +32,7 @@ from pytest_homeassistant.common import (
 
 from custom_components.parcels.const import (
     CONF_COLLAPSE_THRESHOLD,
+    CONF_CUTOFF_TIME,
     CONF_DASHBOARD_PATH,
     CONF_EXCLUDED_DEVICES,
     CONF_ITEM_NAMES,
@@ -39,6 +40,9 @@ from custom_components.parcels.const import (
     CONF_MUTED_SHOPS,
     CONF_NOTIFY_PERSONS,
     CONF_PIN_ON_LOCK_SCREEN,
+    CONF_QUIET_END,
+    CONF_QUIET_START,
+    CONF_START_TIME,
     CONF_TEST_DEVICE,
     CONF_TEST_MODE,
     DOMAIN,
@@ -924,8 +928,10 @@ async def test_muting_takes_a_parcels_notification_off(
     """Muting a parcel takes its notification off iPads and Android phones too.
 
     Once unmuted, also after a restart, it comes back quietly: what it got
-    while muted isn't news.
+    while muted isn't news. Delivered meanwhile, it starts no activity on an
+    iPhone, which gets the delivery quietly on its news tag.
     """
+    iphone = env.phone("Alex iPhone", ALEX)
     ipad = env.phone("Alex iPad", ALEX, "ipad")
     pixel = env.phone("Alex Pixel", ALEX, "android")
     entry = env.hub()
@@ -940,17 +946,20 @@ async def test_muting_takes_a_parcels_notification_off(
         == [(tag_of(parcel), f"Out for delivery{SEP}GLS")]
     )
 
+    iphone.take()
+
     muted = {**entry.options, CONF_MUTED_CARRIERS: ["gls"]}
     hass.config_entries.async_update_entry(entry, options=muted)
     env.changed()
     await env.settle()
     assert ipad.take() == pixel.take() == [end(tag_of(parcel))]
+    assert [payload["message"] for payload in iphone.take()] == [END]
 
     await env.goto(at(10))
     env.change(parcel, S.DELIVERED, when=at(10))
     await env.settle()
     await env.restart()
-    assert ipad.take() == pixel.take() == []
+    assert iphone.take() == ipad.take() == pixel.take() == []
 
     unmuted = {key: value for key, value in muted.items() if key != CONF_MUTED_CARRIERS}
     hass.config_entries.async_update_entry(entry, options=unmuted)
@@ -958,11 +967,164 @@ async def test_muting_takes_a_parcels_notification_off(
     await env.settle()
     [restored] = ipad.take()
     [android] = pixel.take()
+    [back] = iphone.take()
     assert (
         restored["message"] == android["message"] == f"Delivered \u2713 10:00{SEP}GLS"
     )
+    assert summary([back]) == [(news_tag(parcel), restored["message"])]
     assert restored["data"]["push"] == {"interruption-level": "passive"}
+    assert back["data"]["push"] == {"interruption-level": "passive"}
     assert android["data"]["alert_once"] is True
+
+
+async def test_only_quiet_hours_hold_news_back(env: Env) -> None:
+    """News goes outside quiet hours, also before the start and after the cut-off.
+
+    Live Activities keep their own start time and cut-off: before the start
+    time an iPhone gets the news with its activity, and after the cut-off as
+    a notification on its news tag, until quiet hours start.
+    """
+    env.hub(
+        **{
+            CONF_START_TIME: "07:00:00",
+            CONF_CUTOFF_TIME: "22:00:00",
+            CONF_QUIET_START: "23:00:00",
+            CONF_QUIET_END: "06:00:00",
+        }
+    )
+    env.freezer.move_to(at(5, 30))
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    other = env.parcel(eta=on(), merchant="Fnac", carrier="ctt")
+    await env.start()
+    assert iphone.take() == ipad.take() == pixel.take() == []
+    await env.goto(at(6, 30))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    out = [(tag_of(parcel), f"Out for delivery{SEP}DPD")]
+    assert summary(ipad.take()) == summary(pixel.take()) == out
+    assert iphone.take() == []
+
+    await env.goto(at(7))
+    started = {payload["data"]["tag"]: payload for payload in iphone.take()}
+    assert started[tag_of(parcel)]["message"] == f"Out for delivery{SEP}DPD"
+    await env.goto(at(22))
+    iphone.take()
+
+    await env.goto(at(22, 30))
+    env.change(parcel, S.DELIVERED, when=at(22, 30))
+    await env.settle()
+    delivered = f"Delivered {CHECK} 22:30{SEP}DPD"
+    assert (
+        summary(ipad.take()) == summary(pixel.take()) == [(tag_of(parcel), delivered)]
+    )
+    assert summary(iphone.take()) == [(news_tag(parcel), delivered)]
+
+    await env.goto(at(23, 30))
+    env.change(other, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    assert iphone.take() == ipad.take() == pixel.take() == []
+
+
+async def test_a_delivery_held_through_midnight_goes_when_quiet_hours_end(
+    env: Env,
+) -> None:
+    """A delivery in the evening reaches every phone once quiet hours end.
+
+    The parcel joins no later day, so its news waits through midnight, as
+    news does within a day, and goes once: on the news tag of an iPhone,
+    whose activity ended at the cut-off.
+    """
+    env.hub()
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    out = [(tag_of(parcel), f"Out for delivery{SEP}DPD")]
+    assert summary(ipad.take()) == summary(pixel.take()) == out
+    await env.goto(at(23, 20))
+    iphone.take()
+    env.change(parcel, S.DELIVERED, when=at(23, 20))
+    await env.settle()
+    await env.goto(at(7, 59, NEXT_DAY))
+    assert iphone.take() == ipad.take() == pixel.take() == []
+
+    await env.goto(at(8, 0, NEXT_DAY))
+    delivered = f"Delivered {CHECK} yesterday 23:20{SEP}DPD"
+    assert (
+        summary(ipad.take()) == summary(pixel.take()) == [(tag_of(parcel), delivered)]
+    )
+    assert summary(iphone.take()) == [(news_tag(parcel), delivered)]
+    await env.goto(at(12, 0, NEXT_DAY))
+    assert iphone.take() == ipad.take() == pixel.take() == []
+
+
+async def test_news_held_on_both_sides_of_midnight_goes_when_quiet_hours_end(
+    env: Env,
+) -> None:
+    """Quiet hours through midnight release what they held before and after it.
+
+    After the cut-off, news comes as notifications, on iPhones too, until
+    quiet hours start. Deliveries during them, before or after midnight,
+    replace that news once they end, before the start time too.
+    """
+    env.hub(
+        **{
+            CONF_START_TIME: "07:00:00",
+            CONF_CUTOFF_TIME: "22:00:00",
+            CONF_QUIET_START: "23:00:00",
+            CONF_QUIET_END: "06:00:00",
+        }
+    )
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    first = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    second = env.parcel(eta=on(), merchant="Fnac", carrier="dpd")
+    await env.start()
+    await env.goto(at(22, 30))
+    for phone in (iphone, ipad, pixel):
+        phone.take()
+    env.change(first, S.OUT_FOR_DELIVERY, eta=on())
+    env.change(second, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    out = f"Out for delivery{SEP}DPD"
+    assert sorted(summary(iphone.take())) == sorted(
+        [(news_tag(first), out), (news_tag(second), out)]
+    )
+    assert (
+        sorted(summary(ipad.take()))
+        == sorted(summary(pixel.take()))
+        == sorted([(tag_of(first), out), (tag_of(second), out)])
+    )
+    await env.goto(at(23, 40))
+    env.change(first, S.DELIVERED, when=at(23, 40))
+    await env.settle()
+    await env.goto(at(0, 30, NEXT_DAY))
+    env.change(second, S.DELIVERED, when=at(0, 30, NEXT_DAY))
+    await env.settle()
+    await env.goto(at(5, 59, NEXT_DAY))
+    assert iphone.take() == ipad.take() == pixel.take() == []
+
+    await env.goto(at(6, 0, NEXT_DAY))
+    late = f"Delivered {CHECK} yesterday 23:40{SEP}DPD"
+    later = f"Delivered {CHECK} 00:30{SEP}DPD"
+    assert sorted(summary(iphone.take())) == sorted(
+        [(news_tag(first), late), (news_tag(second), later)]
+    )
+    assert (
+        sorted(summary(ipad.take()))
+        == sorted(summary(pixel.take()))
+        == sorted([(tag_of(first), late), (tag_of(second), later)])
+    )
+    await env.goto(at(9, 0, NEXT_DAY))
+    assert iphone.take() == ipad.take() == pixel.take() == []
 
 
 async def test_archiving_takes_a_parcels_notification_off(env: Env) -> None:
@@ -998,6 +1160,52 @@ async def test_archiving_takes_a_parcels_notification_off(env: Env) -> None:
     assert restored["data"]["push"] == {"interruption-level": "passive"}
     assert android["data"]["alert_once"] is True
     assert "priority" not in android["data"]
+
+
+async def test_a_parcel_brought_back_delivered_reaches_iphones_quietly(
+    env: Env,
+) -> None:
+    """A parcel delivered while archived comes back to an iPhone quietly.
+
+    Its activity ended with the archive, and a delivered parcel starts
+    none: the delivery comes once on the iPhone's news tag, quietly, as on
+    iPads.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    env.hub()
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="gls")
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    iphone.take()
+    ipad.take()
+
+    await env.goto(at(9, 30))
+    archive_parcel(env.host.data, parcel.id, dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert [payload["message"] for payload in iphone.take()] == [END]
+    assert ipad.take() == [end(tag_of(parcel))]
+    await env.goto(at(9, 45))
+    env.change(parcel, S.DELIVERED)
+    await env.settle()
+    assert iphone.take() == ipad.take() == []
+
+    await env.goto(at(10))
+    unarchive_parcel(env.host.data, parcel.id, dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    [back] = iphone.take()
+    [restored] = ipad.take()
+    delivered = f"Delivered {CHECK} 09:45{SEP}GLS"
+    assert summary([back]) == [(news_tag(parcel), delivered)]
+    assert summary([restored]) == [(tag_of(parcel), delivered)]
+    assert back["data"]["push"] == restored["data"]["push"]
+    assert back["data"]["push"] == {"interruption-level": "passive"}
+    await env.goto(at(12))
+    assert iphone.take() == ipad.take() == []
 
 
 async def test_a_delay_without_a_day_drops_the_window(env: Env) -> None:

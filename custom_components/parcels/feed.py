@@ -3,12 +3,12 @@
 Any user can make a secret link to their own feed on the Parcels page: a
 calendar app that subscribes to it shows the same events as
 ``calendar.parcels``, as that user may see them on the page. Someone else's
-private parcels are left out; the user's own show with their details. An
-event tells what the lock screen does: item names come only with the hub
-option that also shows them there (``CONF_ITEM_NAMES``), and tracking
-numbers, PINs and pickup codes never, since calendar services keep what
-they fetch. Each event keeps its parcel's ID, so it moves when the
-parcel's day changes.
+private parcels are left out, as are parcels archived as not for the home;
+the user's own show with their details. An event tells what the lock screen
+does: item names come only with the hub option that also shows them there
+(``CONF_ITEM_NAMES``), and tracking numbers, PINs and pickup codes never,
+since calendar services keep what they fetch. Each event keeps its
+parcel's ID, so it moves when the parcel's day changes.
 
 The link holds a random token, kept with the engine data by user: anyone
 with the link can read the feed, as calendar apps can't sign in. A new link

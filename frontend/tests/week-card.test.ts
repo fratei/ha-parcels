@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 
 import "./dom.ts";
 
-import { FILTER_EVENT, type ParcelFilter } from "../src/filter.ts";
+import { FILTER_EVENT, PARCEL_FILTERS, type ParcelFilter } from "../src/filter.ts";
 import { ParcelsListCard } from "../src/list-card.ts";
 import { normalizeSnapshot } from "../src/normalize.ts";
 import type { WeekLayout } from "../src/placement.ts";
@@ -22,6 +22,8 @@ interface WeekHost {
   _layout(): WeekLayout | null;
   _renderAttention(snapshot: Snapshot): unknown;
   _renderLater(snapshot: Snapshot, layout: WeekLayout): unknown;
+  _renderNotMine(snapshot: Snapshot, layout: WeekLayout): unknown;
+  openDetails: (parcel: Parcel, opener: HTMLElement | null) => void;
   _renderStacked(snapshot: Snapshot, layout: WeekLayout, range: string): unknown;
   _showAttention(): void;
   _showReview(): void;
@@ -181,6 +183,53 @@ describe("the week card's attention line", () => {
     } finally {
       host.window = saved;
     }
+  });
+});
+
+describe("the week card's line for parcels not for this home", () => {
+  function line(card: WeekHost): unknown {
+    const snapshot = card._snapshots.snapshot;
+    const layout = card._layout();
+    assert.ok(snapshot && layout);
+    return card._renderNotMine(snapshot, layout);
+  }
+
+  const NOT_MINE = expectedOn("x", TODAY, { status: "out_for_delivery", archived: true, not_mine: true });
+
+  test("names them under the week, whatever the filter, and leaves them off its days", () => {
+    for (const filter of PARCEL_FILTERS) {
+      const card = weekCard([...LATE, NOT_MINE], { filter });
+      assert.equal(plain(line(card)), "Not for this home: Shop x");
+      const layout = card._layout();
+      assert.ok(layout);
+      assert.ok(!layout.items.some((item) => item.type === "parcel" && item.parcel.id === "x"));
+    }
+  });
+
+  test("opens the parcel's details, where Undo brings it back", () => {
+    const card = weekCard([NOT_MINE]);
+    const opened: string[] = [];
+    card.openDetails = (parcel) => {
+      opened.push(parcel.id);
+    };
+    assert.match(renderText(line(card)), /aria-label="Shop x, not for this home"/);
+    const open = listener(line(card), "data-not-mine");
+    assert.equal(typeof open, "function");
+    (open as (event: Event) => void)({ currentTarget: null } as unknown as Event);
+    assert.deepEqual(opened, ["x"]);
+  });
+
+  test("names a late one and one without a date in today's week, each other one in its week", () => {
+    const late = expectedOn("y", "2030-03-02", { archived: true, not_mine: true });
+    const undated = makeParcel({ id: "z", merchant: "Shop z", archived: true, not_mine: true });
+    const nextWeek = expectedOn("n", "2030-03-12", { archived: true, not_mine: true });
+    const archived = expectedOn("p", TODAY, { archived: true });
+    const card = weekCard([late, undated, nextWeek, archived]);
+    assert.equal(plain(line(card)), "Not for this home: Shop y · Shop z");
+    card._weekOffset = 1;
+    assert.equal(plain(line(card)), "Not for this home: Shop n");
+    card._weekOffset = -1;
+    assert.equal(renderText(line(card)), "");
   });
 });
 

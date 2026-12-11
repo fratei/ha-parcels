@@ -231,6 +231,9 @@ export const STRINGS = {
   notMineNotice:
     "Archived as not for this home, with a notification's Not mine button. Undo brings it back.",
   undoNotMineLabel: "Undo archiving {title} as not mine",
+  notMineLine: "Not for this home:",
+  notMineOpenLabel: "{title}, not for this home",
+  notMineOpenTitle: "Open its details, where Undo brings it back",
   /** A shop's shipped e-mail without a tracking number: the note under the chip. */
   awaitingNumber: "No tracking number from the shop",
   awaitingNumberLabel: "no tracking number from the shop",

@@ -223,6 +223,32 @@ async def test_each_feed_shows_what_its_user_may_see(
     assert (await http.get(sam_feed["path"])).status == HTTPStatus.NOT_FOUND
 
 
+async def test_a_parcel_not_for_the_home_leaves_the_feed(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    hass_ws_client: WebSocketGenerator,
+    hass_client_no_auth: ClientSessionGenerator,
+    hass_admin_user: MockUser,
+) -> None:
+    """Archived as not for the home, a parcel leaves the feed; brought back, it
+    returns. A parcel archived otherwise stays, as in ``calendar.parcels``.
+    """
+    http = await hass_client_no_auth()
+    feed = await command(
+        await connect(hass, hass_ws_client, hass_admin_user), "calendar_feed/create"
+    )
+    engine.not_mine("range")
+    engine.archive("done")
+    await hass.async_block_till_done()
+    text = await (await http.get(feed["path"])).text()
+    assert "IKEA" not in text
+    assert "SUMMARY:Fnac" in text
+
+    engine.unarchive("range")
+    await hass.async_block_till_done()
+    assert "IKEA" in await (await http.get(feed["path"])).text()
+
+
 async def test_the_calendar_text(
     hass: HomeAssistant,
     engine: ParcelsEngine,

@@ -61,7 +61,11 @@ def parcel_event(
     A private parcel is only "Private parcel", unless ``named``: for one of
     those who may see it. Its items are listed only with ``items``, its
     tracking number only with ``number``, and its PIN or pickup code never.
+    A parcel archived as not for the home has none, as it isn't a delivery
+    of the home.
     """
+    if parcel.not_mine:
+        return None
     place = summary.placement(parcel, today)
     if place is None:
         return None
@@ -156,7 +160,8 @@ class ParcelsCalendar(ParcelsEntity, CalendarEntity):
     """Deliveries by day: expected, waiting for pickup, delivered and returned,
     and the pickups of customer returns.
 
-    Archived parcels and returns stay, so past weeks keep their deliveries.
+    Archived parcels and returns stay, so past weeks keep their deliveries,
+    but not parcels archived as not for the home (see :func:`parcel_event`).
     """
 
     _attr_name = None

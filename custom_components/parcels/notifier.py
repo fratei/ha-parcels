@@ -1078,8 +1078,11 @@ def _status_texts(state: ParcelState, today: date) -> tuple[str, str]:
     elif status is S.DELIVERED:
         delivered = _delivered_time(state)
         at = _local_hm(delivered) if delivered is not None else None
-        text = f"Delivered {CHECK} {at}" if at else f"Delivered {CHECK}"
         critical = f"{CHECK} {at}" if at else CHECK
+        if delivered is not None and (on := local_date(delivered)) != today:
+            # News that quiet hours held overnight, or an e-mail read late.
+            at = f"{_short_day(on, today)} {at}"
+        text = f"Delivered {CHECK} {at}" if at else f"Delivered {CHECK}"
         if state.left_at is not None:
             text += f"{SEP}{LEFT_AT_TEXT[state.left_at]}"
     elif status is S.READY_FOR_PICKUP:
@@ -1772,6 +1775,9 @@ def _new_day() -> dict[str, Any]:
         # Each parcel's news status (":later" once it moved to a later day),
         # when it left the statuses it held, and whether news is now quiet.
         "held": {},
+        # The devices that got the news yesterday's parcels held overnight
+        # (see Notifier._async_overnight).
+        "overnight": [],
     }
 
 
@@ -1938,6 +1944,7 @@ def _sanitize_day(raw: Mapping[str, Any]) -> dict[str, Any]:
     day["muted"] = _statuses_by_device(raw.get("muted"))
     day["hushed"] = _statuses_by_device(raw.get("hushed"))
     day["held"] = _sanitize_held(raw.get("held"))
+    day["overnight"] = _strings(raw.get("overnight"))
     return day
 
 
@@ -2954,6 +2961,71 @@ class Notifier:
         else:
             await self._async_end_all(ctx, day, device_id, REASON_REMOVED)
             await self._async_key_notifications(ctx, day, device, parcels, pickups)
+        await self._async_overnight(ctx, day, device, parcels)
+
+    async def _async_overnight(
+        self,
+        ctx: _Context,
+        day: dict[str, Any],
+        device: _Device,
+        parcels: dict[str, Parcel],
+    ) -> None:
+        """Send a device, once, the news quiet hours held through midnight.
+
+        That is the key news of yesterday's parcels the device wasn't told
+        of, and what no longer holds of what it was told: quiet hours that
+        run through midnight end on a day whose parcels are others, and a
+        parcel delivered in the evening joins no later day. It goes once
+        they end, as it would have at their end on the same day, and as a
+        notification on an iPhone too, as no activity shows it. A parcel on
+        today's board is today's, and out for delivery isn't such news: one
+        expected today is on it, and one expected yesterday is old news.
+        """
+        done: list[str] = day["overnight"]
+        if ctx.quiet or not self.live_activities_enabled or device.device_id in done:
+            return
+        yesterday = ctx.today - timedelta(days=1)
+        prev = self._data["days"].get(yesterday.isoformat())
+        sent = True
+        if prev is not None:
+            iphone = device.kind is DeviceKind.IPHONE
+            shown = prev["shown"].get(device.device_id, {}) if iphone else None
+            on_today = set(day["board"])
+            board = [
+                parcel
+                for parcel_id in prev["board"]
+                if (parcel := parcels.get(parcel_id)) is not None
+                and _routed(parcel, device, ctx.options)
+                and parcel.state.status not in GONE
+            ]
+            entries, possibly, riding = _packages(self._host.data, board, yesterday)
+            for parcel in entries:
+                if (
+                    parcel.id in on_today
+                    or parcel.state.status is S.OUT_FOR_DELIVERY
+                    or not (
+                        _key_news(prev, device.device_id, parcel, shown)
+                        or _taken_back(prev, device.device_id, parcel)
+                    )
+                ):
+                    continue
+                owner = _tag_owner(prev, device.device_id, parcel.id)
+                tag = _news_tag(owner) if iphone else _parcel_tag(owner)
+                if ctx.options.muting.mutes_news(parcel.state):
+                    await self._async_hush(ctx, prev, device, parcel, tag)
+                    continue
+                content = _parcel_content(
+                    parcel,
+                    ctx,
+                    possibly.get(parcel.id, ()),
+                    holds=_holds(riding.get(parcel.id, ())),
+                )
+                if not await self._async_notify_key(
+                    ctx, prev, device, parcel, content, tag
+                ):
+                    sent = False
+        if sent:
+            done.append(device.device_id)
 
     async def _async_clear(
         self, ctx: _Context, day: dict[str, Any], device: _Device
@@ -3230,6 +3302,8 @@ class Notifier:
                 )
                 return
             if status is S.DELIVERED:
+                if record is not None and record["end_reason"] == REASON_REMOVED:
+                    await self._async_back_delivered(ctx, day, device, parcel, content)
                 return
             pin_later = pinned is not None
             if record is None:
@@ -3482,6 +3556,31 @@ class Notifier:
                 )
             return
         await self._async_update(ctx, day, device, record, content, pinned, quiet=quiet)
+
+    async def _async_back_delivered(
+        self,
+        ctx: _Context,
+        day: dict[str, Any],
+        device: _Device,
+        parcel: Parcel,
+        content: _Content,
+    ) -> None:
+        """Tell an iPhone, quietly, of a parcel that came back delivered.
+
+        Its activity ended as the parcel left the iPhone (archived, muted, or
+        no longer for its people) and a delivered parcel starts none: the
+        delivery comes as a notification on its news tag, quietly as on
+        iPads, unless an activity showed it. It waits for the end of quiet
+        hours, and a muted status's news doesn't go.
+        """
+        shown = day["shown"].get(device.device_id, {})
+        if ctx.quiet or not _key_news(day, device.device_id, parcel, shown):
+            return
+        tag = _news_tag(_tag_owner(day, device.device_id, parcel.id))
+        if ctx.options.muting.mutes_news(parcel.state):
+            await self._async_hush(ctx, day, device, parcel, tag)
+            return
+        await self._async_notify_key(ctx, day, device, parcel, content, tag, quiet=True)
 
     async def _async_linger(
         self,
@@ -3837,6 +3936,8 @@ class Notifier:
         parcel: Parcel,
         content: _Content,
         tag: str,
+        *,
+        quiet: bool = False,
     ) -> bool:
         """Notify a device of a parcel's key news; return True when it was sent.
 
@@ -3847,6 +3948,7 @@ class Notifier:
         a parcel merged into this one today (see _handover), news it was
         told of this one, sent again, and the parcel's news once it's unmuted:
         what it held while muted isn't news (see _async_take_off_muted).
+        ``quiet`` makes it quiet in any case (see _async_back_delivered).
         """
         notified = day["notified"].get(device.device_id, {})
         muted = day["muted"].get(device.device_id, {})
@@ -3854,7 +3956,8 @@ class Notifier:
         tapped = self._tapped.get(device.device_id, {})
         status = parcel.state.status.value
         quiet = (
-            (parcel.id in self._flipping and _told(day, device.device_id, parcel.id))
+            quiet
+            or (parcel.id in self._flipping and _told(day, device.device_id, parcel.id))
             or _undone(day, device.device_id, parcel)
             or self._merged_news(parcel, device.device_id)
             or notified.get(parcel.id) == status

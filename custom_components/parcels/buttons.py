@@ -24,9 +24,9 @@ Taps
     isn't listened to, so a tap counts once. The event names no device that
     Parcels can rely on, so a button works for its user, on any of their
     phones. A button's action is an opaque token: nothing in it names the
-    parcel. It works for a day, once, for the user whose phone it was sent
-    to, while they may still see the parcel, as on the page; muting needs
-    an administrator. Without a user, or without the right, nothing happens.
+    parcel. It works for a day, once, for its user, on any of their phones,
+    while they may still see the parcel, as on the page; muting needs an
+    administrator. Without a user, or without the right, nothing happens.
     What a tap does shows as other news does: the phone that marked a parcel
     delivered hears of it quietly, and a parcel that isn't for the home, or
     whose shop is muted, leaves every phone. A tap once the parcel's status
@@ -191,6 +191,7 @@ def _sanitize(raw: Any) -> dict[str, dict[str, Any]]:
     """Return the stored buttons, without damaged ones."""
     if not isinstance(raw, Mapping):
         return {}
+    now = dt_util.utcnow()
     buttons: dict[str, dict[str, Any]] = {}
     for token, record in raw.items():
         if not (
@@ -211,8 +212,13 @@ def _sanitize(raw: Any) -> dict[str, dict[str, Any]]:
         clean = {key: record[key] for key in fields}
         clean["until"] = until
         clean["used"] = record.get("used") is True
+        # A tap can't have come later than now: a clock set back, or damage.
         used_at = record.get("used_at")
-        if isinstance(used_at, str) and dt_from_str(used_at) is not None:
+        if (
+            isinstance(used_at, str)
+            and (moment := dt_from_str(used_at)) is not None
+            and moment <= now
+        ):
             clean["used_at"] = used_at
         if isinstance(shop := record.get("shop"), str):
             clean["shop"] = shop

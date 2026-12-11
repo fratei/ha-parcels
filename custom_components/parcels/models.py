@@ -1112,7 +1112,7 @@ class Parcel:
             archived=stored_dt(data.get("archived")),
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
-            not_mine=bool(data.get("not_mine", False)),
+            not_mine=data.get("not_mine") is True,
         )
 
 
@@ -2363,7 +2363,7 @@ class ParcelShell:
             private=bool(data.get("private", False)),
             archived=stored_dt(data.get("archived")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
-            not_mine=bool(data.get("not_mine", False)),
+            not_mine=data.get("not_mine") is True,
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
             lost=bool(data.get("lost", False)),
             kept_origins=tuple(

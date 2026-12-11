@@ -9,7 +9,7 @@ import {
 } from "./dates.ts";
 import { byId, groupItems, shipmentKey } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
-import { etaRange } from "./parcels.ts";
+import { etaRange, isActiveParcel } from "./parcels.ts";
 import { returnTitle } from "./returns.ts";
 import type { CustomerReturn, Parcel } from "./types.ts";
 
@@ -198,7 +198,8 @@ export function layoutWeek(
   const weekEnd = addDays(weekStart, 6);
   const placed: WeekItem[] = [];
   for (const parcel of parcels) {
-    // A parcel that isn't for this home never shows, as in the sensors.
+    // A parcel that isn't for this home leaves the days, as it leaves the
+    // sensors: a line under the week names it (see notMineInWeek).
     if (parcel.not_mine || (parcel.archived && !options.showArchived)) {
       continue;
     }
@@ -291,4 +292,38 @@ export function lateItems(parcels: readonly Parcel[], context: PlacementContext)
   return layoutWeek(parcels, startOfWeek(context.today), context, { showArchived: false }).items.filter(
     isLateItem,
   );
+}
+
+/**
+ * The parcels archived as not for this home that would otherwise be in the
+ * week that starts on the Monday `weekStart`: on their days as if they
+ * weren't archived (a late one carried into today), or, in today's week,
+ * still on their way without a date, as the list of parcels without a date
+ * would show them. The week leaves them off its days, and names them under
+ * them, whatever the filter, so that their details, with Undo, open. Someone
+ * else's private parcels aren't among them. By title, then ID.
+ */
+export function notMineInWeek(
+  parcels: readonly Parcel[],
+  weekStart: string,
+  context: PlacementContext,
+): Parcel[] {
+  const weekEnd = addDays(weekStart, 6);
+  const thisWeek = startOfWeek(context.today) === weekStart;
+  return parcels
+    .filter((parcel) => {
+      if (!parcel.not_mine || parcel.restricted) {
+        return false;
+      }
+      const placement = placeParcel({ ...parcel, archived: false }, context);
+      if (!placement) {
+        return thisWeek && isActiveParcel(parcel);
+      }
+      return compareYmd(placement.to, weekStart) >= 0 && compareYmd(placement.from, weekEnd) <= 0;
+    })
+    .sort(
+      (a, b) =>
+        compareText(parcelTitle(a).toLowerCase(), parcelTitle(b).toLowerCase()) ||
+        compareText(a.id, b.id),
+    );
 }

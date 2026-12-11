@@ -13,9 +13,12 @@ Links are built only from what Parcels keeps: the tracking number, the
 shop's order number and the e-mail's sender. A carrier's page carries the
 number only when it's in one of the carrier's full formats, with its check
 digit where the format has one (see ``CarrierPages.number``). Any other
-number, partial, mistyped or of a format Parcels can't check, opens the
-carrier's search page instead, where it's typed, so that a link can't show
-someone else's parcel. A page that needs the destination's postcode, which
+number, partial, with a wrong check digit or of a format Parcels can't
+check, opens the carrier's search page instead, where it's typed, so that
+such a number can't show someone else's parcel. A check digit catches most
+typos; a typo in a format without one (GLS, SEUR, DPD without its check
+character, DHL's JJD numbers), or in an S10 number's letters, still links,
+to the number as typed. A page that needs the destination's postcode, which
 Parcels doesn't keep, is linked without the number. Only the hosts listed
 here are linked to: no shorteners or redirectors, and a link taken from an
 e-mail counts only on its shop's own host.

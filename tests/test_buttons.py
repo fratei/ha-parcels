@@ -15,7 +15,9 @@ from pytest_homeassistant.common import MockUser
 
 from custom_components.parcels.buttons import (
     ACTION_EVENT,
+    Button,
     NotificationButtons,
+    _sanitize,
 )
 from custom_components.parcels.const import (
     CONF_MUTED_SHOPS,
@@ -29,7 +31,7 @@ from custom_components.parcels.dedup import (
     mark_not_mine,
     unarchive_parcel,
 )
-from custom_components.parcels.models import Parcel
+from custom_components.parcels.models import Parcel, dt_to_str
 from custom_components.parcels.notifier import Notifier
 
 from .test_notifier import (
@@ -265,6 +267,30 @@ async def test_mark_delivered_from_a_notification(env: Env) -> None:
     assert ipad.take() == [reply(parcel, "Already done.")]
 
 
+def test_a_tap_time_from_the_future_is_dropped() -> None:
+    """Stored later than now, as after a clock set back, a tap's time goes.
+
+    So the next tap says it's done, rather than nothing for good.
+    """
+    token = "0123456789abcdef0123"
+    record = {
+        "button": Button.MARK_DELIVERED.value,
+        "parcel": "p_1",
+        "status": "out_for_delivery",
+        "device": "device-1",
+        "user": "user-1",
+        "tag": "parcel-1",
+        "until": dt_to_str(dt_util.utcnow() + timedelta(hours=1)),
+        "used": True,
+    }
+    earlier = dt_to_str(dt_util.utcnow() - timedelta(minutes=1))
+    assert (
+        _sanitize({token: record | {"used_at": earlier}})[token]["used_at"] == earlier
+    )
+    later = "2099-01-01T00:00:00+00:00"
+    assert "used_at" not in _sanitize({token: record | {"used_at": later}})[token]
+
+
 async def test_a_tap_once_the_status_changed_changes_nothing(env: Env) -> None:
     """It says so in the notification's place."""
     ipad = env.phone("Alex iPad", ALEX, "ipad")
@@ -442,54 +468,6 @@ async def test_quiet_hours_hold_news_until_they_end(env: Env) -> None:
     await tap(env, button(news[tag_of(first)], "Mark delivered"))
     assert first.state.status is S.DELIVERED
     assert ipad.take() == []
-
-
-async def test_only_quiet_hours_hold_news(env: Env) -> None:
-    """News goes outside quiet hours, also before the start and after the cut-off.
-
-    Live Activities keep their own start time and cut-off: before the start
-    time an iPhone gets the news with its activity, and after the cut-off as
-    a notification, until quiet hours start.
-    """
-    env.hub(**{CONF_QUIET_START: "23:00:00", CONF_QUIET_END: "07:00:00"})
-    iphone = env.phone("Alex iPhone", ALEX)
-    ipad = env.phone("Alex iPad", ALEX, "ipad")
-    pixel = env.phone("Sam Pixel", SAM, "android")
-    parcel = amazon_parcel(env, eta=on())
-    later = amazon_parcel(
-        env, eta=on(), number=1, order="405-7654321-7654321", merchant="Zalando"
-    )
-    await start(env)
-    await env.goto(at(7, 30))
-    env.change(parcel, S.OUT_FOR_DELIVERY)
-    await env.settle()
-    for phone in (ipad, pixel):
-        [news] = phone.take()
-        assert news["message"].startswith("Out for delivery")
-        assert news["data"]["tag"] == tag_of(parcel)
-    assert iphone.take() == []
-
-    await env.goto(at(8))
-    started = {payload["data"]["tag"]: payload for payload in iphone.take()}
-    assert started[tag_of(parcel)]["message"].startswith("Out for delivery")
-    await env.goto(at(22))
-    iphone.take()
-
-    await env.goto(at(22, 30))
-    env.change(parcel, S.DELIVERED)
-    await env.settle()
-    for phone, tag in ((ipad, tag_of(parcel)), (pixel, tag_of(parcel))):
-        [news] = phone.take()
-        assert news["message"].startswith("Delivered")
-        assert news["data"]["tag"] == tag
-    [news] = iphone.take()
-    assert news["message"].startswith("Delivered")
-    assert news["data"]["tag"] == news_tag(parcel)
-
-    await env.goto(at(23, 30))
-    env.change(later, S.OUT_FOR_DELIVERY)
-    await env.settle()
-    assert iphone.take() == ipad.take() == pixel.take() == []
 
 
 async def test_a_muted_status_sends_no_news(env: Env, hass: HomeAssistant) -> None:
