@@ -151,6 +151,8 @@ export interface CustomsHold {
   pay_by_typical: boolean;
   /** Its last notice says it was paid, or that nothing is due. */
   settled?: boolean;
+  /** Settled by a notice that nothing was due from you: the sender paid, or there's nothing to pay. */
+  nothing_due?: boolean;
 }
 
 export interface Parcel {

@@ -214,6 +214,8 @@ function customsHold(raw: unknown): CustomsHold | null {
       amount && typeof raw.currency === "string" && CURRENCY.test(raw.currency) ? raw.currency : null,
     pay_by: day(raw.pay_by),
     pay_by_typical: raw.pay_by_typical === true,
+    settled: raw.settled === true,
+    nothing_due: raw.settled === true && raw.nothing_due === true,
   };
 }
 

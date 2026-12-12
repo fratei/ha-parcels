@@ -258,6 +258,62 @@ describe("carrier and shop", () => {
       customs: { ...held.customs!, payment: false, settled: true },
     });
     assert.equal(chipMeta(paid, { locale: GB }), "CTT · Customs paid");
+    // Nothing was due from you: not "paid".
+    const none = makeParcel({
+      ...held,
+      customs: {
+        ...held.customs!,
+        payment: false,
+        settled: true,
+        nothing_due: true,
+      },
+    });
+    assert.equal(chipMeta(none, { locale: GB }), "CTT · No customs to pay");
+    assert.equal(
+      describeParcel(none, { locale: GB }),
+      "Example Shop, carrier CTT, No customs to pay",
+    );
+  });
+
+  test("name a hold that kept its delivery window by what it asks", () => {
+    const placement = {
+      kind: "eta" as const,
+      from: "2026-12-12",
+      to: "2026-12-12",
+    };
+    const held = makeParcel({
+      merchant: "Example Shop",
+      carrier: "ctt",
+      carrier_name: "CTT",
+      status: "exception",
+      status_time: "2026-12-12T11:00:00Z",
+      eta_start: "2026-12-12",
+      eta_end: "2026-12-12",
+      window_start: "14:00",
+      window_end: "18:00",
+      customs: {
+        payment: true,
+        amount: "6.75",
+        currency: "EUR",
+        pay_by: "2027-01-01",
+        pay_by_typical: true,
+      },
+    });
+    const name = describeParcel(held, { locale: GB, placement });
+    assert.match(name, /Pay customs by Fri 1 Jan \(typical\)/);
+    assert.doesNotMatch(name, /expected|14:00/);
+    assert.equal(
+      chipMeta(held, { locale: GB, placement }),
+      "CTT · Pay customs",
+    );
+    const since = makeParcel({
+      ...held,
+      customs: { ...held.customs!, pay_by: null, pay_by_typical: false },
+    });
+    assert.match(
+      describeParcel(since, { locale: GB, placement }),
+      /Pay customs, held since Sat 12 Dec/,
+    );
   });
 
   test("tell screen readers by when to pay, not when the hold began", () => {

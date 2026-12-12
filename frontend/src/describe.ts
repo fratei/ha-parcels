@@ -13,7 +13,7 @@ import {
   formatWindow,
   type LocaleOptions,
 } from "./format.ts";
-import { carrierLabel, isCustomsHold, parcelStatusLabel } from "./labels.ts";
+import { carrierLabel, customsSettledLabel, isCustomsHold, parcelStatusLabel } from "./labels.ts";
 import { diffDays, localDateOf } from "./dates.ts";
 import { etaRange, isActiveParcel } from "./parcels.ts";
 import type { Placement } from "./placement.ts";
@@ -47,10 +47,15 @@ export interface MetaOptions {
 
 /**
  * A delivery window only matters while the parcel is still on its way, and
- * not once its day has passed.
+ * not once its day has passed; a customs hold is named by what it asks.
  */
 function windowText(parcel: Parcel, placement: Placement | null, locale: LocaleOptions): string | null {
-  if (placement?.kind === "delivered" || placement?.kind === "returned" || placement?.kind === "late") {
+  if (
+    placement?.kind === "delivered" ||
+    placement?.kind === "returned" ||
+    placement?.kind === "late" ||
+    isCustomsHold(parcel)
+  ) {
     return null;
   }
   return formatWindow(parcel.window_start, parcel.window_end, locale);
@@ -220,12 +225,14 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
 
 /**
  * A customs hold for screen readers: "Pay customs by Fri 1 Jan", else since
- * when it's held, as "Held at customs since Sat 12 Dec"; "Customs paid".
+ * when it's held, as "Held at customs since Sat 12 Dec"; "Customs paid" or
+ * "No customs to pay". Never by a delivery window it kept.
  */
 function customsLine(parcel: Parcel, since: string, locale: LocaleOptions): string {
   const customs = parcel.customs;
-  if (customs?.settled) {
-    return STRINGS.customsPaid;
+  const settled = customsSettledLabel(customs);
+  if (settled) {
+    return settled;
   }
   if (customs?.payment && customs.pay_by) {
     const date = formatDate(customs.pay_by, locale);
@@ -236,6 +243,13 @@ function customsLine(parcel: Parcel, since: string, locale: LocaleOptions): stri
   return fmt(customs?.payment ? STRINGS.payCustomsHeldSince : STRINGS.heldAtCustomsSince, {
     date: since,
   });
+}
+
+/** The day customs began to hold a parcel, from its status time; else `fallback`. */
+function heldSince(parcel: Parcel, fallback: string, locale: LocaleOptions): string {
+  const timeZone = locale.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const day = localDateOf(parcel.status_time, timeZone);
+  return day ? formatDate(day, locale) : fallback;
 }
 
 /** The estimated delivery of a parcel without an expected day. */
@@ -373,11 +387,19 @@ export function describeParcel(parcel: Parcel, context: ChipContext): string {
       );
       break;
     case "late":
-      if (status) {
+      if (isCustomsHold(parcel)) {
+        parts.push(customsLine(parcel, heldSince(parcel, day, locale), locale));
+      } else if (status) {
         parts.push(status);
       }
       break;
     case "eta":
+      // A hold that kept its delivery day is named by what it asks, not by
+      // when it was expected.
+      if (isCustomsHold(parcel)) {
+        parts.push(customsLine(parcel, heldSince(parcel, day, locale), locale));
+        break;
+      }
       if (status) {
         parts.push(status);
       }

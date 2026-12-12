@@ -8140,6 +8140,7 @@ async def test_a_paid_hold_says_so(env: Env, hass: HomeAssistant) -> None:
     """
     iphone = env.phone("Alex iPhone", ALEX)
     ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Alex Pixel", ALEX, "android")
     parcel = env.parcel(eta=on(), merchant="AliExpress", carrier="ctt")
     await env.start()
     await env.goto(at(9))
@@ -8162,6 +8163,7 @@ async def test_a_paid_hold_says_so(env: Env, hass: HomeAssistant) -> None:
         parcel.touch(at(9, minute))
         iphone.take()
         ipad.take()
+        pixel.take()
         await env.goto(at(9, minute))
         env.changed()
         await env.settle()
@@ -8171,6 +8173,66 @@ async def test_a_paid_hold_says_so(env: Env, hass: HomeAssistant) -> None:
     # An iPad's notification of the request is replaced, quietly.
     [news] = ipad.take()
     assert news["message"] == "Customs paid \u00b7 CTT"
+    assert news["data"]["tag"] == tag_of(parcel)
+    assert not sounds(news)
+    # An Android phone's, on the quiet channel: silent even if the one it
+    # replaces was swiped away.
+    [news] = pixel.take()
+    assert news["message"] == "Customs paid \u00b7 CTT"
+    assert (news["data"]["channel"], news["data"]["importance"]) == (
+        QUIET_CHANNEL,
+        "low",
+    )
+    assert not sounds(news)
+
+
+@pytest.mark.parametrize(
+    "first",
+    [CustomsDue(payment=True), CustomsDue()],
+    ids=["after a request", "after a hold that asked nothing"],
+)
+async def test_a_hold_with_nothing_due_from_you_says_so(
+    env: Env, hass: HomeAssistant, first: CustomsDue
+) -> None:
+    """A later notice that the sender paid (DDP) says nothing is due, not "paid".
+
+    On the parcel's activity, the persistent notification and, quietly, an
+    iPad's notification of the hold, whether it asked to pay or not.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    parcel = env.parcel(eta=on(), merchant="AliExpress", carrier="ctt")
+    await env.start()
+    await env.goto(at(9))
+    env.token(iphone, tag_of(parcel))
+    [origin] = parcel.origins
+    for minute, customs in (
+        (10, first),
+        (20, CustomsDue(settled=True, nothing_due=True)),
+    ):
+        parcel.events.append(
+            ParcelEvent(
+                time=at(9, minute),
+                source=Source.PARSER,
+                origin=origin,
+                status=S.EXCEPTION,
+                kind=MailKind.CUSTOMS,
+                customs=customs,
+            )
+        )
+        parcel.touch(at(9, minute))
+        iphone.take()
+        ipad.take()
+        await env.goto(at(9, minute))
+        env.changed()
+        await env.settle()
+    [update] = iphone.take()
+    assert update["message"] == "No customs to pay \u00b7 CTT"
+    shown = persistent(hass) or ""
+    assert "No customs to pay" in shown
+    assert "Customs paid" not in shown
+    [news] = ipad.take()
+    assert news["message"] == "No customs to pay \u00b7 CTT"
     assert news["data"]["tag"] == tag_of(parcel)
     assert not sounds(news)
 

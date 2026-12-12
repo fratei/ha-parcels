@@ -32,7 +32,13 @@ from ..base import (
     SenderVerdict,
 )
 from ..codes import cut_at_code, find_code, has_code_label, mask_codes, strip_codes
-from ..customs import NO_ONLINE_PAYMENT, read_customs
+from ..customs import (
+    NO_ONLINE_PAYMENT,
+    asks_to_pay,
+    duties_paid,
+    paid_for,
+    read_customs,
+)
 from ..eta import find_collect_by, find_eta, parse_eta, parse_time_window
 from ..lang import (
     DAY_AFTER_TOMORROW,
@@ -2405,25 +2411,42 @@ def _handed_over(
     return False
 
 
-# Duties a sentence says were paid, prepaid or included, or that there are
-# none, folded: news of the journey, not a hold ("Duties and taxes: paid by
-# the shipper.", "Import VAT: included", "IVA de importação foi cobrado
-# pelo vendedor (IOSS)", "Die Zollgebühren wurden bereits bezahlt").
-_DUTIES_PAID_RE = re.compile(
+# A hold until the duties are paid, said outright: a customs phrase in its
+# sentence stays a hold, whatever else the sentence says was paid ("Your
+# prepaid shipment is held at customs", "…, enviada com portes pagos pelo
+# vendedor, aguarda o pagamento de taxas aduaneiras"), folded.
+_HOLD_RE = re.compile(
     r"(?<![a-z])(?:"
-    r"pre-?paid|paid by (?:the )?(?:sender|shipper|seller|merchant|retailer|vendor)"
-    r"|(?:has|have|had) been (?:pre-?)?paid|(?:was|were) (?:pre-?)?paid"
-    r"|already (?:been )?paid|: (?:pre-?)?paid|no (?:import )?(?:charges|duties|taxes|fees)"
-    r"|(?:foi|foram) (?:pag|cobrad|liquidad)[a-z]*|(?:pag|cobrad)[oa]s? pel[oa]"
-    r"|ja (?:foi|foram|esta|estao) pag[a-z]*"
-    r"|(?:fue|fueron|ha sido|han sido|esta|estan) (?:ya )?(?:pagad|abonad|cobrad)[a-z]*"
-    r"|ya (?:esta|estan|fue|fueron) (?:pagad|abonad)[a-z]*|pagad[oa]s? por"
-    r"|(?:wurden?|ist|sind) (?:bereits |schon )?(?:bezahlt|beglichen|entrichtet"
-    r"|vorausbezahlt)|bereits bezahlt|vorausbezahlt"
-    r"|(?:a|ont) ete (?:payes?|regles?|acquittes?|prepayes?)|deja payes?|payes? par"
-    r"|(?:e|sono) (?:gia )?stat[oaie] pagat[a-z]*|gia pagat[a-z]*|pagat[oaie] dal"
-    r"|(?:is|zijn) (?:al |reeds )?(?:betaald|voldaan|vooruitbetaald)|vooruitbetaald"
+    r"(?:held|detained|retained|stopped) (?:at|by|in) customs|on hold (?:at|in) customs"
+    r"|(?:awaiting|pending|requires?|needs?) (?:the |your )?payment of"
+    r"|(?:duties|duty|taxes|tax|charges|fees|vat)(?: and (?:taxes|duties))?"
+    r" (?:are|is) (?:now |still )?(?:due|outstanding|payable|unpaid|pending|owed)"
+    r"|(?:not|never) (?:yet )?(?:been )?paid|unpaid"
+    r"|retid[oa]s? (?:na|pela|em) alfandega"
+    r"|(?:aguarda|aguardam|a aguardar|aguardando|pendentes? de) (?:o |a )?pagamento"
+    r"|(?:taxas|direitos|impostos|encargos)(?: aduaneir[oa]s)? (?:por pagar|pendentes"
+    r"|em divida)|nao (?:foram |foi |estao |esta )?pag[oa]s?"
+    r"|retenid[oa]s? en (?:la )?aduanas?|pendientes? de pago"
+    r"|(?:aranceles|impuestos|tasas|derechos) pendientes|en espera de(?:l)? pago"
+    r"|no (?:han sido |ha sido |estan |esta )?pagad[oa]s?"
+    r"|(?:vom|beim|im) zoll (?:zuruckgehalten|festgehalten|einbehalten|angehalten)"
+    r"|(?:zuruckgehalten|festgehalten) (?:vom|beim) zoll"
+    r"|wartet auf (?:die )?(?:zahlung|bezahlung)|zahlung (?:ist )?ausstehend"
+    r"|noch nicht (?:bezahlt|beglichen|entrichtet)"
+    r"|retenue?s? (?:en|a la|par la) douane|bloquee?s? (?:en|a la) douane"
+    r"|en attente (?:du|de) (?:paiement|reglement)|non (?:encore )?(?:payee?s?"
+    r"|reglee?s?)|impayee?s?"
+    r"|trattenut[oaie] (?:in|alla|dalla) dogana|bloccat[oaie] (?:in|alla) dogana"
+    r"|ferm[oaie] (?:in|alla) dogana|in attesa (?:del|di) pagamento"
+    r"|non (?:ancora )?pagat[oaie]"
+    r"|(?:door|bij) de douane (?:vastgehouden|tegengehouden)"
+    r"|(?:vastgehouden|tegengehouden) (?:door|bij) de douane"
+    r"|wacht op (?:de )?betaling|(?:nog )?niet (?:betaald|voldaan)"
     r")(?![a-z])"
+)
+# No duties at all ("There are no import charges for this package"), folded.
+_NO_DUTIES_RE = re.compile(
+    r"(?<![a-z])no (?:import )?(?:charges|duties|taxes|fees)(?![a-z])"
 )
 # Duties included, in a sentence without an amount ("Duties and taxes are
 # included", "Aranceles incluidos"): a line of what's due names its amount
@@ -2451,22 +2474,47 @@ _AFTER_PAYING_DUTIES_RE = re.compile(
 _SENTENCE_END_RE = re.compile(r"[.!?;](?=\s|\Z)|\n")
 
 
+# A delivery within a time, which is to come ("é entregue no prazo de 2
+# dias úteis"), folded.
+_WITHIN_RE = re.compile(
+    r"(?<![a-z])(?:within|no prazo de|em ate|en un plazo de|en el plazo de"
+    r"|innerhalb|dans un delai de|sous|entro|binnen)(?![a-z])"
+)
+
+
 def _duties_settled(s: str, start: int, end: int) -> bool:
     """Return True when a customs phrase's sentence says its duties are settled.
 
-    That is paid, prepaid or included, or that there are none, unless still
-    to be paid ("once the duties have been paid"); or paid before other
-    news of the parcel in the same sentence.
+    See _sentence_settled; worked out once per sentence.
     """
     begin = max((m.end() for m in _SENTENCE_END_RE.finditer(s, 0, start)), default=0)
     stop = _SENTENCE_END_RE.search(s, end)
-    sentence = s[begin : stop.start() if stop else len(s)]
-    paid = _DUTIES_PAID_RE.search(sentence) or (
-        _DUTIES_INCLUDED_RE.search(sentence) and not re.search(r"[0-9]", sentence)
-    )
-    if paid and not _DUTIES_PENDING_RE.search(sentence):
-        return True
+    return _sentence_settled(s[begin : stop.start() if stop else len(s)])
+
+
+@lru_cache(maxsize=256)
+def _sentence_settled(sentence: str) -> bool:
+    """Return True when a folded sentence says its customs duties are settled.
+
+    The duties themselves were paid, prepaid or included, or there are
+    none, unless still to be paid ("once the duties have been paid"); or
+    they were paid before news of the parcel told as it is now ("Após o
+    pagamento das taxas, a sua encomenda está disponível"), not as it will
+    be ("After payment of the duties, your shipment will be delivered
+    within 2 days"). A hold said outright stays one, and so does a request
+    to pay: paying for the shipping, the order or the parcel settles
+    nothing.
+    """
+    if _HOLD_RE.search(sentence):
+        return False
     paying = _AFTER_PAYING_DUTIES_RE.search(sentence)
+    rest = (
+        f"{sentence[: paying.start()]} {sentence[paying.end() :]}"
+        if paying is not None
+        else sentence
+    )
+    if asks_to_pay(rest):
+        return False
     news = phrase_regex(
         (
             *KIND_PHRASES[MailKind.READY_FOR_PICKUP],
@@ -2474,7 +2522,17 @@ def _duties_settled(s: str, start: int, end: int) -> bool:
             *KIND_PHRASES[MailKind.OUT_FOR_DELIVERY],
         )
     )
-    return paying is not None and bool(news.search(sentence, paying.end()))
+    if paying is not None and (told := news.search(sentence, paying.end())):
+        return not (
+            _future(_TOKEN_RE.findall(sentence, paying.end(), told.start()))
+            or _WITHIN_RE.search(sentence, told.end())
+        )
+    included = any(
+        paid_for(sentence, match.start(), match.end()) == "duties"
+        for match in _DUTIES_INCLUDED_RE.finditer(sentence)
+    ) and not re.search(r"[0-9]", sentence)
+    settled = duties_paid(sentence) or bool(_NO_DUTIES_RE.search(sentence)) or included
+    return settled and not _DUTIES_PENDING_RE.search(sentence)
 
 
 def _match_ok(

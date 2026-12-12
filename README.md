@@ -520,8 +520,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   them, on the Parcels page, in its Live Activity and notifications and in
   the persistent notification. **Pay customs** opens the carrier's own
   payment page where Parcels knows it, and the phones are reminded 2 days
-  before the last day. A receipt or a notice that nothing is due asks for
-  nothing (see [Customs and import fees](#customs-and-import-fees)).
+  before the last day. A receipt for its charges, or a notice that nothing
+  is due from you, asks for nothing (see
+  [Customs and import fees](#customs-and-import-fees)).
 - **A Parcels page** with a Monday-to-Sunday calendar of your deliveries and
   return pickups, the parcels that don't have a date yet, and the e-mails
   Parcels wasn't sure about, and a small **Today** card for any dashboard.
@@ -2076,7 +2077,8 @@ channel the importance of the first notification on it, and Parcels can't
 change it after that; you can, in the phone's notification settings for the
 Home Assistant app. Parcels' quiet updates of a notification, such as a flip
 back, come on its usual channel, quiet while the notification they replace
-still shows.
+still shows; a customs hold's change, such as "Customs paid", comes on
+**Parcels (quiet)**.
 
 ### Time-sensitive notifications
 
@@ -2462,37 +2464,49 @@ CTT Expresso, DHL, UPS, FedEx and DPD:
 
 - **What's due**: the amount to pay, when the notice gives it: the amount
   after its label, as "Total a pagar: 6,75 € (IVA incluído 1,26 €)" or
-  "Amount due (incl. VAT of EUR 4.46): EUR 23.85", the total after "=",
-  or the notice's only one; never the VAT in it, the goods' value, a
-  weight, a count or what the sender owes. A notice whose amounts are
-  unclear gives none. A notice can name the duties or import charges
-  without the word customs; news that they were paid, prepaid or included,
+  "Amount due (incl. VAT of EUR 4.46): EUR 23.85", the total after "=", or
+  the notice's only one; never the VAT in it, the goods' value, a weight, a
+  count or what the sender owes. A notice whose amounts are unclear gives
+  none. A notice can name the duties or import charges without the word
+  customs; news that the duties themselves were paid, prepaid or included,
   as with DDP or IOSS, is no hold, nor is a parcel that waits at its point
-  once they're paid. The last day to pay, when the notice gives one, as
-  "Pague até …", "Payment due date: …" or "O pagamento deve ser efetuado
-  até …", also in a table, never a day to collect or a delivery day. Without one, a CTT or CTT Expresso parcel's is typical:
-  20 days from the notice. CTT counts its 20 days from the parcel's
-  arrival in Portugal, and its notice may come before or after it, so the
-  real last day can differ: CTT's portal shows it.
-- **Paid, or nothing to pay**: a receipt, an amount paid that covers what
-  was due, a notice that the shipper or the seller paid (as with IOSS), or
-  one that nothing is due, in any of the 7 languages, asks for nothing,
-  and ends what an earlier notice of the hold asked. So does a total of
-  €0.00. It must say so outright: "Once payment has been received, we
+  once they're paid. News that it's held, or that the duties are due, is a
+  hold whatever else it says was paid, as "Your prepaid shipment is held at
+  customs". The last day to pay, when the notice gives one, as "Pague até
+  …", "Payment due date: …" or "O pagamento deve ser efetuado até …", also
+  in a table, never a day to collect or a delivery day. Without one, a CTT
+  or CTT Expresso parcel's is typical: 20 days from the notice. CTT counts
+  its 20 days from the parcel's arrival in Portugal, and its notice may come
+  before or after it, so the real last day can differ: CTT's portal shows
+  it.
+- **Paid, or nothing to pay**: a receipt for these charges, an amount
+  paid that covers what was due, a notice that the shipper or the seller
+  paid them (as with DDP or IOSS), or one that nothing is due, as "Payment
+  status: paid" or "Pagamento: não aplicável", in any of the 7 languages,
+  asks for nothing, and ends what an earlier notice of the hold asked. So
+  does a total, or a balance, of €0.00. A payment of part of it asks for
+  what's left, with the balance when the notice gives it; a receipt for
+  another parcel, or news that the shipping or the order was paid, settles
+  nothing. It must say so outright: "Once payment has been received, we
   will deliver", "If you have already paid, please disregard this
   message", a question, or nothing more to pay the driver are parts of a
-  request. In doubt, Parcels keeps asking: a payment missed can send the
-  parcel back, while the carrier's site shows one already made. Cash on
-  delivery, paid to the driver, is no customs charge.
+  request, and duties not paid yet ask for them. In doubt, Parcels keeps
+  asking: a payment missed can send the parcel back, while the carrier's
+  site shows one already made. Cash on delivery, paid to the driver, is no
+  customs charge.
 - **Its own state**: the parcel says "Pay customs" on the Parcels page,
   also on the week's boxes, and "Pay customs by Mon 7 Dec · €6.75" in its
   Live Activity, its notifications and the persistent notification, with
   "(typical)" after a typical day and the month when it's a week or more
-  away; "Held at customs" when the notice asks for nothing, and "Customs
-  paid" once a notice says it was paid. An iPad's or Android phone's
-  notification of the hold is replaced, quietly, when what it asks changes
-  or it's paid. Its next news, such as in transit once paid, ends it.
-  Screen readers hear by when to pay, or since when it's held.
+  away; "Held at customs" when the notice asks for nothing, "Customs paid"
+  once a notice says it was paid, and "No customs to pay" once one says
+  nothing was due from you, as when the sender paid. An iPad's or Android
+  phone's notification of the hold is replaced quietly, on Android on the
+  **Parcels (quiet)** channel, when what it asks changes, or it's paid or
+  nothing is due; a request after a hold that asked for nothing comes with
+  its own alert. Its next news, such as in transit once paid, ends it. Screen
+  readers hear by when to pay, or since when it's held, never a delivery
+  window the parcel kept.
 - **Where to pay**: **Pay customs** opens CTT's clearance portal for CTT and
   CTT Expresso, and for DHL and FedEx the payment page their notice links,
   when it's on the host they document for payments and its words speak of
@@ -2502,6 +2516,12 @@ CTT Expresso, DHL, UPS, FedEx and DPD:
   Otherwise, as for UPS and DPD, Parcels says to pay through the carrier's
   official site or app.
 - **Reminders**: see [Reminders to collect and to pay](#reminders-to-collect-and-to-pay).
+
+Parcels reads customs notices from the carriers' common wordings, in the 7
+languages: a notice in unusual words may not be read as a request, a
+receipt or a statement that nothing is due, and the parcel then says "Held
+at customs", or what an earlier notice asked. The carrier's notice, and its
+site, decide.
 
 Fake customs-fee messages are a common scam. CTT's notices send you to its
 portal, and carry payment references only when you chose Multibanco or
@@ -4191,12 +4211,14 @@ actions:
   **Dismiss** removes it; **Accept** adds only its tracking number, and
   the parcel's status stays as it is.
 - **A parcel says Pay customs, but it was paid.** A carrier's notice that
-  it was paid, or that nothing is due, ends the request, and the parcel
-  says "Customs paid"; until one comes, or other news of the parcel, it
-  says Pay customs. In doubt Parcels keeps asking: a notice that only says
-  what happens once you pay, or to ignore it if you already did, ends
-  nothing. The carrier's site shows a payment made. Mark it delivered once
-  it arrives.
+  it was paid, or that nothing is due from you, ends the request, and the
+  parcel says "Customs paid", or "No customs to pay"; until one comes, or
+  other news of the parcel, it says Pay customs. In doubt Parcels keeps
+  asking: a notice that only says what happens once you pay, or to ignore
+  it if you already did, ends nothing, nor does a receipt for another
+  parcel, the shipping or the order, and a receipt of part of it asks for
+  what's left. The carrier's site shows a payment made. Mark it delivered
+  once it arrives.
 - **No Open the e-mail link.** It shows on an e-mail's row to the mailbox's
   owner, or to administrators when the mailbox has none, for 120 days after
   Parcels read the e-mail. A mailbox removed from Parcels has none. An Outlook.com link may not open a message

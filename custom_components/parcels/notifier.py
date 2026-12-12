@@ -22,7 +22,8 @@ Device kinds
     notification per parcel (same tag, each replacing the last) on key
     changes: out for delivery, ready for pickup, delivered, attempted and
     exception (a customs hold reads "Pay customs by …" with what's due,
-    "Held at customs", or "Customs paid" once a notice says so; see
+    "Held at customs", "Customs paid" once a notice says so, or "No
+    customs to pay" once one says nothing was due from you; see
     :mod:`.customs`), and one per return pickup while it waits. A change of
     what a hold asks, or its payment, replaces its notification quietly. An
     iPhone gets those notifications too for the parcels of an activity the
@@ -299,7 +300,7 @@ from .models import (
     shown_items,
 )
 from .muting import Muting
-from .parsers.base import Eta
+from .parsers.base import CustomsDue, Eta
 from .parsers.items import unique_items
 from .views import shipment_groups
 
@@ -1046,9 +1047,19 @@ _STATUS_TEXT: dict[ParcelStatus, str] = {
 
 # A customs hold (see customs.py).
 CUSTOMS_HELD = "Held at customs"
-# A hold whose last notice says it was paid, or that nothing is due.
+# A hold whose last notice says it was paid.
 CUSTOMS_PAID = "Customs paid"
+# A hold whose last notice says nothing was due from you: nothing to pay,
+# or the sender paid (DDP).
+CUSTOMS_NOTHING_DUE = "No customs to pay"
 _CURRENCY_SIGNS = {"EUR": "\u20ac", "GBP": "\u00a3", "USD": "$"}
+
+
+def customs_state_text(customs: CustomsDue) -> str:
+    """Return "Held at customs", "Customs paid" or "No customs to pay"."""
+    if not customs.settled:
+        return CUSTOMS_HELD
+    return CUSTOMS_NOTHING_DUE if customs.nothing_due else CUSTOMS_PAID
 
 
 def amount_text(amount: str | None, currency: str | None) -> str | None:
@@ -1099,6 +1110,30 @@ def _hold_key(state: ParcelState) -> str | None:
             (customs.currency or "") if customs is not None else "",
         )
     )
+
+
+# What a customs hold that asks for nothing shows (see _hold_shown).
+_HOLD_HELD = "held"
+_HOLD_PAID = "paid"
+_HOLD_NOTHING_DUE = "nothing due"
+_HOLDS_ASKING_NOTHING = frozenset({_HOLD_HELD, _HOLD_PAID, _HOLD_NOTHING_DUE})
+
+
+def _hold_shown(state: ParcelState) -> str | None:
+    """Return what a parcel's customs hold shows, as its notifications show it.
+
+    What it asks (see _hold_key), else "held" while it asks for nothing,
+    "paid" once a notice says it was paid, or "nothing due" once one says
+    nothing was due from you. None unless customs hold the parcel.
+    """
+    if (key := _hold_key(state)) is not None:
+        return key
+    customs = state.customs
+    if state.status is not S.EXCEPTION or customs is None:
+        return None
+    if customs.settled:
+        return _HOLD_NOTHING_DUE if customs.nothing_due else _HOLD_PAID
+    return _HOLD_HELD
 
 
 # Where a delivered parcel was left, after its delivery time.
@@ -1172,8 +1207,9 @@ class _Content:
     # The news status of each parcel it shows: once the user dismisses the
     # activity, only news it didn't show comes as a notification.
     shows: tuple[tuple[str, str], ...] = ()
-    # What each customs hold it shows asks (see _hold_key): a device told of
-    # it doesn't get the hold's "Pay customs" notice (see deadlines.py).
+    # What each customs hold it shows (see _hold_shown): a device told what
+    # the hold asks doesn't get its "Pay customs" notice (see deadlines.py),
+    # and one told of the hold gets its change quietly (see _hold_changed).
     customs: tuple[tuple[str, str], ...] = ()
 
 
@@ -1219,7 +1255,7 @@ def _status_texts(state: ParcelState, today: date) -> tuple[str, str]:
     elif status is S.EXCEPTION and asks_payment(state):
         text, critical = _customs_text(state, today, _pay_day), "Customs"
     elif status is S.EXCEPTION and state.customs is not None:
-        text = CUSTOMS_PAID if state.customs.settled else CUSTOMS_HELD
+        text = customs_state_text(state.customs)
         critical = "Customs"
         if later is not None:
             text += f"{SEP}Expected {_day_word(later, today)}"
@@ -1307,7 +1343,7 @@ def _parcel_content(
         status=state.news_status.value,
         url=_detail_url(ctx.options.path, "parcel", parcel.id),
         shows=((parcel.id, state.news_status.value),),
-        customs=((parcel.id, hold),) if (hold := _hold_key(state)) else (),
+        customs=((parcel.id, hold),) if (hold := _hold_shown(state)) else (),
     )
 
 
@@ -1815,7 +1851,7 @@ def _persistent_status(state: ParcelState, day: date, today: date) -> str:
         text = _customs_text(state, today, _day_word)
     elif status is S.EXCEPTION:
         text = (
-            (CUSTOMS_PAID if state.customs.settled else CUSTOMS_HELD)
+            customs_state_text(state.customs)
             if state.customs is not None
             else _STATUS_TEXT[status]
         )
@@ -2247,16 +2283,19 @@ def _undone(day: dict[str, Any], device_id: str, parcel: Parcel) -> bool:
 def _hold_changed(day: dict[str, Any], device_id: str, parcel: Parcel) -> bool:
     """Return whether a device's notification showed a customs hold since changed.
 
-    What it asks, or that it was paid, while the parcel is still held: its
-    notification is replaced, quietly, as the status is the same. Not what
-    an iPhone's Live Activity showed, which updates itself.
+    What it asks, or that it was paid or nothing was due, while the parcel
+    is still held: its notification is replaced, quietly, as the status is
+    the same. Not a request after a hold that asked for nothing, which
+    comes with its own alert (see deadlines.py), and not what an iPhone's
+    Live Activity showed, which updates itself.
     """
     told = day["holds"].get(device_id, {}).get(parcel.id)
     return (
         told is not None
         and parcel.state.status is S.EXCEPTION
         and day["notified"].get(device_id, {}).get(parcel.id) == S.EXCEPTION.value
-        and told != _hold_key(parcel.state)
+        and told != _hold_shown(parcel.state)
+        and not (told in _HOLDS_ASKING_NOTHING and asks_payment(parcel.state))
     )
 
 
@@ -4474,6 +4513,10 @@ class Notifier:
             urgent=time_sensitive(parcel.state, ctx.today),
             actions=actions,
         )
+        if _hold_changed(day, device.device_id, parcel):
+            # On Android's quiet channel: silent even if the one it replaces
+            # was swiped away.
+            payload = quietly(payload, device.kind)
         result = await self._async_send(
             device.service, device.kind, payload, since=_news_time(parcel.state)
         )

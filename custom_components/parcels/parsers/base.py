@@ -150,7 +150,9 @@ class CustomsDue:
     ``pay_by`` the last day to pay, and ``url`` the carrier's payment page
     from its own e-mail, only on a host the carrier documents. ``settled``
     says it was paid, or that nothing is due: what an earlier notice of the
-    hold asked no longer holds.
+    hold asked no longer holds. ``nothing_due`` says a settled notice said
+    nothing was due from you, as when the sender paid (DDP), rather than
+    that you paid.
     """
 
     payment: bool = False
@@ -159,6 +161,7 @@ class CustomsDue:
     pay_by: date | None = None
     url: str | None = None
     settled: bool = False
+    nothing_due: bool = False
 
 
 @dataclass(slots=True)

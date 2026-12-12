@@ -11,7 +11,7 @@ import {
   STATUS_LABELS,
   STRINGS,
 } from "./strings.ts";
-import type { Parcel } from "./types.ts";
+import type { CustomsHold, Parcel } from "./types.ts";
 
 function clean(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -102,14 +102,26 @@ export function isCustomsHold(parcel: Pick<Parcel, "status" | "customs">): boole
 }
 
 /**
+ * What a settled customs hold says: "Customs paid", or "No customs to pay" when
+ * its notice says nothing was due from you. Null while it isn't settled.
+ */
+export function customsSettledLabel(customs: CustomsHold | null | undefined): string | null {
+  if (!customs?.settled) {
+    return null;
+  }
+  return customs.nothing_due ? STRINGS.customsNothingDue : STRINGS.customsPaid;
+}
+
+/**
  * A parcel's status as the page names it: a customs hold says so, as "Pay
- * customs", "Held at customs" or, once its notice says it was paid, "Customs
- * paid".
+ * customs", "Held at customs" or, once its notice says so, "Customs paid" or
+ * "No customs to pay".
  */
 export function parcelStatusLabel(parcel: Pick<Parcel, "status" | "customs">): string {
   if (isCustomsHold(parcel)) {
-    if (parcel.customs?.settled) {
-      return STRINGS.customsPaid;
+    const settled = customsSettledLabel(parcel.customs);
+    if (settled) {
+      return settled;
     }
     return parcel.customs?.payment ? STRINGS.payCustoms : STRINGS.customsHeld;
   }

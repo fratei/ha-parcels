@@ -372,6 +372,12 @@ def test_a_gls_request_to_pay_is_no_customs_notice(
 SENT = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
 
 
+# A notice that says nothing was due from you, not that you paid.
+NOTHING_DUE = CustomsDue(settled=True, nothing_due=True)
+# A receipt.
+PAID = CustomsDue(settled=True)
+
+
 def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
     return read_customs(text, "Customs", links, SENT, LISBON, None, carrier)
 
@@ -383,7 +389,7 @@ def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
         (
             "O seu objeto está em processo de desalfandegamento. Não é "
             "necessário qualquer pagamento.",
-            CustomsDue(settled=True),
+            NOTHING_DUE,
         ),
         ("Your parcel is in customs clearance.", CustomsDue()),
         # Asked to pay, without an amount.
@@ -429,8 +435,8 @@ def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
             "Total value: EUR 45.00\nDuties and taxes: EUR 9.60",
             CustomsDue(payment=True, amount="9.60", currency="EUR"),
         ),
-        # Paid, or nothing to pay: the notice asks for nothing, and ends an
-        # earlier request.
+        # Paid, or nothing to pay from you: the notice asks for nothing, and
+        # ends an earlier request.
         (
             "Thank you for your payment of EUR 23.85. Your shipment has been "
             "released by customs.",
@@ -440,16 +446,16 @@ def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
         ("Amount paid: EUR 23.85", CustomsDue(settled=True)),
         (
             "O IVA foi pago no momento da compra (IOSS), não tem de fazer nada.",
-            CustomsDue(settled=True),
+            NOTHING_DUE,
         ),
-        ("Não precisa de efetuar nenhum pagamento.", CustomsDue(settled=True)),
-        ("You don't need to pay anything.", CustomsDue(settled=True)),
+        ("Não precisa de efetuar nenhum pagamento.", NOTHING_DUE),
+        ("You don't need to pay anything.", NOTHING_DUE),
         ("Hemos recibido su pago.", CustomsDue(settled=True)),
-        ("Sie müssen nichts bezahlen.", CustomsDue(settled=True)),
+        ("Sie müssen nichts bezahlen.", NOTHING_DUE),
         ("Merci pour votre paiement.", CustomsDue(settled=True)),
-        ("Non è richiesto alcun pagamento.", CustomsDue(settled=True)),
-        ("Er zijn geen kosten te betalen.", CustomsDue(settled=True)),
-        ("Total a pagar: 0,00 €", CustomsDue(settled=True)),
+        ("Non è richiesto alcun pagamento.", NOTHING_DUE),
+        ("Er zijn geen kosten te betalen.", NOTHING_DUE),
+        ("Total a pagar: 0,00 €", NOTHING_DUE),
         # Receipts that repeat what was due, or say when it was paid.
         (
             "Thank you for your payment.\nAmount due: EUR 23.85\nAmount paid: "
@@ -759,6 +765,527 @@ def test_a_pickup_after_paying_keeps_its_point_and_last_day() -> None:
     assert shipment.collect_by == date(2026, 12, 22)
     assert shipment.pickup_point is not None
     assert "Loja CTT Exemplo" in shipment.pickup_point
+
+
+# The parcel each language's notice holds, and its sender.
+DX = "1234567891"
+HELD_IN = {
+    "en": f"Your shipment {DX} is held at customs.",
+    "pt": f"A sua encomenda {RR} aguarda desalfandegamento.",
+    "es": f"Su envío {DX} está retenido en aduanas.",
+    "de": f"Ihre Sendung {DX} wird vom Zoll zurückgehalten.",
+    "fr": f"Votre envoi {DX} est retenu en douane.",
+    "it": f"La spedizione {DX} è trattenuta in dogana.",
+    "nl": f"Uw zending {DX} wordt door de douane vastgehouden.",
+}
+SENDER_IN = {
+    "en": "noreply@dhl.com",
+    "pt": "noreply@ctt.pt",
+    "es": "noreply@dhl.es",
+    "de": "noreply@dhl.de",
+    "fr": "noreply@dhl.fr",
+    "it": "noreply@dhl.it",
+    "nl": "noreply@dhl.nl",
+}
+DUTIES_IN = {
+    "en": "Import duties: EUR 9.60",
+    "pt": "Direitos e impostos: 9,60 €",
+    "es": "Aranceles e impuestos: 9,60 €",
+    "de": "Einfuhrabgaben: 9,60 €",
+    "fr": "Droits et taxes : 9,60 €",
+    "it": "Dazi e imposte: 9,60 €",
+    "nl": "Invoerrechten en btw: € 9,60",
+}
+DUE = CustomsDue(payment=True, amount="9.60", currency="EUR")
+LEFT = CustomsDue(payment=True, amount="4.60", currency="EUR")
+
+
+# Subjects that don't say customs: the notice's text has to.
+SUBJECT_IN = {
+    "en": f"Shipment {DX}",
+    "pt": f"Encomenda {RR}",
+    "es": f"Envío {DX}",
+    "de": f"Sendung {DX}",
+    "fr": f"Envoi {DX}",
+    "it": f"Spedizione {DX}",
+    "nl": f"Zending {DX}",
+}
+
+
+def _notice(lang: str, text: str) -> CustomsDue | None:
+    """Return what customs hold a whole notice in ``lang`` says is due."""
+    sender = SENDER_IN[lang]
+    message = _news(sender, SUBJECT_IN[lang], text)
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    result = parse_message(message, verdict, LISBON)
+    assert result.kind is MailKind.CUSTOMS
+    [shipment] = result.shipments
+    return shipment.customs
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "expected"),
+    [
+        # A hold said outright, whatever else was paid.
+        (
+            "en",
+            f"Your prepaid shipment {DX} is held at customs.\n\nAmount due: EUR 9.60",
+            DUE,
+        ),
+        (
+            "pt",
+            f"A sua encomenda {RR}, paga pelo remetente, está retida na alfândega."
+            "\n\nValor a pagar: 9,60 €",
+            DUE,
+        ),
+        (
+            "es",
+            f"Su envío {DX}, pagado por el remitente, está retenido en aduanas.\n\n"
+            "Importe a pagar: 9,60 €",
+            DUE,
+        ),
+        (
+            "fr",
+            f"Votre colis {DX}, déjà payé, est retenu en douane.\n\nMontant à payer : "
+            "9,60 €",
+            DUE,
+        ),
+        (
+            "it",
+            f"La spedizione {DX}, già pagata, è trattenuta in dogana.\n\nImporto da "
+            "pagare: 9,60 €",
+            DUE,
+        ),
+        (
+            "en",
+            f"Your shipment {DX} is held at customs because the VAT was paid by the "
+            "seller but the import duties were not.",
+            CustomsDue(payment=True),
+        ),
+        (
+            "pt",
+            f"A sua encomenda {RR} está retida na alfândega: o IVA foi pago pelo "
+            "vendedor, mas os direitos aduaneiros não.",
+            CustomsDue(payment=True),
+        ),
+        # Duties due, or awaited, whatever else was paid: the shipping, the
+        # parcel.
+        (
+            "en",
+            f"Import duties are due on your prepaid shipment {DX}.\n\nAmount due: "
+            "EUR 9.60\n\nPay now.",
+            DUE,
+        ),
+        (
+            "pt",
+            f"A sua encomenda {RR}, enviada com portes pagos pelo vendedor, aguarda o "
+            "pagamento de taxas aduaneiras.\n\nValor a pagar: 9,60 €",
+            DUE,
+        ),
+        (
+            "es",
+            f"Su envío {DX}, enviado con portes pagados por el remitente, tiene "
+            "aranceles pendientes.\n\nImporte a pagar: 9,60 €",
+            DUE,
+        ),
+        (
+            "de",
+            f"Für Ihre Sendung {DX}, deren Versand bereits bezahlt ist, fallen "
+            "Einfuhrabgaben an.\n\nZu zahlender Betrag: 9,60 €",
+            DUE,
+        ),
+        # Delivered once paid, which it will be: a request.
+        (
+            "en",
+            f"After payment of the duties and taxes, your shipment {DX} will be "
+            "delivered within 2 days.",
+            CustomsDue(payment=True),
+        ),
+        (
+            "pt",
+            f"Após o pagamento das taxas aduaneiras, a encomenda {RR} será entregue no "
+            "prazo de 2 dias úteis.",
+            CustomsDue(payment=True),
+        ),
+    ],
+)
+def test_another_payment_never_loses_a_hold(
+    lang: str, text: str, expected: CustomsDue
+) -> None:
+    """Only the duties themselves said paid settle a hold's sentence.
+
+    The shipping, the order or the parcel paid for doesn't, nor the VAT when
+    the duties weren't, which asks for them; a hold or a request said
+    outright stays one.
+    """
+    assert _notice(lang, text) == expected
+
+
+OTHER_PAID = [
+    ("en", "Your order was paid by card at checkout."),
+    ("en", "Shipping was prepaid by the seller."),
+    ("en", "Postage paid."),
+    ("en", "The shipping costs have been paid by the sender."),
+    ("en", "Your order has already been paid."),
+    ("pt", "Os portes foram pagos pelo vendedor."),
+    ("pt", "A encomenda foi paga com cartão na loja online."),
+    ("es", "El envío fue pagado por el remitente."),
+    ("es", "Tu pedido ya está pagado."),
+    ("de", "Der Versand wurde bereits bezahlt."),
+    ("de", "Ihre Bestellung wurde mit Karte bezahlt."),
+    ("fr", "Les frais de port ont été payés."),
+    ("fr", "Votre commande a été payée par carte."),
+    ("it", "Le spese di spedizione sono state pagate."),
+    ("it", "L'ordine è già stato pagato."),
+    ("nl", "De verzendkosten zijn al betaald."),
+    ("nl", "Uw bestelling is betaald met iDEAL."),
+]
+
+
+@pytest.mark.parametrize(("lang", "paid"), OTHER_PAID)
+def test_paying_for_something_else_settles_nothing(lang: str, paid: str) -> None:
+    """The order or the shipping paid leaves the duties to pay."""
+    text = f"{HELD_IN[lang]}\n{DUTIES_IN[lang]}\n{paid}"
+    assert _customs(text, "dhl") == DUE
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A receipt for another parcel.
+        (
+            "Thank you for your payment for shipment 1234567802.\nYour other shipment "
+            f"{DX} is held at customs.\nAmount due: EUR 9.60",
+            DUE,
+        ),
+        (
+            "Recebemos o pagamento da encomenda RR876543214PT.\nA sua encomenda "
+            f"{RR} aguarda desalfandegamento.\nValor a pagar: 9,60 €",
+            DUE,
+        ),
+        # A payment of part of it: what's left is due.
+        (f"{HELD}\nWe received your payment of EUR 5.00.\nAmount due: EUR 4.60", LEFT),
+        (
+            f"{HELD}\nTotal: EUR 9.60\nAmount paid: EUR 5.00\nBalance due: EUR 4.60",
+            LEFT,
+        ),
+        (f"{HELD}\nAmount due: EUR 9.60\nAmount paid: EUR 5.00", DUE),
+        (
+            f"{HELD_IN['de']}\nVielen Dank für Ihre Teilzahlung.\nOffener Betrag: 4,60 €",
+            LEFT,
+        ),
+        (
+            f"{HELD_IN['es']}\nHemos recibido un pago parcial de 5,00 €.\nImporte "
+            "pendiente: 4,60 €",
+            LEFT,
+        ),
+        (
+            f"{HELD_IN['it']}\nGrazie per il pagamento parziale.\nImporto da pagare: "
+            "4,60 €",
+            LEFT,
+        ),
+        (
+            f"{HELD_IN['nl']}\nBedankt voor uw betaling van € 5,00.\nOpenstaand "
+            "bedrag: € 4,60",
+            LEFT,
+        ),
+        (
+            f"{HELD_IN['pt']}\nObrigado pelo pagamento parcial.\nValor em falta: 4,60 €",
+            LEFT,
+        ),
+        # A receipt of all of it settles.
+        (f"{HELD}\nWe received your payment of EUR 9.60.\nAmount due: EUR 9.60", PAID),
+        (f"{HELD}\nTotal: EUR 9.60\nAmount paid: EUR 9.60", PAID),
+        (
+            f"{HELD}\nThank you for your payment of EUR 9.60.\nAmount due: EUR 0.00",
+            PAID,
+        ),
+    ],
+)
+def test_settling_needs_a_receipt_of_these_charges(
+    text: str, expected: CustomsDue
+) -> None:
+    """A receipt settles only this parcel's charges, and only all of them."""
+    assert _customs(text, "dhl") == expected
+
+
+def test_a_partial_payment_keeps_an_earlier_request() -> None:
+    """After a partial payment, what's left stays asked for, by its day."""
+    first = _customs("Amount due: EUR 9.60\nPlease pay by 18 December 2026.", "dhl")
+    partial = _customs(
+        f"{HELD}\nWe received your payment of EUR 5.00.\nAmount due: EUR 4.60", "dhl"
+    )
+    assert first is not None
+    assert partial is not None
+    merged = merge_customs(first, partial)
+    assert (merged.payment, merged.amount, merged.pay_by, merged.settled) == (
+        True,
+        "4.60",
+        date(2026, 12, 18),
+        False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            f"Your shipment {DX} is in customs clearance.\nDuties and taxes: prepaid "
+            "(DDP).\nPayment status: paid.",
+            NOTHING_DUE,
+        ),
+        (
+            f"Your parcel {DX} is in customs clearance.\nVAT was collected at checkout "
+            "under IOSS.\nPayment method: card.",
+            CustomsDue(),
+        ),
+        ("Pagamento do IVA: efetuado pelo vendedor (IOSS).", NOTHING_DUE),
+        ("Pago de aranceles: realizado por el remitente (DDP).", NOTHING_DUE),
+        ("Zahlungsart: vom Absender vorausbezahlt (DDP).", NOTHING_DUE),
+        ("Paiement des droits : pris en charge par l'expéditeur (DDP).", NOTHING_DUE),
+        ("Pagamento dei dazi: a carico del mittente (DDP).", NOTHING_DUE),
+        ("Betaling invoerrechten: door de afzender (DDP).", NOTHING_DUE),
+        ("O vendedor paga o IVA (IOSS); não precisa de fazer nada.", CustomsDue()),
+        ("IVA pago na compra (IOSS).\nPagamento: não aplicável.", NOTHING_DUE),
+        (
+            "Duties and taxes: paid by the shipper (DDP).\nPayment: not required.",
+            NOTHING_DUE,
+        ),
+        # Still to pay, it asks.
+        (f"{HELD}\nPayment status: unpaid.", CustomsDue(payment=True)),
+        (f"{HELD}\nPagamento: pendente.", CustomsDue(payment=True)),
+    ],
+)
+def test_a_label_of_the_duties_says_nothing_is_due(
+    text: str, expected: CustomsDue
+) -> None:
+    """ "Payment status: paid" or "Pagamento do IVA: efetuado pelo vendedor".
+
+    A label of the payment or the duties with such a value says nothing is
+    due from you; one of how to pay asks for nothing.
+    """
+    assert _customs(text, "dhl") == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Terms: you pay them.
+        "Duties and taxes: paid by the receiver.",
+        "Direitos e impostos: pagos pelo destinatário.",
+        # A payment not made, or still to make by its day.
+        "Payment: none received.",
+        "Pagamento: efetuado até 18/12/2026.",
+        "Pagamento: na entrega.",
+        # Not paid yet.
+        "As taxas aduaneiras ainda não foram pagas.",
+        "I dazi non sono stati pagati.",
+        "Die Einfuhrabgaben wurden noch nicht bezahlt.",
+    ],
+)
+def test_paid_by_you_or_still_due_settles_nothing(text: str) -> None:
+    """Only what says nothing is due from you settles; in doubt, it asks."""
+    customs = _customs(f"{HELD}\n{text}", "dhl")
+    assert customs is not None
+    assert not customs.settled
+
+
+DUTIES_EN = "Import duties and taxes: EUR 9.60"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A table's row: what's due, then what was paid.
+        (f"{HELD}\nAmount due EUR 9.60 Amount paid EUR 0.00", DUE),
+        (f"{HELD_IN['de']}\nZu zahlen 9,60 € Bezahlt 0,00 €", DUE),
+        (f"{HELD}\nAmount due EUR 9.60 Amount paid EUR 5.00", DUE),
+        (f"{HELD}\nTotal EUR 9.60 Amount paid EUR 5.00 Balance due EUR 4.60", LEFT),
+        # A label of something else, of what came, in part, or with a "but".
+        (f"{HELD}\n{DUTIES_EN}\nShipping payment: paid", DUE),
+        (f"{HELD}\n{DUTIES_EN}\nIOSS: not applicable", DUE),
+        (f"{HELD}\n{DUTIES_EN}\nPayments received: none", DUE),
+        (f"{HELD}\n{DUTIES_EN}\nPayment status: Paid (partial)", DUE),
+        (
+            f"{HELD}\n{DUTIES_EN}\nImport VAT: paid by the seller (IOSS), but customs "
+            "duties of EUR 3.00 are payable.",
+            CustomsDue(payment=True),
+        ),
+        # One charge paid, another asked for.
+        (
+            f"{HELD_IN['de']}\nDie Einfuhrumsatzsteuer wurde vom Verkäufer bezahlt, "
+            "aber Sie müssen den Zoll bezahlen.\nZoll: 3,00 €",
+            CustomsDue(payment=True, amount="3.00", currency="EUR"),
+        ),
+        (
+            f"{HELD}\nThe import duties were paid by the seller, but not the VAT.\n"
+            "Import VAT: EUR 4.46",
+            CustomsDue(payment=True, amount="4.46", currency="EUR"),
+        ),
+        # Paid by you: terms of the shipment.
+        (
+            f"{HELD_IN['pt']}\nDireitos e impostos pagos pelo destinatário (DAP).\n"
+            "Direitos aduaneiros: 9,60 €",
+            DUE,
+        ),
+        # Charges for the shipping.
+        (
+            f"{HELD}\n{DUTIES_EN}\nThe charges for shipping have been paid by the "
+            "sender.",
+            DUE,
+        ),
+        (
+            f"{HELD_IN['de']}\n{DUTIES_IN['de']}\nDie Kosten für den Versand wurden "
+            "bereits bezahlt.",
+            DUE,
+        ),
+        # Part of it paid, the rest without a label of what's due.
+        (f"{HELD}\nWe received your payment of EUR 5.00.\nOutstanding: EUR 4.60", LEFT),
+        (
+            f"{HELD}\nThank you for your payment of EUR 5.00. EUR 4.60 remains due.",
+            CustomsDue(payment=True),
+        ),
+        # Not received, or a request with a receipt's words.
+        (f"{HELD}\nWe have not received your payment yet.\nAmount due: EUR 9.60", DUE),
+        (
+            f"{HELD_IN['es']}\nNo hemos recibido su pago.\nImporte a pagar: 9,60 €",
+            DUE,
+        ),
+        (
+            f"{HELD_IN['es']}\nRealice el pago a través de nuestra web.\nImporte a "
+            "pagar: 9,60 €",
+            DUE,
+        ),
+        (
+            f"{HELD}\nThe import duties must be paid on our website.\nAmount due: EUR "
+            "9.60",
+            DUE,
+        ),
+        (f"{HELD}\nPayment received: none", CustomsDue()),
+        # Paid on its day settles.
+        (
+            f"{HELD}\nAmount paid on 9 December 2026: EUR 9.60\nAmount due: EUR 9.60",
+            PAID,
+        ),
+    ],
+)
+def test_a_request_reads_as_one_whatever_else_it_says(
+    text: str, expected: CustomsDue
+) -> None:
+    """In doubt, it asks: only a receipt or nothing due from you settles."""
+    assert _customs(text, "ctt" if RR in text else "dhl") == expected
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        (
+            "en",
+            f"Your shipment {DX} is in customs clearance: the import VAT is taken care "
+            "of by the seller, but the import duties must be paid by you. Amount: EUR "
+            "3.00",
+        ),
+        (
+            "it",
+            f"La spedizione {DX} è in sdoganamento: l'IVA è a carico del venditore, ma i "
+            "dazi doganali devono essere pagati.",
+        ),
+        (
+            "en",
+            f"Your shipment {DX} is in customs clearance, the import charges for "
+            "delivery have been paid by the sender, please pay the import VAT.",
+        ),
+        (
+            "en",
+            f"Pay the import duties for shipment {DX} online: after payment of the "
+            "duties your shipment is ready for pickup at your DHL ServicePoint.",
+        ),
+        (
+            "pt",
+            f"Após o pagamento das taxas aduaneiras, a encomenda {RR} é entregue no "
+            "prazo de 2 dias úteis.",
+        ),
+    ],
+)
+def test_a_hold_that_asks_stays_one(lang: str, text: str) -> None:
+    """A request in the hold's sentence keeps it, whatever else was paid."""
+    customs = _notice(lang, text)
+    assert customs is not None
+    assert customs.payment
+
+
+@pytest.mark.parametrize(
+    ("lang", "request_"),
+    [
+        ("en", "Settle the import charges online to release it."),
+        ("pt", "Regularize os encargos aduaneiros no portal."),
+        ("es", "Abone los aranceles en nuestra web."),
+        ("de", "Begleichen Sie die Einfuhrabgaben online."),
+        ("fr", "Réglez les droits en ligne."),
+        ("it", "Salda i dazi online."),
+        ("nl", "Voldoe de invoerrechten online."),
+        ("en", "Clear your shipment online by paying the duties."),
+        ("de", "Bitte überweisen Sie die Einfuhrabgaben."),
+        ("nl", "Maak de invoerrechten over via de link hieronder."),
+        ("es", "Ingrese el importe de los aranceles para liberar el envío."),
+    ],
+)
+def test_a_request_in_other_words_asks(lang: str, request_: str) -> None:
+    """Common words for paying, besides "pay", ask."""
+    assert _customs(f"{HELD_IN[lang]} {request_}", "dhl") == CustomsDue(payment=True)
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "payment"),
+    [
+        (
+            "en",
+            f"Your shipment {DX} is awaiting payment of import duties.\n\nAmount due: "
+            "EUR 9.60\n\nAfter payment of the duties and taxes, your shipment will be "
+            "delivered within 2 days.",
+            True,
+        ),
+        (
+            "pt",
+            f"A sua encomenda {RR}, enviada com portes pagos pelo vendedor, aguarda o "
+            "pagamento de taxas aduaneiras.\n\nValor a pagar: 9,60 €",
+            True,
+        ),
+        (
+            "en",
+            f"Your shipment {DX} is held at customs.\n\nThank you for your payment of "
+            "the handling fee.\n\nAmount due: EUR 9.60 (import VAT)\n\nPay now.",
+            True,
+        ),
+        (
+            "pt",
+            f"A sua encomenda {RR} aguarda desalfandegamento.\n\nO pagamento da sua "
+            "outra encomenda foi recebido.\n\nValor a pagar: 9,60 €\n\nEfetue o "
+            "pagamento no portal.",
+            True,
+        ),
+        (
+            "pt",
+            f"A sua encomenda {RR} está em desalfandegamento.\n\nIVA pago na compra "
+            "(IOSS).\n\nPagamento: não aplicável.",
+            False,
+        ),
+        (
+            "en",
+            f"Your shipment {DX} is being cleared through customs.\n\nDuties and taxes: "
+            "paid by the shipper (DDP).\n\nPayment: not required.",
+            False,
+        ),
+    ],
+)
+def test_whole_notices_ask_only_for_what_is_due(
+    lang: str, text: str, payment: bool
+) -> None:
+    """Whole notices: a hold asks whatever else they say was paid."""
+    customs = _notice(lang, text)
+    assert customs is not None
+    assert customs.payment is payment
+    assert customs.settled is not payment
 
 
 def test_french_duties_and_taxes_are_a_customs_notice() -> None:

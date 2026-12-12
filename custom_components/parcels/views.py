@@ -422,8 +422,10 @@ def parcel_json(
                 "currency": state.customs.currency,
                 "pay_by": due.day.isoformat() if due else None,
                 "pay_by_typical": bool(due and due.typical),
-                # Its last notice says it was paid, or that nothing is due.
+                # Its last notice says it was paid, or that nothing is due;
+                # nothing_due when nothing was due from you.
                 "settled": state.customs.settled,
+                "nothing_due": state.customs.nothing_due,
             }
             if state.customs is not None
             else None

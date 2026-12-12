@@ -141,6 +141,10 @@ test("a hold its notice says was paid says so", () => {
     settled: true,
   };
   assert.equal(customsText(paid, GB), "Customs paid");
+  assert.equal(
+    customsText({ ...paid, nothing_due: true }, GB),
+    "No customs to pay",
+  );
 });
 
 test("a code is read one character at a time", () => {

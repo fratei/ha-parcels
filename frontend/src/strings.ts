@@ -444,6 +444,7 @@ export const STRINGS = {
   customs: "Customs",
   customsHeld: "Held at customs",
   customsPaid: "Customs paid",
+  customsNothingDue: "No customs to pay",
   payCustomsBy: "Pay customs by {date}",
   payCustomsHeldSince: "Pay customs, held since {date}",
   heldAtCustomsSince: "Held at customs since {date}",

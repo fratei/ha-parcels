@@ -5,7 +5,7 @@
  */
 import { EXPECTED_FORMAT } from "./facts.ts";
 import { formatDate, formatDateRange, formatDateTime, formatWindow, type LocaleOptions } from "./format.ts";
-import { carrierLabel, leftAtLabel, parcelTitle, statusLabel } from "./labels.ts";
+import { carrierLabel, customsSettledLabel, leftAtLabel, parcelTitle, statusLabel } from "./labels.ts";
 import { etaRange } from "./parcels.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { CustomsHold, Parcel } from "./types.ts";
@@ -47,11 +47,12 @@ export function amountText(
 
 /**
  * "Pay €6.75 by Wed 15 Jul 2026 (typical)", or "Held at customs" when nothing
- * is asked, "Customs paid" once its notice says it was paid.
+ * is asked, "Customs paid" or "No customs to pay" once its notice says so.
  */
 export function customsText(customs: CustomsHold, locale: LocaleOptions): string {
-  if (customs.settled) {
-    return STRINGS.customsPaid;
+  const settled = customsSettledLabel(customs);
+  if (settled) {
+    return settled;
   }
   if (!customs.payment) {
     return STRINGS.customsHeld;

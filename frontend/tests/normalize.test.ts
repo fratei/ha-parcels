@@ -11,8 +11,12 @@ import {
   normalizeSnapshot,
   normalizeUnignoreResult,
 } from "../src/normalize.ts";
+import type { LocaleOptions } from "../src/format.ts";
+import { parcelStatusLabel } from "../src/labels.ts";
+import { customsText } from "../src/share.ts";
 import { makeOrigin, makeParcel } from "./helpers.ts";
 
+const GB: LocaleOptions = { language: "en-GB", hour12: false, timeZone: "Europe/Lisbon" };
 const NOW = Date.UTC(2026, 6, 14, 23, 30);
 
 describe("normalizeSnapshot", () => {
@@ -475,6 +479,8 @@ describe("normalizeParcel", () => {
       currency: "EUR",
       pay_by: "2026-07-20",
       pay_by_typical: true,
+      settled: false,
+      nothing_due: false,
     });
     assert.equal(parcel.pay_url, "https://p1.appserver.ctt.pt/ProcessoAduaneiro/");
 
@@ -492,12 +498,43 @@ describe("normalizeParcel", () => {
     assert.equal(bad.collect_soon, false);
     assert.equal(bad.bring_id, false);
     assert.equal(bad.pickup_map_url, null);
-    assert.deepEqual(bad.customs, { payment: false, amount: null, currency: null, pay_by: null, pay_by_typical: false });
+    assert.deepEqual(bad.customs, {
+      payment: false,
+      amount: null,
+      currency: null,
+      pay_by: null,
+      pay_by_typical: false,
+      settled: false,
+      nothing_due: false,
+    });
     assert.equal(bad.pay_url, null);
     assert.equal(normalizeParcel({ id: "p1", customs: { amount: 7, currency: "euro" } })?.customs?.amount, null);
     assert.equal(normalizeParcel({ id: "p1", customs: { amount: "7", currency: "euro" } })?.customs?.currency, null);
     for (const none of [null, "customs", 3, undefined]) {
       assert.equal(normalizeParcel({ id: "p1", customs: none })?.customs, null);
+    }
+  });
+
+  test("reads a settled hold as the page names it: paid, or nothing to pay from you", () => {
+    const hold = { payment: false, amount: null, currency: null, pay_by: null, pay_by_typical: false };
+    const paid = normalizeParcel({ id: "p1", status: "exception", customs: { ...hold, settled: true } });
+    assert.ok(paid?.customs);
+    assert.equal(paid.customs.settled, true);
+    assert.equal(paid.customs.nothing_due, false);
+    assert.equal(parcelStatusLabel(paid), "Customs paid");
+    assert.equal(customsText(paid.customs, GB), "Customs paid");
+    const none = normalizeParcel({ id: "p1", status: "exception", customs: { ...hold, settled: true, nothing_due: true } });
+    assert.ok(none?.customs);
+    assert.equal(parcelStatusLabel(none), "No customs to pay");
+    assert.equal(customsText(none.customs, GB), "No customs to pay");
+    // Nothing due says nothing while the hold isn't settled.
+    const held = normalizeParcel({ id: "p1", status: "exception", customs: { ...hold, nothing_due: true } });
+    assert.ok(held?.customs);
+    assert.equal(held.customs.nothing_due, false);
+    assert.equal(parcelStatusLabel(held), "Held at customs");
+    for (const bad of ["true", 1, null]) {
+      const odd = normalizeParcel({ id: "p1", status: "exception", customs: { ...hold, settled: bad } });
+      assert.equal(odd?.customs?.settled, false);
     }
   });
 
