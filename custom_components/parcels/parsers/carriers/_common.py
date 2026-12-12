@@ -264,7 +264,8 @@ NOTE_KIND_UNCLEAR = "kind_unclear"
 # waits: the pickup is read, below CONFIDENCE_APPLY, for the user to decide.
 NOTE_KINDS_DIFFER = "kinds_differ"
 # A carrier that never asks for payment online asked to pay (see
-# parsers.customs): it waits in Needs review, never as a customs notice.
+# parsers.customs): read as no kind and no day, it waits in Needs review,
+# never as a customs notice, and the local AI isn't asked about it.
 NOTE_PAYMENT_REQUEST = "payment_request"
 NO_BRAND_PENALTY = 0.05
 MAX_CONFIDENCE = 0.95
@@ -5676,9 +5677,14 @@ def parse_with_spec(
             carrier,
         )
         if customs is not None and customs.payment and carrier in NO_ONLINE_PAYMENT:
+            # Only who sent it and the number count: accepted in Needs
+            # review, it changes no status.
             notes.append(NOTE_PAYMENT_REQUEST)
             confidence = min(confidence, CONFIDENCE_UNCLEAR)
             customs = None
+            kind = MailKind.UNKNOWN
+            eta = event_time = None
+            timeless = False
     if decision.numbers:
         numbers = [
             n for n in numbers if _compact(n.number) in decision.numbers

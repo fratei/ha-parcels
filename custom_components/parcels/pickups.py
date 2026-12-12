@@ -28,6 +28,8 @@ pages, read in December 2026 and keyed as in that research:
   (read) and AMZ1, AMZ2 (amazon.es help, snippets): Amazon's own times, 3
   days at a Hub Locker, 7 at a Hub Counter or a CTT counter, 5 at a CTT
   locker and 14 at other points, after its e-mail; an ID at a counter.
+  An Amazon order at another carrier's point gets the carrier's own time
+  when that's shorter: in doubt, the earlier day.
 - GLS-PT1, GLS-PT2, GLS-PT3, GLS-ES1, GLS-ES2 (read): 10 working days, or
   7 or 9 days, at a GLS point; a photo ID. GLS Portugal's lockers: none.
 - DPD1, DPD2 https://www.dpd.com/pt/pt/faq/por-quanto-tempo-a-minha-encomenda-ficara-armazenada-no-ponto-pickup/
@@ -125,29 +127,39 @@ _AMAZON_COUNTER: Final = Holding(7)
 _AMAZON_CTT_LOCKER: Final = Holding(5)
 _AMAZON_OTHER: Final = Holding(14)
 
-# Words that make a point a locker, folded.
+# Words that make a point a locker, folded. Any other point is a counter,
+# which keeps a parcel longer: one named otherwise gets a later day.
 _LOCKER_RE: Final = re.compile(
-    r"(?<![a-z])(?:locker|lockers|cacifo|cacifos|locky|citypaq|packstation"
-    r"|paczkomat|taquilla|casier|armadietto|pakketautomaat|parcel station)(?![a-z])"
+    r"(?<![a-z])(?:lockers?|cacifos?|locky|citypaq|packstation|paketstation"
+    r"|poststation|pickup station|parcel station|paczkomaty?|taquillas?|casiers?"
+    r"|consignes?|armadiett[oi]|pakketautoma(?:at|ten)|pakketkluis)(?![a-z])"
 )
-_AMAZON_HUB_LOCKER_RE: Final = re.compile(r"(?<![a-z])hub locker(?![a-z])")
-_AMAZON_HUB_COUNTER_RE: Final = re.compile(r"(?<![a-z])hub counter(?![a-z])")
+# Amazon's own points, as its e-mails name them: "Amazon Locker - …",
+# "Amazon Hub Counter …".
+_AMAZON_POINT_RE: Final = re.compile(
+    r"(?<![a-z])(?:amazon|hub locker|hub counter)(?![a-z])"
+)
 _CTT_RE: Final = re.compile(r"(?<![a-z])ctt(?![a-z])")
 # Carriers that ask for an ID at their counters (see above).
 _ID_CARRIERS: Final = frozenset({"ctt", "ctt_expresso", "gls", "dhl", "correos"})
 # A DHL Express waybill: ten digits, the last the others modulo 7.
 _DHL_EXPRESS_RE: Final = re.compile(r"[0-9]{10}")
-# An address: a postcode of Portugal, Spain and its neighbours, the
-# Netherlands or the UK, or a street with a number.
+# An address: a postcode of Portugal; one of Spain, France, Italy or
+# Germany, or of the Netherlands, before its town; a UK one, with its
+# space; or a street with a number. A shop's or a locker's number isn't
+# one ("Loja 12345", "Pickup PT12345", "Locker IS123AB").
 _POSTCODE_RE: Final = re.compile(
-    r"(?<![0-9])(?:[0-9]{4}-[0-9]{3}|[0-9]{5}|[0-9]{4} ?[A-Z]{2}"
-    r"|[A-Z]{1,2}[0-9][A-Z0-9]? ?[0-9][A-Z]{2})(?![0-9A-Za-z])"
+    r"(?<![0-9A-Za-z])(?:[0-9]{4}-[0-9]{3}"
+    r"|(?:[0-9]{5}|[0-9]{4} ?[A-Z]{2})(?=\s+[A-ZÀ-Ý])"
+    r"|[A-Z]{1,2}[0-9][A-Z0-9]? [0-9][A-Z]{2})(?![0-9A-Za-z])"
 )
 _STREET_RE: Final = re.compile(
     r"(?<![a-z])(?:rua|r\.|av\.|avenida|travessa|tv\.|largo|praca|estrada|alameda"
-    r"|calle|c/|avda\.?|plaza|paseo|carrer|strasse|str\.|weg|via|viale|piazza|rue"
+    r"|calle|c/|avda\.?|plaza|paseo|carrer|strasse|str\.|weg|viale|piazza|rue"
     r"|avenue|boulevard|road|street|straat|laan)\s[^,]*?[0-9]"
 )
+# Italian "Via", only as a street's name: "via app" is a way.
+_VIA_RE: Final = re.compile(r"(?<![A-Za-z])Via\s+[A-ZÀ-Ý][^,]*?[0-9]")
 MAPS_SEARCH: Final = "https://www.google.com/maps/search/?api=1&query={query}"
 MAX_QUERY_CHARS = 200
 
@@ -185,19 +197,18 @@ def _amazon(state: ParcelState) -> bool:
 def _amazon_holding(state: ParcelState) -> Holding:
     """Return Amazon's time for a point its order was sent to.
 
-    Without the point's name, the shortest: a Hub Locker's.
+    By the point's kind: Amazon's own lockers 3 days and counters 7, CTT's
+    lockers 5 and counters 7, other points 14. Without the point's name,
+    the shortest: a Hub Locker's.
     """
     if not state.pickup_point:
         return _AMAZON_HUB_LOCKER
     folded = fold(state.pickup_point)
-    if _AMAZON_HUB_LOCKER_RE.search(folded):
-        return _AMAZON_HUB_LOCKER
-    if _AMAZON_HUB_COUNTER_RE.search(folded):
-        return _AMAZON_COUNTER
+    locker = point_kind(state.pickup_point) is PointKind.LOCKER
+    if _AMAZON_POINT_RE.search(folded):
+        return _AMAZON_HUB_LOCKER if locker else _AMAZON_COUNTER
     if state.carrier in ("ctt", "ctt_expresso") or _CTT_RE.search(folded):
-        if point_kind(state.pickup_point) is PointKind.LOCKER:
-            return _AMAZON_CTT_LOCKER
-        return _AMAZON_COUNTER
+        return _AMAZON_CTT_LOCKER if locker else _AMAZON_COUNTER
     return _AMAZON_OTHER
 
 
@@ -207,18 +218,12 @@ def _dhl_express(state: ParcelState) -> bool:
     )
 
 
-def holdings(state: ParcelState) -> list[Holding]:
-    """Return how long a parcel's point may keep it; empty when not documented.
+def _carrier_holdings(state: ParcelState) -> list[Holding]:
+    """Return the carrier's own times for a parcel's point.
 
-    Amazon's time counts for a parcel Amazon sent to a point; a missed
-    delivery taken to a point follows the carrier's own. Without the point's
-    name, each of the carrier's times, which must all be known: the earliest
-    day they give counts.
+    Without the point's name, each of the carrier's times, which must all be
+    known.
     """
-    if not waiting(state):
-        return []
-    if state.status is S.READY_FOR_PICKUP and _amazon(state):
-        return [_amazon_holding(state)]
     if _dhl_express(state):
         # DHL Express documents no time; only DHL eCommerce does.
         return []
@@ -227,6 +232,20 @@ def holdings(state: ParcelState) -> list[Holding]:
     if kind is not None:
         return [times[kind]] if kind in times else []
     return list(times.values()) if len(times) == len(PointKind) else []
+
+
+def holdings(state: ParcelState) -> list[Holding]:
+    """Return how long a parcel's point may keep it; empty when not documented.
+
+    For a parcel Amazon sent to a point, Amazon's time and the carrier's own;
+    for a missed delivery taken to a point, the carrier's own. The earliest
+    day they give counts.
+    """
+    if not waiting(state):
+        return []
+    if state.status is S.READY_FOR_PICKUP and _amazon(state):
+        return [_amazon_holding(state), *_carrier_holdings(state)]
+    return _carrier_holdings(state)
 
 
 def _add(start: date, hold: Holding, workdays: WorkingDaysLike) -> date:
@@ -267,7 +286,11 @@ def has_address(point: str | None) -> bool:
     """Return True when a point's words hold an address: a postcode or a street."""
     if not point:
         return False
-    return bool(_POSTCODE_RE.search(point) or _STREET_RE.search(fold(point)))
+    return bool(
+        _POSTCODE_RE.search(point)
+        or _VIA_RE.search(point)
+        or _STREET_RE.search(fold(point))
+    )
 
 
 def map_url(point: str | None) -> str | None:

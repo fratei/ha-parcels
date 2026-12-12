@@ -1264,6 +1264,7 @@ _COLLECT_STEMS = (
     "recogi",
     "recoj",
     "retir",
+    "retrait",
     "ritir",
     "recuper",
     "abhol",
@@ -1932,6 +1933,47 @@ def _in_order_heading(s: str, start: int, end: int) -> bool:
     )
 
 
+_SENTENCE_GAP_RE = re.compile(r"\s+")
+# A German date's own dot ("bis zum 05.12."), which may end no sentence.
+_DAY_MONTH_DOT_RE = re.compile(r"(?<![0-9])[0-9]{1,2}\.[0-9]{1,2}\.\Z")
+CELL_LABEL_WORDS = 6
+
+
+def _ends_sentence(text: str, start: int, end: int) -> bool:
+    """Return True when a date's span took the full stop that ends its sentence.
+
+    "until 12 December. Pay the duties by …": a full stop, then a line
+    break, the end of the text, or a capital letter, as for clauses (see
+    _clause_start). A German day and month keep their own dot, as a noun
+    may follow it ("bis zum 05.12. Zollgebühren bezahlen").
+    """
+    if end <= 0 or text[end - 1] != "." or _DAY_MONTH_DOT_RE.search(text, start, end):
+        return False
+    gap = _SENTENCE_GAP_RE.match(text, end)
+    if gap is None:
+        return end >= len(text)
+    return gap.end() >= len(text) or "\n" in gap.group(0) or text[gap.end()].isupper()
+
+
+def _cell_above(s: str, start: int) -> str:
+    """Return the line above a date alone at the start of its line, if a label.
+
+    A label is a few words without digits, as a table's heading cell.
+    """
+    line_start = s.rfind("\n", 0, start) + 1
+    if line_start <= 0 or s[line_start:start].strip():
+        return ""
+    previous = s.rfind("\n", 0, line_start - 1) + 1
+    label = s[previous : line_start - 1].strip()
+    if (
+        not label
+        or any(char.isdigit() for char in label)
+        or len(_WORD_RE.findall(label)) > CELL_LABEL_WORDS
+    ):
+        return ""
+    return label
+
+
 @dataclass(frozen=True, slots=True)
 class _Located:
     """A date expression with the words around it, in folded text."""
@@ -1949,6 +1991,12 @@ class _Located:
     clause: str
     # The date is the order date after an order number (see _in_order_heading).
     order_heading: bool
+    # Its span took the full stop that ends its sentence: what follows it is
+    # the next sentence's (see _ends_sentence).
+    ends_sentence: bool = False
+    # Alone at the start of its line, a table's cell: the line above, its
+    # heading ("Data limite de pagamento\n18/12/2026"), folded.
+    cell: str = ""
 
 
 def _located(
@@ -1981,6 +2029,8 @@ def _located(
             after=_AFTER_BREAK_RE.split(rest)[0],
             clause=s[clause_start:span_start],
             order_heading=_in_order_heading(s, span_start, span_end),
+            ends_sentence=_ends_sentence(text, span_start, span_end),
+            cell=_cell_above(s, span_start),
         )
         previous_end = span_end
 
@@ -2884,11 +2934,16 @@ def _purposes(s: str) -> list[tuple[int, int, str]]:
 
 
 def _nearest_purpose(tail: str, following: str) -> str | None:
-    """Return the purpose of the deadline stem nearest the date.
+    """Return the purpose of the deadline stem a date belongs to.
 
-    ``tail`` ends at the date and ``following`` starts after it; a tie
-    goes to the words before the date.
+    ``tail`` ends at the date and ``following`` starts after it. The last
+    stem in the date's own words, after the clause's last comma, is its
+    purpose ("Collect it by 9 December and pay the duties by 5 December":
+    collect for the 9th, pay for the 5th); else the nearest, a tie going
+    to the words before the date.
     """
+    if own := _purposes(tail.rsplit(",", 1)[-1]):
+        return own[-1][2]
     before = _purposes(tail)
     after = _purposes(following)
     if not before and not after:
@@ -2933,17 +2988,41 @@ def _arrives_by(found: _Located) -> bool:
     )
 
 
+def _collect_cell(cell: str) -> bool:
+    """Return True for a table's heading of the last day to collect.
+
+    "Prazo de levantamento", "Collect by", "Fecha límite de recogida".
+    """
+    if not cell:
+        return False
+    if _COLLECT_NOUN_RE.search(cell):
+        return True
+    own = _purposes(cell)
+    return bool(
+        own
+        and own[-1][2] == "collect"
+        and (_LIMIT_END_RE.search(cell) or _DEADLINE_NOUN_RE.search(cell))
+    )
+
+
 def _collects(found: _Located, pickup: bool) -> bool:
     """Return True when the words around a date make it a collect-by date."""
     context = f"{found.clause} {found.after}"
     if _PROMO_RE.search(context):
         return False
     tail = _last_words(_after_anchor(found.before), DEADLINE_MAX_WORDS)
-    if _COLLECT_NOUN_RE.search(tail):
+    if _COLLECT_NOUN_RE.search(tail) or _collect_cell(found.cell):
         return True
     if _arrives_by(found):
         return False
-    following = _first_words(found.after, AFTER_MAX_WORDS)
+    following = (
+        "" if found.ends_sentence else _first_words(found.after, AFTER_MAX_WORDS)
+    )
+    own = _purposes(tail.rsplit(",", 1)[-1])
+    # "Abholbar vom 12.12. bis 22.12.": a range for collecting ends on its
+    # last day.
+    if found.start != found.end and own and own[-1][2] == "collect":
+        return True
     if _is_deadline(found.before, found.after, found.atom, ready=True):
         purpose = _nearest_purpose(tail, following)
         verdict = _collect_purpose(purpose, context, pickup)
@@ -3009,41 +3088,60 @@ _PAY_PURPOSE_RE = re.compile(
 )
 
 
-_SENTENCE_GAP_RE = re.compile(r"\s+")
+_HOLD_PURPOSE_RE = re.compile(_alternation(_HOLD_STEMS))
+# Labels of the last day to pay, at the end of the words before a date or
+# in a table's heading cell above it, folded.
+_PAY_LABEL_RE = re.compile(
+    r"(?<![a-z])(?:"
+    r"(?:prazo|data limite|dia limite|data-limite)(?: de| para o| do)? pagamento"
+    r"|(?:pagar|pague|pagamento) ate"
+    r"|payment (?:due date|deadline|due)|(?:payment )?due date"
+    r"|pay (?:by|before|no later than)"
+    r"|(?:fecha limite|fecha de vencimiento|plazo|vencimiento)(?: de| del| para el)? pago"
+    r"|(?:pagar|pague|paga) (?:antes del?|hasta el)"
+    r"|zahlungsfrist|zahlbar bis|zahlen bis|zahlung bis|fallig am"
+    r"|(?:date limite|echeance)(?: de)? (?:paiement|reglement)|echeance"
+    r"|(?:a )?payer avant(?: le)?"
+    r"|scadenza(?: del)? pagamento|(?:da )?pagare entro(?: il)?|pagamento entro(?: il)?"
+    r"|uiterste betaaldatum|betaaldatum|vervaldatum"
+    r"|(?:te )?betalen (?:voor|tot)|betaal (?:voor|uiterlijk)"
+    r")\s*[:\-\u2013]?\s*\Z"
+)
+# A delivery verb between a date and its purpose makes it the delivery's
+# day ("Pay now and we'll deliver by 14 December"), folded.
+_DELIVERS_RE = re.compile(
+    r"(?<![a-z])(?:deliver[a-z]*|entreg[a-z]*|liefer[a-z]*|zustell[a-z]*"
+    r"|livr[a-z]*|consegn[a-z]*|bezorg[a-z]*)"
+)
+# Words right before paying that make it a condition, not a purpose
+# ("after payment", "assim que o pagamento", "nach Zahlungseingang").
+_AFTER_PAYING_RE = re.compile(
+    r"(?<![a-z])(?:after|once|upon|apos|assim que|depois d[aeo]s?|tras|despues de"
+    r"|una vez|nach|sobald|apres|des que|dopo|una volta|na|zodra)"
+    r"(?:\s+(?:the|your|o|a|os|as|seu|sua|el|la|su|der|die|das|le|la|votre|il|lo"
+    r"|het|de|uw))?\s*\Z"
+)
 
 
-def _ends_sentence(text: str, end: int) -> bool:
-    """Return True when a date's span took the full stop that ends its sentence.
+def _pay_purpose(own: str) -> tuple[bool | None, int]:
+    """Return whether the last deadline stem of a date's own words is to pay.
 
-    "until 12 December. Pay the duties by …": a full stop, then a line
-    break, the end of the text, or a capital letter, as for clauses (see
-    _clause_start).
+    None without one; with where the words after that stem start. Expiry
+    and hold stems ("valid until", "held until … to pay") say nothing, and
+    paying after which something happens is a condition, not what the date
+    is for.
     """
-    if end <= 0 or text[end - 1] != ".":
-        return False
-    gap = _SENTENCE_GAP_RE.match(text, end)
-    if end >= len(text) or (gap is not None and gap.end() >= len(text)):
-        return True
-    if gap is None:
-        return False
-    return "\n" in gap.group(0) or text[gap.end()].isupper()
-
-
-def _nearest_stem(tail: str, following: str) -> str | None:
-    """Return the deadline stem nearest a date; a tie goes to the one before."""
-    before = list(_PURPOSE_STEM_RE.finditer(tail))
-    after = list(_PURPOSE_STEM_RE.finditer(following))
-    if not before and not after:
-        return None
-    if not after:
-        match = before[-1]
-    elif not before:
-        match = after[0]
-    else:
-        before_gap = len(_WORD_RE.findall(tail[before[-1].end() :]))
-        after_gap = len(_WORD_RE.findall(following[: after[0].start()]))
-        match = before[-1] if before_gap <= after_gap else after[0]
-    return " ".join(match.group(0).split())
+    last: tuple[bool | None, int] = (None, 0)
+    for match in _PURPOSE_STEM_RE.finditer(own):
+        word = " ".join(match.group(0).split())
+        if _EXPIRE_PURPOSE_RE.fullmatch(word) or _HOLD_PURPOSE_RE.fullmatch(word):
+            continue
+        paying = bool(_PAY_PURPOSE_RE.fullmatch(word))
+        if paying and _AFTER_PAYING_RE.search(own, 0, match.start()):
+            continue
+        end = _WORD_END_RE.match(own, match.end())
+        last = (paying, end.end() if end else match.end())
+    return last
 
 
 def find_pay_by(
@@ -3053,13 +3151,17 @@ def find_pay_by(
 
     Reads a deadline to pay in any of the 7 languages ("Pague até
     07/12/2026", "Pay by 7 December", "Fecha límite de pago: 07/12/2026",
-    "Zahlen Sie bis zum 07.12.2026", "à payer avant le 07/12/2026", "da
-    pagare entro il 07/12/2026", "betaal uiterlijk 7 december"); a bare
-    deadline of the notice ("Data limite: 07/12/2026") is its own. A
-    deadline to collect, return or cancel doesn't count, nor does a date
-    before the e-mail or more than 60 days after it. Of the words around a
-    date, the nearest say what it's for, but not those of the next sentence
-    when its own words say ("Collect by 9 December. Pay by 5 December.").
+    "Zahlungsfrist: 07.12.2026", "à payer avant le 07/12/2026", "da pagare
+    entro il 07/12/2026", "betaal uiterlijk 7 december"), also as a
+    table's cell under its heading; a bare deadline of the notice ("Data
+    limite: 07/12/2026") is its own. Each date goes with the last deadline
+    word in its own words, after the clause's last comma: in "Levante até
+    22 de dezembro e pague até 18 de dezembro" the 18th is the one to pay
+    by. Without one, the words right after it say, unless its sentence
+    ended. A deadline to collect, return or cancel doesn't count, nor does a
+    day of delivery ("Pay now and we'll deliver by 14 December", "after
+    payment we deliver within 2 days"), a date before the e-mail or one
+    more than 60 days after it.
     """
     text = text[:MAX_FIND_CHARS]
     ref = _reference_date(reference, tz)
@@ -3068,18 +3170,42 @@ def find_pay_by(
             continue
         if _is_other(found.before, found.after, found.atom):
             continue
-        if not _is_deadline(found.before, found.after, found.atom):
+        words = _after_anchor(found.before)
+        tail = _last_words(words, DEADLINE_MAX_WORDS)
+        if _PAY_LABEL_RE.search(tail) or _PAY_LABEL_RE.search(found.cell):
+            return found.end
+        own = tail.rsplit(",", 1)[-1]
+        paying, after = _pay_purpose(own)
+        if paying is False or _DELIVERS_RE.search(own, after):
             continue
-        tail = _last_words(_after_anchor(found.before), DEADLINE_MAX_WORDS)
-        following = _first_words(found.after, AFTER_MAX_WORDS)
-        # A date written with its own full stop ("12 December.", "12.12.")
-        # takes the sentence's: what follows it is the next sentence's. A
-        # German noun after a date's dot is capitalised too, so the next
-        # words still count for a date with no words of its own.
-        if _PURPOSE_STEM_RE.search(tail) and _ends_sentence(text, found.span_end):
-            following = ""
-        stem = _nearest_stem(tail, following)
-        if stem is None or _PAY_PURPOSE_RE.fullmatch(stem):
+        if paying:
+            if found.start != found.end or _is_deadline(
+                found.before, found.after, found.atom
+            ):
+                return found.end
+            continue
+        # No purpose of its own: a delivery phrase before it makes it the
+        # delivery's day.
+        if len(words) < len(found.before) or not _is_deadline(
+            found.before, found.after, found.atom
+        ):
+            continue
+        following = (
+            "" if found.ends_sentence else _first_words(found.after, AFTER_MAX_WORDS)
+        )
+        purposes = [
+            match
+            for match in _PURPOSE_STEM_RE.finditer(following)
+            if not _AFTER_PAYING_RE.search(following, 0, match.start())
+        ]
+        if purposes:
+            first = purposes[0]
+            if not _DELIVERS_RE.search(
+                following, 0, first.start()
+            ) and _PAY_PURPOSE_RE.fullmatch(" ".join(first.group(0).split())):
+                return found.end
+            continue
+        if _DEADLINE_NOUN_RE.search(tail):
             return found.end
     return None
 

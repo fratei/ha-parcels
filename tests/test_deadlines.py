@@ -5,16 +5,24 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+import json
+import logging
+from types import SimpleNamespace
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 import pytest
+from pytest_homeassistant.common import async_capture_events
 
+from custom_components.parcels.assist import spoken_answer
 from custom_components.parcels.const import (
     CONF_DEADLINE_REMINDERS,
+    CONF_HEADS_UP,
     CONF_MUTED_SHOPS,
+    CONF_MUTED_STATUSES,
     CONF_QUIET_END,
     CONF_QUIET_START,
     MailKind,
@@ -23,19 +31,38 @@ from custom_components.parcels.const import (
 from custom_components.parcels.deadlines import (
     CUSTOMS_TAG,
     PICKUP_TAG,
+    SETTLE_WAIT,
     STATE_KEY,
     DeadlineReminders,
 )
+from custom_components.parcels.deliveries import DAY_UPCOMING, answer, answer_json
+from custom_components.parcels.feed import calendar_text
+from custom_components.parcels.interruptions import marked_time_sensitive
 from custom_components.parcels.links import CTT_CUSTOMS_PORTAL
 from custom_components.parcels.models import Parcel, ParcelEvent, Source
-from custom_components.parcels.notifier import Notifier
+from custom_components.parcels.notices import ParcelNotices
+from custom_components.parcels.notifier import Notifier, sounds
 from custom_components.parcels.parsers.base import CustomsDue
+from custom_components.parcels.views import SYSTEM_VIEWER, parcel_json
 
 from .test_buttons import add_buttons, button, titles
-from .test_notifier import ALEX, DAY, SAM, URGENT, URGENT_ANDROID, Env, Phone, at
+from .test_notifier import (
+    ALEX,
+    DAY,
+    SAM,
+    URGENT,
+    URGENT_ANDROID,
+    Env,
+    Phone,
+    at,
+    logged,
+    on,
+    tag_of,
+)
 
 S = ParcelStatus
 LOCKER = "Cacifo InPost LIS01M, Rua Exemplo 1, 1000-001 Lisboa"
+COUNTER = "Loja CTT Exemplo, Rua Exemplo 2, 1000-002 Lisboa"
 
 
 class Workdays:
@@ -70,13 +97,19 @@ class World:
         ]
 
     async def changed(self) -> None:
-        """Tell the notifier and the reminders the parcels changed, and wait."""
+        """Tell the notifier and the reminders the parcels changed, and wait.
+
+        The reminders go after the devices' own news of the change.
+        """
         self.env.changed()
         self.reminders.async_parcels_changed()
         await self.env.settle()
+        await self.env.settle()
 
     async def goto(self, moment: datetime) -> None:
+        """Move the clock, and past the wait for the devices' own news."""
         await self.env.goto(moment)
+        await self.env.goto(moment + SETTLE_WAIT)
 
 
 NOTHING: list[list[dict[str, Any]]] = [[], [], []]
@@ -134,6 +167,36 @@ def hold(world: World, parcel: Parcel, customs: CustomsDue, when: datetime) -> N
 
 def tag(prefix: str, parcel: Parcel) -> str:
     return f"{prefix}{parcel.id.removeprefix('p_')}"
+
+
+def reminders_in(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a device's reminders among all it got."""
+    return [
+        payload
+        for payload in payloads
+        if str(payload.get("data", {}).get("tag", "")).startswith(
+            (PICKUP_TAG, CUSTOMS_TAG)
+        )
+    ]
+
+
+def alerts(payloads: list[dict[str, Any]]) -> int:
+    """Return how many of a device's pushes alerted it."""
+    return sum(sounds(payload) for payload in payloads)
+
+
+def waiting_since(world: World, merchant: str, last: date) -> Parcel:
+    """Add a parcel ready at the InPost locker 3 days ago, until ``last``."""
+    parcel = world.env.parcel(
+        S.READY_FOR_PICKUP,
+        merchant=merchant,
+        carrier="inpost",
+        pickup_point=LOCKER,
+        when=at(10, 0, DAY - timedelta(days=3)),
+    )
+    parcel.events[0].collect_by = last
+    parcel.touch(dt_util.utcnow())
+    return parcel
 
 
 async def test_pickup_reminders_the_evening_before_and_on_the_last_day(
@@ -312,7 +375,9 @@ async def test_one_pay_customs_a_day(world: World) -> None:
     """A hold learned of on the day of its reminder gets one "Pay customs".
 
     DHL asks for €12.40 by Saturday: its reminder is due on Thursday, the
-    day the notice comes.
+    day the notice comes. Its payment page carries the notice's token, so
+    Pay customs opens the parcel's details, where the page is: the token
+    stays off the phones.
     """
     parcel = world.env.parcel(merchant="Loja Exemplo", carrier="dhl")
     hold(
@@ -331,10 +396,69 @@ async def test_one_pay_customs_a_day(world: World) -> None:
     await world.changed()
     for payloads in world.take():
         assert [payload["title"] for payload in payloads] == ["Pay customs"]
+        [payload] = payloads
+        assert button(payload, "Pay customs")["uri"] == world.notifier.parcel_url(
+            parcel.id
+        )
+        assert "del.dhl.com" not in json.dumps(payload)
     for hour in (19, 23):
         await world.goto(at(hour))
     await world.goto(at(8, 0, DAY + timedelta(days=1)))
     assert world.take() == NOTHING
+
+
+async def test_a_payment_token_stays_on_the_page(
+    world: World, hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """DHL's payment page carries its notice's token, which may change the delivery.
+
+    Like a PIN, it stays off the phones, the logs, the stored state, the
+    diagnostics, get_deliveries, Assist, the LLM tool and the calendar feed:
+    only the parcel's details on the Parcels page link it.
+    """
+    caplog.set_level(logging.DEBUG)
+    events = async_capture_events(hass, MATCH_ALL)
+    token = "TEST7731"
+    url = f"https://del.dhl.com/PT/p/5830271941?token={token}"
+    parcel = world.env.parcel(merchant="Loja Exemplo", carrier="dhl")
+    due = CustomsDue(
+        payment=True,
+        amount="23.85",
+        currency="EUR",
+        pay_by=DAY + timedelta(days=4),
+        url=url,
+    )
+    hold(world, parcel, due, at(10))
+    await world.goto(at(10))
+    await world.changed()
+    # As the hold is learned of, and at the start time 2 days before the last day.
+    for moment in (at(10, 1), at(8, 0, DAY + timedelta(days=2))):
+        await world.goto(moment)
+        sent = [payload for payloads in world.take() for payload in payloads]
+        assert len(sent) == 3
+        for payload in sent:
+            assert button(payload, "Pay customs")["uri"] == world.notifier.parcel_url(
+                parcel.id
+            )
+    assert parcel_json(parcel, SYSTEM_VIEWER)["pay_url"] == url
+
+    assert events
+    for event in events:
+        assert token not in json.dumps(event.as_dict(), default=str)
+    assert token not in logged(caplog)
+    assert token not in json.dumps(world.env.host.data.engine, default=str)
+    for part in (world.notifier, world.reminders):
+        assert token not in json.dumps(part.diagnostics(), default=str)
+    found = answer([parcel], SYSTEM_VIEWER, DAY_UPCOMING, dt_util.now())
+    assert found.lines
+    assert token not in json.dumps(answer_json(found, items=True), default=str)
+    assert token not in spoken_answer(found, "en")
+    engine: Any = SimpleNamespace(
+        hass=hass, data=world.env.host.data, notifier=world.notifier, options={}
+    )
+    assert token not in calendar_text(
+        engine, SYSTEM_VIEWER, dt_util.now(), "https://ha.example.com"
+    )
 
 
 async def test_one_pay_customs_when_quiet_hours_end_before_the_start_time(
@@ -379,10 +503,16 @@ async def test_damaged_stored_reminders_are_left_out(world: World) -> None:
     engine = world.env.host.data.engine
     for damaged in (
         "damaged",
-        {"sent": ["damaged"], "shown": ["damaged"]},
+        {"sent": ["damaged"], "shown": ["damaged"], "said": ["damaged"]},
         {
-            "sent": {"pickup:p_1:2026-06-19:evening": 7, "customs:p_1": "soon"},
+            "sent": {
+                "pickup:p_1:2026-06-19:evening": 7,
+                "customs:p_1": "soon",
+                # A day after today can't have been: it would stay for ever.
+                "customs:p_1:2099-01-01:0a1b2c3d:reminder": "2099-01-01",
+            },
             "shown": {"parcels-pickup-1": {"notify": ["iphone"]}, "x": "y"},
+            "said": {"parcels-pickup-1": 7, "parcels-customs-1": "much too long"},
         },
     ):
         engine[STATE_KEY] = damaged
@@ -392,7 +522,7 @@ async def test_damaged_stored_reminders_are_left_out(world: World) -> None:
             "customs_sent": 0,
             "showing": 0,
         }
-        assert engine[STATE_KEY] == {"sent": {}, "shown": {}}
+        assert engine[STATE_KEY] == {"sent": {}, "shown": {}, "said": {}}
         await world.changed()
     engine[STATE_KEY] = {
         "sent": {"customs:p_1:2026-06-18T10:00:00+00:00:notice": "2026-06-18"},
@@ -400,6 +530,235 @@ async def test_damaged_stored_reminders_are_left_out(world: World) -> None:
     }
     assert world.reminders.diagnostics()["customs_sent"] == 1
     assert world.reminders.diagnostics()["showing"] == 1
+
+
+async def test_no_pay_customs_the_next_day_for_a_hold_the_day_told(
+    world: World,
+) -> None:
+    """A parcel expected today is held at customs: today's news says so.
+
+    "Pay customs" doesn't come the next morning either; its reminder, 2
+    days before the last day to pay, still does.
+    """
+    parcel = world.env.parcel(
+        eta=on(), merchant="Loja Exemplo", carrier="ups", when=at(9)
+    )
+    await world.goto(at(9))
+    await world.changed()
+    world.take()
+    hold(
+        world,
+        parcel,
+        CustomsDue(
+            payment=True, amount="18.40", currency="EUR", pay_by=DAY + timedelta(days=5)
+        ),
+        at(11),
+    )
+    await world.goto(at(11))
+    await world.changed()
+    assert world.take() == NOTHING
+    await world.goto(at(8, 0, DAY + timedelta(days=1)))
+    await world.goto(at(12, 0, DAY + timedelta(days=1)))
+    assert world.take() == NOTHING
+    await world.goto(at(8, 0, DAY + timedelta(days=3)))
+    for payloads in world.take():
+        assert [payload["title"] for payload in payloads] == ["Pay customs"]
+
+
+async def test_a_parcel_moved_to_another_point_has_its_reminder_replaced(
+    world: World,
+) -> None:
+    """A parcel ready at a CTT shop until Tuesday moves to a locker until Thursday.
+
+    The evening's reminder named the shop: it leaves the phones at once, and
+    Wednesday evening's names the locker.
+    """
+    parcel = world.env.parcel(
+        S.READY_FOR_PICKUP,
+        merchant="Zalando",
+        carrier="ctt",
+        pickup_point="Loja CTT Areeiro",
+    )
+    parcel.events[0].collect_by = DAY + timedelta(days=5)
+    parcel.touch(dt_util.utcnow())
+    await world.changed()
+    monday = DAY + timedelta(days=4)
+    await world.goto(at(19, 0, monday))
+    for payloads in world.take():
+        [payload] = payloads
+        assert "Loja CTT Areeiro" in payload["message"]
+
+    await world.goto(at(20, 0, monday))
+    [origin] = parcel.origins
+    parcel.events.append(
+        ParcelEvent(
+            time=at(20, 0, monday),
+            source=Source.PARSER,
+            origin=origin,
+            status=S.READY_FOR_PICKUP,
+            kind=MailKind.READY_FOR_PICKUP,
+            collect_by=DAY + timedelta(days=7),
+        )
+    )
+    parcel.origins[origin].pickup_point = LOCKER
+    parcel.touch(at(20, 0, monday))
+    await world.changed()
+    for payloads in world.take():
+        assert payloads == [
+            {"message": "clear_notification", "data": {"tag": tag(PICKUP_TAG, parcel)}}
+        ]
+    await world.goto(at(19, 0, monday + timedelta(days=2)))
+    for payloads in world.take():
+        [payload] = payloads
+        assert payload["message"] == (
+            "Your Zalando parcel waits at Cacifo InPost LIS01M until tomorrow."
+        )
+
+
+async def test_a_reminder_comes_quietly_after_its_parcels_own_news(
+    world: World,
+) -> None:
+    """A parcel ready on its last day alerts each device once.
+
+    Its news, time-sensitive, or on an iPhone its activity's start, alerts;
+    "Last day to collect" then comes quietly, still saying to bring an ID.
+    Another parcel's last day, which nothing told the devices of that day,
+    stays time-sensitive next to an activity's start, to break through a
+    Focus.
+    """
+    waiting_since(world, "IKEA", DAY)
+    world.env.parcel(eta=on(), merchant="Decathlon")
+    parcel = world.env.parcel(merchant="Zalando", carrier="ctt")
+    await world.changed()
+    await world.goto(at(8))
+    for phone in (world.alex, world.pixel, world.sam):
+        [reminder] = reminders_in(phone.take_all())
+        assert reminder["title"] == "Last day to collect"
+        assert sounds(reminder)
+        assert marked_time_sensitive(reminder["data"])
+
+    await world.goto(at(10))
+    world.env.change(
+        parcel,
+        S.READY_FOR_PICKUP,
+        sent=dt_util.utcnow(),
+        pickup_point=COUNTER,
+        collect_by=DAY,
+    )
+    await world.changed()
+    for phone in (world.alex, world.pixel, world.sam):
+        payloads = phone.take_all()
+        [reminder] = reminders_in(payloads)
+        assert reminder["title"] == "Last day to collect"
+        assert reminder["message"] == (
+            "Your Zalando parcel waits at Loja CTT Exemplo until today. Bring an ID."
+        )
+        assert not sounds(reminder)
+        assert alerts(payloads) == 1
+
+
+async def test_a_parcel_ready_after_the_heads_up_time_alerts_once(
+    world: World,
+) -> None:
+    """Ready at 20:00, the evening before its last day: its news alerts.
+
+    "Collect by tomorrow" comes after it, quietly.
+    """
+    parcel = world.env.parcel(merchant="Zalando", carrier="ctt")
+    await world.changed()
+    await world.goto(at(20))
+    for phone in (world.alex, world.pixel, world.sam):
+        phone.take_all()
+    world.env.change(
+        parcel,
+        S.READY_FOR_PICKUP,
+        sent=dt_util.utcnow(),
+        pickup_point=COUNTER,
+        collect_by=DAY + timedelta(days=1),
+    )
+    await world.changed()
+    for phone in (world.alex, world.pixel, world.sam):
+        payloads = phone.take_all()
+        [reminder] = reminders_in(payloads)
+        assert reminder["title"] == "Collect by tomorrow"
+        assert not sounds(reminder)
+        assert alerts(payloads) == 1
+
+
+async def test_one_alert_at_the_heads_up_time(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """The heads-up and two "Collect by tomorrow" go at 19:00: one alerts.
+
+    The rest come quietly, on every device.
+    """
+    world = await make_world(hass, freezer, **{CONF_HEADS_UP: True})
+    assert world.env.entry is not None
+    notices = ParcelNotices(hass, world.env.entry, world.env.host)
+    await notices.async_start()
+    try:
+        for merchant in ("Zalando", "IKEA"):
+            waiting_since(world, merchant, DAY + timedelta(days=1))
+        world.env.parcel(eta=on(DAY + timedelta(days=1)), merchant="Decathlon")
+        await world.changed()
+        await world.goto(at(18, 59))
+        for phone in (world.alex, world.pixel, world.sam):
+            phone.take_all()
+        await world.goto(at(19))
+        for phone in (world.alex, world.pixel, world.sam):
+            payloads = phone.take_all()
+            assert sorted(payload["title"] for payload in payloads) == [
+                "Arriving tomorrow",
+                "Collect by tomorrow",
+                "Collect by tomorrow",
+            ]
+            assert alerts(payloads) == 1
+    finally:
+        await notices.async_stop()
+        await world.reminders.async_stop()
+        await world.notifier.async_stop()
+
+
+async def test_pay_customs_reaches_where_a_muted_status_held_the_news(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """With "problem" muted, a hold on today's board still says Pay customs.
+
+    The iPhones' activities show the hold, so they get nothing more; the
+    Android phone, from which the muted status held the news, gets it.
+    """
+    world = await make_world(
+        hass, freezer, **{CONF_MUTED_STATUSES: [S.EXCEPTION.value]}
+    )
+    try:
+        parcel = world.env.parcel(eta=on(), merchant="Temu", carrier="ctt")
+        await world.changed()
+        await world.goto(at(8))
+        for phone in (world.alex, world.sam):
+            world.env.token(phone, tag_of(parcel))
+        for phone in (world.alex, world.pixel, world.sam):
+            phone.take_all()
+        hold(
+            world,
+            parcel,
+            CustomsDue(payment=True, amount="6.75", currency="EUR"),
+            at(10),
+        )
+        await world.goto(at(10))
+        await world.changed()
+        alex, pixel, sam = (
+            phone.take_all() for phone in (world.alex, world.pixel, world.sam)
+        )
+        for payloads in (alex, sam):
+            assert reminders_in(payloads) == []
+            [update] = payloads
+            assert "Pay customs" in update["message"]
+        [notice] = reminders_in(pixel)
+        assert notice["title"] == "Pay customs"
+        assert pixel == [notice]
+    finally:
+        await world.reminders.async_stop()
+        await world.notifier.async_stop()
 
 
 async def test_nothing_with_the_option_off(

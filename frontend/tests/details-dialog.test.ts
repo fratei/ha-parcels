@@ -789,6 +789,8 @@ interface PickupHost extends DetailsHost {
   _renderOriginBody(row: unknown, inLabel: boolean): TemplateResult;
   _startShare(): void;
   _startHelp(): void;
+  _showCode(): void;
+  _backToView(): void;
   _shareCode: boolean;
 }
 
@@ -849,13 +851,45 @@ describe("a parcel at a pickup point", () => {
     assert.doesNotMatch(html, /data-map|data-typical/);
   });
 
-  test("shows its code large", () => {
+  test("shows its code large, read a character at a time", () => {
     const host = loaded(WAITING);
-    assert.match(renderText(host._renderView(WAITING)), /482913<button type="button" class="link-btn" data-show-code>/);
+    assert.match(
+      renderText(host._renderView(WAITING)),
+      /482913<button type="button" class="link-btn" data-show-code data-mode="code">/,
+    );
     host._mode = "code";
     const html = renderText(host._renderBody(WAITING));
-    assert.match(html, /data-counter-code>482913</);
+    assert.match(
+      html,
+      /data-counter-code> <span aria-hidden="true">482913<\/span><span class="sr-only">4 8 2 9 1 3<\/span>/,
+    );
     assert.match(html, /<p>Cacifo InPost LIS01M<\/p>/);
+  });
+
+  test("a view gives focus back to the button that opened it, and Share opens on Share", async () => {
+    const host = loaded(WAITING);
+    const focused: string[] = [];
+    let missing = new Set(["dialog [data-first]"]);
+    host.renderRoot = {
+      querySelector: (selector: string) =>
+        missing.has(selector) ? null : { focus: () => focused.push(selector) },
+    };
+    host._open = true;
+    Object.defineProperty(host, "updateComplete", { value: Promise.resolve(true) });
+
+    // The code's view has only Done.
+    host._showCode();
+    await flush();
+    host._backToView();
+    await flush();
+    assert.deepEqual(focused, ["dialog [data-cancel]", 'dialog [data-mode="code"]']);
+
+    // Share's view has Done, then Share: Share gets focus.
+    missing = new Set();
+    focused.length = 0;
+    host._startShare();
+    await flush();
+    assert.deepEqual(focused, ["dialog [data-first]"]);
   });
 
   test("shares the tracking number, and the code only when chosen", () => {

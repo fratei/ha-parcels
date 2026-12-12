@@ -158,6 +158,9 @@ describe("carrier and shop", () => {
       customs: { payment: true, amount: "6.75", currency: "EUR", pay_by: null, pay_by_typical: false },
     });
     assert.equal(chipMeta(held, { locale: GB, showStatus: true }), "CTT · Pay customs");
+    // The week's boxes, which show no status, say it too.
+    assert.equal(chipMeta(held, { locale: GB }), "CTT · Pay customs");
+    assert.equal(chipMeta({ ...held, status: "in_transit" }, { locale: GB }), "CTT");
     assert.equal(describeParcel(held, { locale: GB }), "Example Shop, carrier CTT, Pay customs");
   });
 

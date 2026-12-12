@@ -119,15 +119,18 @@ export class ParcelsDialogBase extends LitElement {
     this._finishClose(true);
   }
 
-  /** Focuses the first element in the dialog that matches the selector. */
-  protected focusInDialog(selector: string): void {
-    this.renderRoot.querySelector<HTMLElement>(`dialog ${selector}`)?.focus();
+  /** Focuses the first element in the dialog that matches the selector; false without one. */
+  protected focusInDialog(selector: string): boolean {
+    const element = this.renderRoot.querySelector<HTMLElement>(`dialog ${selector}`);
+    element?.focus();
+    return element !== null;
   }
 
-  protected async focusAfterRender(selector: string): Promise<void> {
+  /** Once rendered, focuses the first match of the selector, else of the fallback. */
+  protected async focusAfterRender(selector: string, fallback?: string): Promise<void> {
     await this.updateComplete;
-    if (this._open) {
-      this.focusInDialog(selector);
+    if (this._open && !this.focusInDialog(selector) && fallback) {
+      this.focusInDialog(fallback);
     }
   }
 

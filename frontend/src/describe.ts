@@ -13,7 +13,7 @@ import {
   formatWindow,
   type LocaleOptions,
 } from "./format.ts";
-import { carrierLabel, parcelStatusLabel } from "./labels.ts";
+import { carrierLabel, isCustomsHold, parcelStatusLabel } from "./labels.ts";
 import { diffDays, localDateOf } from "./dates.ts";
 import { etaRange, isActiveParcel } from "./parcels.ts";
 import type { Placement } from "./placement.ts";
@@ -190,7 +190,8 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
   if (carrier) {
     parts.push(carrier);
   }
-  if (options.showStatus) {
+  // The week's boxes show no status, but what customs ask for, they say.
+  if (options.showStatus || isCustomsHold(parcel)) {
     const status = parcelStatusLabel(parcel);
     if (status) {
       parts.push(status);

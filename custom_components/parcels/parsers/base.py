@@ -148,7 +148,9 @@ class CustomsDue:
     ``payment`` says it asks the recipient to pay. ``amount`` is the total
     to pay as a decimal with a dot ("6.75") in ``currency`` (ISO 4217),
     ``pay_by`` the last day to pay, and ``url`` the carrier's payment page
-    from its own e-mail, only on a host the carrier documents.
+    from its own e-mail, only on a host the carrier documents. ``settled``
+    says it was paid, or that nothing is due: what an earlier notice of the
+    hold asked no longer holds.
     """
 
     payment: bool = False
@@ -156,6 +158,7 @@ class CustomsDue:
     currency: str | None = None
     pay_by: date | None = None
     url: str | None = None
+    settled: bool = False
 
 
 @dataclass(slots=True)

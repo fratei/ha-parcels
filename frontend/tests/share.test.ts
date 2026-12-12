@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { LocaleOptions } from "../src/format.ts";
-import { amountText, canShare, customsText, notReceivedText, payThroughText, shareText } from "../src/share.ts";
+import {
+  amountText,
+  canShare,
+  customsText,
+  notReceivedText,
+  payThroughText,
+  shareText,
+  spelledOut,
+} from "../src/share.ts";
 import { makeParcel } from "./helpers.ts";
 
 const GB: LocaleOptions = { language: "en-GB", hour12: false, timeZone: "Europe/Lisbon" };
@@ -81,6 +89,11 @@ describe("what customs hold a parcel for", () => {
     assert.equal(payThroughText(HELD), "Pay through UPS's official site or app.");
     assert.equal(payThroughText(makeParcel()), "Pay through the carrier's official site or app.");
   });
+});
+
+test("a code is read one character at a time", () => {
+  assert.equal(spelledOut("4829 13"), "4 8 2 9 1 3");
+  assert.equal(spelledOut("AB12"), "A B 1 2");
 });
 
 describe("a parcel shown delivered that didn't arrive", () => {

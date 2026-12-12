@@ -244,6 +244,7 @@ def customs_to_dict(customs: CustomsDue | None) -> dict[str, Any] | None:
         "currency": customs.currency,
         "pay_by": date_to_str(customs.pay_by),
         "url": customs.url,
+        "settled": customs.settled,
     }
 
 
@@ -268,25 +269,29 @@ def customs_from_dict(data: Any) -> CustomsDue | None:
         else None,
         pay_by=date_from_str(data.get("pay_by")),
         url=url if isinstance(url, str) and url.startswith("https://") else None,
+        settled=data.get("settled") is True,
     )
 
 
 def merge_customs(old: CustomsDue | None, new: CustomsDue) -> CustomsDue:
     """Return a customs notice with what a later one of the same hold adds.
 
-    What the later one says wins; what it leaves out stays.
+    What the later one says wins; what it leaves out stays. A later one
+    that says it was paid, or that nothing is due, ends the request.
     """
-    if old is None:
+    if old is None or new.settled:
         return new
     amount, currency = (
         (new.amount, new.currency) if new.amount else (old.amount, old.currency)
     )
+    payment = old.payment or new.payment
     return CustomsDue(
-        payment=old.payment or new.payment,
+        payment=payment,
         amount=amount,
         currency=currency,
         pay_by=new.pay_by or old.pay_by,
         url=new.url or old.url,
+        settled=old.settled and not payment,
     )
 
 

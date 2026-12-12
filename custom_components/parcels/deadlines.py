@@ -11,29 +11,43 @@ Pickups
 Customs
     A parcel that customs hold until something is paid (see :mod:`.customs`)
     gets "Pay customs" as Parcels learns of the hold, within 2 days of it,
-    unless today's Live Activities and notifications show the parcel, which
-    say so themselves; and a reminder at the start time 2 days before its
-    last day to pay, as CTT sends one. Pay customs opens CTT's portal, or
-    the carrier's payment page its notice linked; without one, the message
-    says to pay through the carrier's official site or app.
+    except on a device that its Live Activity or notification of the parcel
+    told of the hold that day, which says so itself (not where a muted
+    status held that news); and a reminder at the start time 2 days before
+    its last day to pay, as CTT sends one. Pay customs opens CTT's portal,
+    or the parcel's details, where the carrier's payment page from its
+    notice is: its token stays off the phones (see :mod:`.buttons`). Without
+    one, the message says to pay through the carrier's official site or app.
 When
     Outside quiet hours: what they hold goes as they end, while it still
     holds, and a moment missed while Home Assistant was down goes when it's
     back, that day. The start time is the end of quiet hours when they end
-    later. Never for a muted shop's or carrier's parcel, an archived one,
-    while phone notifications are off, or with the hub option off ("Remind
-    of pickups and customs", on by default).
+    later. What's due waits for the devices' own news of the moment: it goes
+    SETTLE_WAIT after its moment, once the notifier told the devices of the
+    parcels as they are. Never for a muted shop's or carrier's parcel, an
+    archived one, while phone notifications are off, or with the hub option
+    off ("Remind of pickups and customs", on by default).
+One alert
+    A reminder goes quietly to a device that heard an alert from Parcels in
+    the last 2 minutes, as from its parcel's own news, the heads-up or
+    another reminder of the moment (see "One alert at a time" in
+    :mod:`.notifier`). "Last day to collect" keeps its level unless its
+    parcel's own notification or activity told the device that day, so
+    that it otherwise breaks through a Focus.
 Who
     The devices that get phone notifications; a private parcel's, its
     owners' only.
 Once a day
-    A parcel gets at most one reminder of each kind a day: a customs hold
-    learned of on the day of its reminder, or after quiet hours that end
-    before the start time, gets one "Pay customs".
+    A parcel gets at most one reminder of each kind a day saying the same:
+    a customs hold learned of on the day of its reminder, or after quiet
+    hours that end before the start time, gets one "Pay customs".
 Taken off
     A parcel's reminder replaces the one before it (one tag a parcel and
     kind), and leaves the phones once the parcel was collected, left its
-    point, was paid for, muted, archived or removed.
+    point, was paid for, muted, archived or removed. One whose point, last
+    day or amount changed leaves at once, and its new one comes if its
+    moment holds, also that day. Unmuted, a parcel's reminder of the day
+    doesn't come back: its next one comes at its own moment.
 
 What was sent, and where, is kept with the engine data, without names.
 """
@@ -44,6 +58,7 @@ import asyncio
 from collections.abc import Coroutine, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+import hashlib
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Final
@@ -83,6 +98,9 @@ CUSTOMS_TAG: Final = "parcels-customs-"
 PICKUP_ICON: Final = "mdi:package-variant-closed-check"
 CUSTOMS_ICON: Final = "mdi:cash-clock"
 DEBOUNCE_COOLDOWN = 10.0
+# What's due goes this long after its moment, and after the devices were told
+# of the parcels: after their own news, and quietly where that alerted.
+SETTLE_WAIT: Final = timedelta(seconds=DEBOUNCE_COOLDOWN)
 # A customs reminder this long before the last day to pay (CTT's).
 CUSTOMS_REMIND_DAYS: Final = 2
 # A hold learned of later than this gets no notice of its own, only its
@@ -107,7 +125,17 @@ class _Due:
     until: datetime
     title: str
     message: str
+    # What it says, as a digest: a change replaces it (see _signature).
+    said: str
     urgent: bool = False
+    # It tells the parcel's news as Parcels learns of it: a device that the
+    # parcel's own notification or activity told of it that day doesn't get it.
+    news: bool = False
+
+
+def _signature(*parts: object) -> str:
+    """Return a short digest of what a reminder tells, to see it change."""
+    return hashlib.sha256(repr(parts).encode()).hexdigest()[:8]
 
 
 def _name(parcel: Parcel) -> str:
@@ -186,20 +214,27 @@ def _payload(
     return {"title": title, "message": message, "data": data}
 
 
-def _sanitize(raw: Any) -> dict[str, Any]:
-    """Return the stored reminders, without damaged ones."""
+def _sanitize(raw: Any, today: date) -> dict[str, Any]:
+    """Return the stored reminders, without damaged ones.
+
+    A day sent after today can't be: it's dropped, as it would never be
+    forgotten.
+    """
     sent: dict[str, str] = {}
     shown: dict[str, dict[str, str]] = {}
+    said: dict[str, str] = {}
     if not isinstance(raw, Mapping):
-        return {"sent": sent, "shown": shown}
+        return {"sent": sent, "shown": shown, "said": said}
     stored_sent = raw.get("sent")
     if isinstance(stored_sent, Mapping):
         for key, day in stored_sent.items():
             if isinstance(key, str) and isinstance(day, str):
                 try:
-                    sent[key] = date.fromisoformat(day).isoformat()
+                    when = date.fromisoformat(day)
                 except ValueError:
                     continue
+                if when <= today:
+                    sent[key] = when.isoformat()
     stored_shown = raw.get("shown")
     if isinstance(stored_shown, Mapping):
         for tag, devices in stored_shown.items():
@@ -213,7 +248,14 @@ def _sanitize(raw: Any) -> dict[str, Any]:
                 }
                 if kept:
                     shown[tag] = kept
-    return {"sent": sent, "shown": shown}
+    stored_said = raw.get("said")
+    if isinstance(stored_said, Mapping):
+        said = {
+            tag: digest
+            for tag, digest in stored_said.items()
+            if isinstance(tag, str) and isinstance(digest, str) and len(digest) == 8
+        }
+    return {"sent": sent, "shown": shown, "said": said}
 
 
 def _short(parcel_id: str) -> str:
@@ -230,7 +272,7 @@ class DeadlineReminders:
         self.hass = hass
         self.entry = entry
         self._engine = engine
-        self._state: dict[str, Any] = {"sent": {}, "shown": {}}
+        self._state: dict[str, Any] = {"sent": {}, "shown": {}, "said": {}}
         self._saved: str | None = None
         self._lock = asyncio.Lock()
         self._debouncer: Debouncer[Coroutine[Any, Any, None]] | None = None
@@ -244,7 +286,7 @@ class DeadlineReminders:
         """Return what was sent and where, kept JSON-safe in the engine data."""
         engine = self._engine.data.engine
         if engine.get(STATE_KEY) is not self._state:
-            self._state = _sanitize(engine.get(STATE_KEY))
+            self._state = _sanitize(engine.get(STATE_KEY), dt_util.now().date())
             engine[STATE_KEY] = self._state
             if self._saved is None:
                 self._saved = json.dumps(self._state, sort_keys=True)
@@ -349,40 +391,52 @@ class DeadlineReminders:
         today = local_date(now)
         self._forget(today)
         muting = notifier.muting()
-        wanted: set[str] = set()
+        wanted: dict[str, str] = {}
         due: list[tuple[Parcel, _Due]] = []
         wakes: list[datetime] = []
+        day = today.isoformat()
         with one_day():
             for parcel in self._engine.data.parcels.values():
                 if parcel.archived is not None or muting.mutes(parcel.state):
                     continue
-                wanted.update(self._tags(parcel))
                 for item in self._items(parcel, today, notifier):
+                    wanted[item.tag] = item.said
                     if item.key in data["sent"] or now >= item.until:
                         continue
                     if now < item.at:
                         wakes.append(item.at)
                     else:
                         due.append((parcel, item))
-        for tag in [tag for tag in data["shown"] if tag not in wanted]:
-            await self._async_take_off(tag)
+        for tag in list(data["shown"]):
+            if tag not in wanted or data["said"].get(tag, wanted[tag]) != wanted[tag]:
+                await self._async_take_off(tag)
+        for tag in [tag for tag in data["said"] if tag not in wanted]:
+            del data["said"][tag]
         if due and self.enabled and notifier.live_activities_enabled:
+            # The devices hear their own news of the moment first.
+            waits = [
+                item.at + SETTLE_WAIT for _, item in due if now < item.at + SETTLE_WAIT
+            ]
+            if not notifier.settled:
+                waits.append(now + SETTLE_WAIT)
             if notifier.quiet_now():
                 wakes.append(notifier.notification_window(today)[0])
                 if wakes[-1] <= now:
                     wakes[-1] = notifier.notification_window(today + timedelta(1))[0]
+            elif waits:
+                wakes.append(max(waits))
             else:
                 phones = notifier.phone_recipients()
-                day = today.isoformat()
-                done = [key for key, sent in data["sent"].items() if sent == day]
                 for parcel, item in due:
-                    if any(key.startswith(f"{item.group}:") for key in done):
-                        # One of this parcel's reminders of this kind went
-                        # today: this one says nothing new.
+                    if data["said"].get(item.tag) == item.said and any(
+                        key.startswith(f"{item.group}:") and sent == day
+                        for key, sent in data["sent"].items()
+                    ):
+                        # This parcel's phones heard the same today.
                         data["sent"][item.key] = day
                         continue
                     if await self._async_send(parcel, item, phones, today):
-                        done.append(item.key)
+                        data["said"][item.tag] = item.said
         future = [moment for moment in wakes if moment > now]
         # A new day brings new moments.
         future.append(
@@ -414,16 +468,6 @@ class DeadlineReminders:
         )
         return at, notifier.notification_window(day)[1]
 
-    def _tags(self, parcel: Parcel) -> set[str]:
-        """Return the tags of the reminders a parcel's state still bears out."""
-        state = parcel.state
-        tags: set[str] = set()
-        if waiting(state) and last_day(state, self._engine.workdays) is not None:
-            tags.add(f"{PICKUP_TAG}{_short(parcel.id)}")
-        if asks_payment(state):
-            tags.add(f"{CUSTOMS_TAG}{_short(parcel.id)}")
-        return tags
-
     def _items(self, parcel: Parcel, today: date, notifier: Notifier) -> Iterator[_Due]:
         """Yield the reminders a parcel has, today or later."""
         state = parcel.state
@@ -432,11 +476,14 @@ class DeadlineReminders:
             tag = f"{PICKUP_TAG}{_short(parcel.id)}"
             group = f"pickup:{parcel.id}"
             message = pickup_message(parcel, last, today)
+            said = _signature(
+                last.day.isoformat(), _place(state.pickup_point), bring_id(state)
+            )
             evening = last.day - timedelta(days=1)
             if evening >= today:
                 at, until = self._evening(notifier, evening)
                 yield _Due(
-                    f"{group}:{last.day.isoformat()}:evening",
+                    f"{group}:{last.day.isoformat()}:{said}:evening",
                     group,
                     evening,
                     tag,
@@ -445,11 +492,12 @@ class DeadlineReminders:
                     until,
                     "Collect by tomorrow",
                     message,
+                    said,
                 )
             if last.day >= today:
                 at, until = self._morning(notifier, last.day)
                 yield _Due(
-                    f"{group}:{last.day.isoformat()}:morning",
+                    f"{group}:{last.day.isoformat()}:{said}:morning",
                     group,
                     last.day,
                     tag,
@@ -458,6 +506,7 @@ class DeadlineReminders:
                     until,
                     "Last day to collect",
                     message,
+                    said,
                     urgent=True,
                 )
         if asks_payment(state):
@@ -465,10 +514,17 @@ class DeadlineReminders:
             group = f"customs:{parcel.id}"
             due = pay_by(state)
             message = customs_message(parcel, due, today)
+            customs = state.customs
+            said = _signature(
+                due.day.isoformat() if due else None,
+                customs.amount if customs else None,
+                customs.currency if customs else None,
+                customs_payment_url(state) is not None,
+            )
             began = state.status_time
-            if began is not None and not notifier.on_board(parcel.id):
+            if began is not None:
                 yield _Due(
-                    f"{group}:{began.isoformat()}:notice",
+                    f"{group}:{began.isoformat()}:{said}:notice",
                     group,
                     local_date(began),
                     tag,
@@ -477,13 +533,17 @@ class DeadlineReminders:
                     began + timedelta(days=CUSTOMS_NOTICE_DAYS),
                     "Pay customs",
                     message,
+                    said,
+                    # A device that today's activities or notifications told
+                    # of the hold has heard it.
+                    news=True,
                 )
             if due is not None:
                 day = due.day - timedelta(days=CUSTOMS_REMIND_DAYS)
                 if day >= today:
                     at, until = self._morning(notifier, day)
                     yield _Due(
-                        f"{group}:{due.day.isoformat()}:reminder",
+                        f"{group}:{due.day.isoformat()}:{said}:reminder",
                         group,
                         day,
                         tag,
@@ -492,6 +552,7 @@ class DeadlineReminders:
                         until,
                         "Pay customs",
                         message,
+                        said,
                     )
 
     async def _async_send(
@@ -499,7 +560,11 @@ class DeadlineReminders:
     ) -> bool:
         """Send a parcel's reminder to the devices that may show it.
 
-        Return True when a device got it.
+        Return True when it's done: a device got it, or the parcel's own news
+        told every device of a notice. It goes quietly to a device that heard
+        an alert from Parcels a moment ago; a time-sensitive one only where
+        its parcel's own notification or activity told the device that day,
+        so that it otherwise still breaks through a Focus.
         """
         notifier = self._notifier
         if notifier is None:
@@ -511,9 +576,13 @@ class DeadlineReminders:
         icon = PICKUP_ICON if item.offer == "pickup" else CUSTOMS_ICON
         data = self._data
         shown = data["shown"].setdefault(item.tag, {})
-        sent = False
+        sent = told = False
         for device in phones:
             if parcel.private and device.persons.isdisjoint(owners):
+                continue
+            heard = notifier.told_of(device.device_id, parcel)
+            if item.news and heard:
+                told = True
                 continue
             actions = notifier.buttons(offer, device)
             payload = _payload(
@@ -526,19 +595,28 @@ class DeadlineReminders:
                 actions=actions,
                 urgent=item.urgent,
             )
-            if await notifier.async_notify(device.service, device.kind, payload):
+            if await notifier.async_notify(
+                device.service,
+                device.kind,
+                payload,
+                gentle=not item.urgent or heard,
+            ):
                 shown[device.service] = device.kind.value
                 sent = True
             else:
                 notifier.forget_buttons(actions)
         if not shown:
             del data["shown"][item.tag]
-        if sent:
+        if sent or told:
             data["sent"][item.key] = today.isoformat()
-        return sent
+        return sent or told
 
     async def _async_take_off(self, tag: str) -> None:
-        """Take a parcel's reminder off the devices it went to."""
+        """Take a parcel's reminder off the devices it went to.
+
+        What it said stays known while the parcel still has reminders, so
+        that its new one, saying something else, may come that day.
+        """
         notifier = self._notifier
         devices = self._data["shown"].pop(tag, {})
         if notifier is None:

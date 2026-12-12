@@ -120,6 +120,38 @@ def typical(day: date) -> LastDay:
             typical(date(2026, 12, 19)),
         ),
         ("correos", "Citypaq Exemplo", S.READY_FOR_PICKUP, typical(date(2026, 12, 9))),
+        # Lockers by their other names keep a parcel as lockers do.
+        (
+            "dpd",
+            "DPD Pickup Station Exemplo",
+            S.READY_FOR_PICKUP,
+            typical(date(2026, 12, 7)),
+        ),
+        (
+            "dpd",
+            "Pakketautomaten Exemplo",
+            S.READY_FOR_PICKUP,
+            typical(date(2026, 12, 7)),
+        ),
+        (
+            "dpd",
+            "Consigne Pickup Exemplo",
+            S.READY_FOR_PICKUP,
+            typical(date(2026, 12, 7)),
+        ),
+        ("dpd", "Pakketkluis Exemplo", S.READY_FOR_PICKUP, typical(date(2026, 12, 7))),
+        (
+            "dpd",
+            "Casiers Pickup Exemplo",
+            S.READY_FOR_PICKUP,
+            typical(date(2026, 12, 7)),
+        ),
+        (
+            "correos",
+            "Taquillas Correos Exemplo",
+            S.READY_FOR_PICKUP,
+            typical(date(2026, 12, 9)),
+        ),
         # Without the point's name, the earlier of CTT's counter and locker.
         ("ctt", None, S.READY_FOR_PICKUP, typical(date(2026, 12, 9))),
         # Not documented: GLS Portugal's lockers, UPS, Vinted Go, SEUR's shops.
@@ -167,6 +199,18 @@ def test_the_emails_day_wins() -> None:
         ("ctt", "Loja CTT Avenidas Novas", S.READY_FOR_PICKUP, date(2026, 12, 11)),
         ("amazon", "Papelaria Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 18)),
         ("amazon", None, S.READY_FOR_PICKUP, date(2026, 12, 7)),
+        # Amazon's own points by their kind, as its e-mails name them.
+        ("amazon", "Amazon Locker - Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 7)),
+        (
+            "amazon",
+            "Amazon Counter \u2013 Example Store",
+            S.READY_FOR_PICKUP,
+            date(2026, 12, 11),
+        ),
+        # Another carrier's point keeps it for the carrier's time, if shorter.
+        ("correos", "Citypaq Mercado Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 9)),
+        ("inpost", "Cacifo InPost LIS01M", S.READY_FOR_PICKUP, date(2026, 12, 9)),
+        ("gls", "GLS ParcelShop Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 11)),
         # A missed delivery taken to a CTT shop follows CTT's own time.
         ("ctt", "Loja CTT Avenidas Novas", S.ATTEMPTED, date(2026, 12, 15)),
     ],
@@ -244,9 +288,23 @@ def test_bring_id(carrier: str, point: str, expected: bool) -> None:
             "Papelaria Exemplo, Rua Exemplo 12",
             "https://www.google.com/maps/search/?api=1&query=Papelaria%20Exemplo%2C%20Rua%20Exemplo%2012",
         ),
-        # A name alone isn't an address.
+        (
+            "Punto DHL Exemplo, Via Roma 10, 00184 Roma",
+            "https://www.google.com/maps/search/?api=1&query="
+            "Punto%20DHL%20Exemplo%2C%20Via%20Roma%2010%2C%2000184%20Roma",
+        ),
+        (
+            "DPD Pickup Shop Exemplo, SW1A 1AA London",
+            "https://www.google.com/maps/search/?api=1&query="
+            "DPD%20Pickup%20Shop%20Exemplo%2C%20SW1A%201AA%20London",
+        ),
+        # A name alone isn't an address, nor is a shop's or a locker's number.
         ("Cacifo InPost LIS01M", None),
         ("Loja CTT Avenidas Novas", None),
+        ("Loja 12345", None),
+        ("Pickup PT12345", None),
+        ("Recolha via app 24h", None),
+        ("Locker IS123AB", None),
         (None, None),
     ],
 )

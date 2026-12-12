@@ -341,6 +341,10 @@ _GRAPH_ID_RE: Final = re.compile(r"[A-Za-z0-9+/=_-]{16,512}")
 _ADDRESS_RE: Final = re.compile(r"[^@\s/?#&=]+@[^@\s/?#&=]+\.[A-Za-z]{2,}")
 
 
+# Spaces or control characters inside a link, as a header injected into it.
+_UNSAFE_URL_RE: Final = re.compile(r"[\s\x00-\x1f\x7f]")
+
+
 def _host(url: str) -> str | None:
     """Return a link's host when it's plain https, without a user or a port."""
     try:
@@ -511,8 +515,9 @@ def customs_payment_url(state: ParcelState) -> str | None:
     if state.carrier in _CTT_CARRIERS:
         return CTT_CUSTOMS_PORTAL
     hosts = PAYMENT_HOSTS.get(state.carrier or "", frozenset())
-    if customs.url and _host(customs.url) in hosts:
-        return customs.url
+    url = customs.url
+    if url and not _UNSAFE_URL_RE.search(url) and _host(url) in hosts:
+        return url
     return None
 
 

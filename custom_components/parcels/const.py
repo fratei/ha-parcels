@@ -376,3 +376,6 @@ REASON_AI_TIMEOUT: Final = "ai_timeout"
 REASON_AI_REJECTED: Final = "ai_rejected"
 # The local AI found details a parser missed in an e-mail it read.
 REASON_AI_FILL: Final = "ai_fill"
+# A carrier that says it never asks for payment online asked to pay (GLS):
+# it may be a scam.
+REASON_PAYMENT_REQUEST: Final = "payment_request"

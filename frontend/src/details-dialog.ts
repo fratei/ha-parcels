@@ -88,7 +88,7 @@ import { RETURN_ICON, returnState, returnsOfParcel } from "./returns.ts";
 import { isActiveStatus, statusColor } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, dialogStyles } from "./styles.ts";
-import { canShare, customsText, notReceivedText, payThroughText, shareText } from "./share.ts";
+import { canShare, customsText, notReceivedText, payThroughText, shareText, spelledOut } from "./share.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type {
   CustomerReturn,
@@ -1550,6 +1550,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                 type="button"
                 class="link-btn"
                 data-show-code
+                data-mode="code"
                 @click=${this._showCode}
               >
                 ${STRINGS.showCode}
@@ -1573,7 +1574,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const collectBy = collectByFact(parcel, this.locale);
     return html`<div class="counter">
       <p class="hint">${STRINGS.pickupCode}</p>
-      <p class="counter-code" data-counter-code>${code ?? ""}</p>
+      <p class="counter-code" data-counter-code>
+        <span aria-hidden="true">${code ?? ""}</span><span class="sr-only">${spelledOut(code ?? "")}</span>
+      </p>
       ${place ? html`<p>${place}</p>` : nothing}
       ${collectBy ? html`<p class="hint">${STRINGS.collectBy} ${collectBy}</p>` : nothing}
       <p class="hint">${STRINGS.counterHint}${parcel.bring_id ? ` ${STRINGS.bringId}` : ""}</p>
@@ -2208,7 +2211,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._mode = mode;
     this._error = null;
     this._formError = null;
-    void this.focusAfterRender(mode === "archive" ? "[data-cancel]" : "[data-first], [data-cancel]");
+    // The view's first field or its main action, as Share; else Cancel or Done.
+    void this.focusAfterRender(mode === "archive" ? "[data-cancel]" : "[data-first]", "[data-cancel]");
   }
 
   private _backToView(): void {

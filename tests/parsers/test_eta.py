@@ -1287,3 +1287,110 @@ def test_next_attempt_too_far_ahead(tz: ZoneInfo) -> None:
 def test_find_pay_by(text: str, lang: str, expected: date | None, tz: ZoneInfo) -> None:
     """A deadline to pay counts; one to collect, in its own sentence, doesn't."""
     assert find_pay_by(text, REF, tz, lang) == expected
+
+
+# Tuesday 1 December 2026.
+DEC1 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+DEC5 = date(2026, 12, 5)
+DEC9 = date(2026, 12, 9)
+
+
+@pytest.mark.parametrize(
+    ("text", "lang", "pay", "collect"),
+    [
+        ("Collect by 9 December. Pay by 5 December.", "en", DEC5, DEC9),
+        ("Pay by 5 December. Collect by 9 December.", "en", DEC5, DEC9),
+        (
+            "Collect it by 9 December and pay the duties by 5 December.",
+            "en",
+            DEC5,
+            DEC9,
+        ),
+        ("Levante até 9 de dezembro e pague até 5 de dezembro.", "pt", DEC5, DEC9),
+        (
+            "Recógelo antes del 9 de diciembre y paga antes del 5 de diciembre.",
+            "es",
+            DEC5,
+            DEC9,
+        ),
+        (
+            "Holen Sie die Sendung bis zum 09.12. ab und bezahlen Sie bis zum 05.12.",
+            "de",
+            DEC5,
+            DEC9,
+        ),
+        ("Abholung bis 09.12. Zahlung bis 05.12.", "de", DEC5, DEC9),
+        (
+            "Retirez le colis avant le 9 décembre et payez avant le 5 décembre.",
+            "fr",
+            DEC5,
+            DEC9,
+        ),
+        (
+            "Ritira il pacco entro il 9 dicembre e paga entro il 5 dicembre.",
+            "it",
+            DEC5,
+            DEC9,
+        ),
+        (
+            "Haal het pakket op vóór 9 december en betaal vóór 5 december.",
+            "nl",
+            DEC5,
+            DEC9,
+        ),
+        # Table cells, under their headings.
+        (
+            "Data limite de pagamento\n05/12/2026\nPrazo de levantamento\n09/12/2026",
+            "pt",
+            DEC5,
+            DEC9,
+        ),
+        ("Abholfrist\n09.12.2026\nZahlungsfrist\n05.12.2026", "de", DEC5, DEC9),
+        # A range ends on its last day.
+        ("Abholbar vom 03.12. bis 09.12., Zahlung bis 05.12.", "de", DEC5, DEC9),
+        ("Zahlbar vom 02.12. bis 05.12.", "de", DEC5, None),
+        # Collecting after paying: the day is to collect.
+        ("Retrait jusqu'au 09/12/2026 après paiement.", "fr", None, DEC9),
+        ("Levantamento até 09/12/2026 após pagamento.", "pt", None, DEC9),
+        # A delivery after paying gives no day to pay.
+        ("Pay now and we'll deliver by 9 December.", "en", None, None),
+        ("Pague agora e entregamos até 9 de dezembro.", "pt", None, None),
+        (
+            "Assim que o pagamento for confirmado, entregamos o envio no prazo de "
+            "1 a 2 dias úteis.",
+            "pt",
+            None,
+            None,
+        ),
+        (
+            "Nach Zahlungseingang stellen wir die Sendung innerhalb von 1-2 "
+            "Werktagen zu.",
+            "de",
+            None,
+            None,
+        ),
+        # Labels of the day to pay.
+        (
+            "Prazo de pagamento: 05/12/2026. Depois desta data, o envio é "
+            "devolvido ao remetente.",
+            "pt",
+            DEC5,
+            None,
+        ),
+        ("Payment due date: 5 December 2026.", "en", DEC5, None),
+        ("Vencimiento del pago: 05/12/2026.", "es", DEC5, None),
+        ("Zahlungsfrist: 05.12.2026.", "de", DEC5, None),
+        ("Échéance de paiement : 05/12/2026.", "fr", DEC5, None),
+        ("Scadenza del pagamento: 05/12/2026.", "it", DEC5, None),
+        ("Uiterste betaaldatum: 05-12-2026.", "nl", DEC5, None),
+    ],
+)
+def test_each_deadline_has_its_own_purpose(
+    text: str, lang: str, pay: date | None, collect: date | None, tz: ZoneInfo
+) -> None:
+    """A date goes with its own deadline word: to pay, or to collect.
+
+    Not with the next sentence's, nor with paying that a delivery follows.
+    """
+    assert find_pay_by(text, DEC1, tz, lang) == pay
+    assert find_collect_by(text, DEC1, tz, lang, pickup=True) == collect

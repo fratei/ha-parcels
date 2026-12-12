@@ -604,6 +604,39 @@ describe("review actions", () => {
     assert.match(actions({ ...ITEM, suggestion: amazon }), /> Accept </);
   });
 
+  test("a payment request the carrier never sends online warns of a scam, with Dismiss first", () => {
+    const gls: ReviewItem = {
+      ...ITEM,
+      sender: "noreply@gls-portugal.pt",
+      sender_domain: "gls-portugal.pt",
+      sender_org: "gls-portugal.pt",
+      reason: "payment_request",
+      known_sender: true,
+      suggestion: {
+        ...SUGGESTION,
+        kind: "unknown",
+        merchant: null,
+        carrier: "gls",
+        tracking_numbers: ["620853017469"],
+        order_numbers: [],
+      },
+    };
+    const card = new ParcelsReviewCard() as unknown as {
+      _renderReviewItem(item: ReviewItem, index: number): TemplateResult;
+    };
+    const html = renderText(card._renderReviewItem(gls, 0));
+    assert.match(html, /Reason: A payment request from a carrier that never asks for payment online/);
+    assert.match(
+      html,
+      /data-payment-request>.*<strong class="block">This may be a scam<\/strong> GLS says it never asks for payment online\. Don't pay through this e-mail: check with GLS on its own site or app\./,
+    );
+    assert.doesNotMatch(html, /Held at customs/);
+    const buttons = actions(gls);
+    assert.match(buttons, /class="btn" aria-disabled="false"> Accept </);
+    assert.match(buttons, /class="btn primary" aria-describedby="dismiss-hint-review-1"[^>]*> Dismiss </);
+    assert.doesNotMatch(renderText(card._renderReviewItem(ITEM, 0)), /data-payment-request/);
+  });
+
   test("ignored senders can be read again from Filtered", () => {
     const card = new ParcelsReviewCard() as unknown as ActionsHost;
     card._snapshots.snapshot = normalizeSnapshot({

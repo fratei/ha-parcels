@@ -285,6 +285,11 @@ export const STRINGS = {
   unverifiedSender: "Unverified sender",
   unverifiedSenderHint:
     "This e-mail didn't pass the sender checks (DKIM/DMARC). Make sure it's genuine before you accept it.",
+  paymentRequest: "This may be a scam",
+  paymentRequestHint:
+    "{carrier} says it never asks for payment online. Don't pay through this e-mail: check with {carrier} on its own site or app. Accept adds only its tracking number, never a customs hold.",
+  paymentRequestHintAny:
+    "The carrier says it never asks for payment online. Don't pay through this e-mail: check with the carrier on its own site or app. Accept adds only its tracking number, never a customs hold.",
   aiSuggestionLabel: "read by the local AI",
   suggestion: "Suggestion",
   noSuggestion: "No suggestion. Use Edit to enter the details yourself.",
@@ -712,6 +717,7 @@ export const REASON_LABELS: Readonly<Record<string, string>> = {
   ai_timeout: "The local AI took too long on this e-mail",
   ai_rejected: "The local AI's answer didn't pass the checks",
   restored: "Moved back from Filtered",
+  payment_request: "A payment request from a carrier that never asks for payment online",
 };
 
 /** What each failed check on an AI answer means, as docs/ai-benchmark.md explains it. */

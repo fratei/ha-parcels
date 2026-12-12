@@ -175,7 +175,12 @@ One alert at a time
     activity that starts, as none can be quiet; a start still alerts after
     another alert. The doorstep's notifications come quietly
     to a device that heard an alert from Parcels in the last 2 minutes (see
-    :mod:`.doorstep`). Whether a push alerts is decided one push at a time
+    :mod:`.doorstep`), and so do the heads-up and the reminders of last days
+    (see :mod:`.notices` and :mod:`.deadlines`): at the heads-up time a
+    device hears one alert, and a reminder that comes with its parcel's own
+    news comes after it, quietly. "Last day to collect" keeps its level
+    unless its parcel's own news or activity told the device that day.
+    Whether a push alerts is decided one push at a time
     for each device, so that several parts sending at once alert it once.
     Quietly is passive on iOS and not time-sensitive. On Android it's on the
     "Parcels (quiet)" channel, of low importance, which shows it without a
@@ -1044,10 +1049,15 @@ def amount_text(amount: str | None, currency: str | None) -> str | None:
 def _customs_text(
     state: ParcelState, today: date, day_text: Callable[[date, date], str]
 ) -> str:
-    """Return "Pay customs by Mon 7 Dec · €6.75" for a parcel held until paid."""
+    """Return "Pay customs by Mon 7 Dec · €6.75" for a parcel held until paid.
+
+    A typical last day to pay, as CTT's when its notice gave none, says so.
+    """
     text = "Pay customs"
     if (due := pay_by(state)) is not None:
         text += f" by {day_text(due.day, today)}"
+        if due.typical:
+            text += " (typical)"
     customs = state.customs
     if customs is not None and (
         amount := amount_text(customs.amount, customs.currency)
@@ -2525,10 +2535,21 @@ class Notifier:
         """Return a day's start time and cut-off of Live Activities, as UTC."""
         return _window(day, _Options.from_entry(self.entry))
 
-    def on_board(self, parcel_id: str) -> bool:
-        """Return True when today's activities and notifications show a parcel."""
+    def told_of(self, device_id: str, parcel: Parcel) -> bool:
+        """Return True when a device was told of a parcel's news today.
+
+        By its notification of the parcel, or one of its Live Activities,
+        showing the parcel's status as it is. Not when a muted status held
+        that news from the device.
+        """
         day = self._data["days"].get(dt_util.now().date().isoformat())
-        return day is not None and parcel_id in day["board"]
+        if day is None:
+            return False
+        state = parcel.state
+        return (
+            day["notified"].get(device_id, {}).get(parcel.id) == state.status.value
+            or day["told"].get(device_id, {}).get(parcel.id) == state.news_status.value
+        )
 
     def item_names(self) -> bool:
         """Return True when notifications may name a parcel's items."""

@@ -116,6 +116,9 @@ const TABS: readonly Tab[] = ["review", "filtered"];
 /** Kinds that can't be accepted as a parcel; offered only when the suggestion has them. */
 const UNACCEPTABLE_KINDS = new Set(["not_parcel", "unknown"]);
 
+/** Why an e-mail asking for a payment the carrier never asks for online waits here. */
+const PAYMENT_REQUEST = "payment_request";
+
 const EXPECTED_FORMAT: Intl.DateTimeFormatOptions = {
   weekday: "short",
   day: "numeric",
@@ -1112,12 +1115,27 @@ export class ParcelsReviewCard extends ParcelsCardBase {
                 : STRINGS.unverifiedSenderHint}
             </span>
           </div>`}
+      ${item.reason === PAYMENT_REQUEST ? this._renderPaymentRequest(item) : nothing}
       ${item.checks ? this._renderChecks(item.checks) : nothing}
       ${item.errors.length ? this._renderFailedChecks(item.errors) : nothing}
       ${item.notes.length ? this._renderNotes(item.notes) : nothing}
       ${editing ? this._renderEditForm(item, busy) : this._renderSuggestion(item.suggestion)}
       ${this._renderError(item.id)} ${editing ? nothing : this._renderReviewActions(item, busy)}
     </article>`;
+  }
+
+  /** A payment request from a carrier that never asks for payment online: maybe a scam. */
+  private _renderPaymentRequest(item: ReviewItem): TemplateResult {
+    const carrier = item.suggestion
+      ? carrierLabel({ carrier: item.suggestion.carrier, carrier_name: null })
+      : null;
+    return html`<div class="alert warning" data-payment-request>
+      <ha-icon icon="mdi:shield-alert-outline" aria-hidden="true"></ha-icon>
+      <span class="grow">
+        <strong class="block">${STRINGS.paymentRequest}</strong>
+        ${carrier ? fmt(STRINGS.paymentRequestHint, { carrier }) : STRINGS.paymentRequestHintAny}
+      </span>
+    </div>`;
   }
 
   /** How the sender checks went: the headers, the servers that wrote them and the results. */
@@ -1198,6 +1216,8 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     const disabled = busy ? "true" : "false";
     const domain = senderOrg(item);
     const accept = acceptable(item);
+    // Maybe a scam: Dismiss comes first.
+    const doubtful = item.reason === PAYMENT_REQUEST;
     // Only this e-mail can go: Parcels keeps reading a sender it knows, and
     // anyone can send from a free mail domain.
     const hint = item.known_sender
@@ -1210,7 +1230,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       ${accept
         ? html`<button
             type="button"
-            class="btn primary"
+            class=${doubtful ? "btn" : "btn primary"}
             aria-disabled=${disabled}
             @click=${() => this._accept(item)}
           >
@@ -1219,7 +1239,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
         : nothing}
       <button
         type="button"
-        class=${accept ? "btn" : "btn primary"}
+        class=${accept || doubtful ? "btn" : "btn primary"}
         data-edit
         aria-disabled=${disabled}
         @click=${() => this._startEdit(item)}
@@ -1228,7 +1248,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       </button>
       <button
         type="button"
-        class="btn"
+        class=${doubtful ? "btn primary" : "btn"}
         aria-describedby=${hint ? hintId : nothing}
         aria-disabled=${disabled}
         @click=${() => this._command(item.id, "review/dismiss", { review_id: item.id })}

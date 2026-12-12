@@ -520,7 +520,8 @@ api.parcel.app, which Parcels contacts itself with your API key.
   them, on the Parcels page, in its Live Activity and notifications and in
   the persistent notification. **Pay customs** opens the carrier's own
   payment page where Parcels knows it, and the phones are reminded 2 days
-  before the last day (see [Customs and import fees](#customs-and-import-fees)).
+  before the last day. A receipt or a notice that nothing is due asks for
+  nothing (see [Customs and import fees](#customs-and-import-fees)).
 - **A Parcels page** with a Monday-to-Sunday calendar of your deliveries and
   return pickups, the parcels that don't have a date yet, and the e-mails
   Parcels wasn't sure about, and a small **Today** card for any dashboard.
@@ -609,11 +610,15 @@ api.parcel.app, which Parcels contacts itself with your API key.
   address, such as those CTT warns of, never makes a customs hold or a
   link. Other carriers' holds say to pay through their official site or
   app. GLS never asks for payment online: an e-mail from GLS asking for
-  payment waits in **Needs review**, without an amount or a link. What's
-  due comes only from the carriers' e-mails, never from the local AI or a
+  payment waits in **Needs review**, saying it may be a scam, without an
+  amount or a link, and the local AI isn't asked about it. What's due
+  comes only from the carriers' e-mails, never from the local AI or a
   suggestion you accept. Parcels never opens the link. Only the people who
-  may see the parcel see it, on the Parcels page and as **Pay customs** on
-  their phones' notifications.
+  may see the parcel see it, on the Parcels page. DHL's and FedEx's pages
+  carry their notice's own token, which may open the duty invoice or
+  change the delivery, so it never goes to the phones: their **Pay
+  customs** button opens the parcel's details. CTT's portal, the same for
+  everyone, is the button's own link.
 - **Opening an e-mail.** **Open the e-mail**, on a row of a parcel's
   **E-mails**, links to the message in Gmail or Outlook.com on the web: the
   link holds the mailbox's address and the message's ID in it, never the
@@ -976,7 +981,8 @@ add a resource.
 
 - **Parcels week** (`custom:parcels-week-card`): a Monday-to-Sunday calendar
   with the week's deliveries. Each box has three lines: the shop; the carrier
-  with the time window, package count and PIN; and the items, such as
+  with the time window, package count and PIN, and "Pay customs" or "Held
+  at customs" when customs hold it; and the items, such as
   "3 items · Lamp, Bin, Mat". An item that the parcel's e-mails name in
   other words, as "Vela azul" for "Vela Exemplo - Azul", counts and shows
   once, by its longest title. A parcel from the Parcel app with no shop shows
@@ -1278,7 +1284,8 @@ A parcel's details also help with what its news asks of you:
   gives no time." when the carrier documents none; **Map**, when the point
   has an address; and "Bring an ID." at the counters that ask for one.
   **Show the code** shows its PIN or pickup code large, with the point's
-  name and the last day, to show at the counter or type at the locker.
+  name and the last day, to show at the counter or type at the locker;
+  screen readers read it one character at a time.
   Parcels draws no QR code or barcode: InPost and Correos document that
   theirs exist, not what they hold, so one drawn from the code might not
   open the locker.
@@ -1886,6 +1893,10 @@ phones of the people to notify get one notification at the heads-up time,
   [quiet hours](#quiet-hours) start; none goes when nothing is expected
   tomorrow. About a single parcel, it has
   [buttons](#buttons-on-notifications).
+- It comes quietly to a phone that heard an alert from Parcels in the last
+  2 minutes, as the evening's
+  [reminders to collect](#reminders-to-collect-and-to-pay) at the same
+  time do: at the heads-up time, a phone hears one alert.
 - Private parcels count only on their owners' devices, and muted ones not
   at all. Tapping it opens the Parcels page.
 - `switch.parcels_live_activities` turns it off and on, with the other phone
@@ -1910,21 +1921,33 @@ With **Remind of pickups and customs** on, as it is unless you turn it off
   time gets none: its details say to collect it soon.
 - **Customs**: a parcel that customs hold until something is paid gets "Pay
   customs", as "Your AliExpress parcel waits at customs: €6.75 to pay by
-  Wed 8 Jul (typical).", within 2 days of the hold, unless that day's Live
-  Activities and notifications already show the parcel, which say so
-  themselves; and again at the start time 2 days before the last day to
-  pay, as CTT reminds you. Without a payment page, it says to pay through
-  the carrier's official site or app.
-- **Once a day**: a parcel gets at most one reminder of each kind a day, so
-  a hold learned of 2 days or less before its last day to pay gets one "Pay
-  customs".
+  Wed 8 Jul (typical).", within 2 days of the hold, except on a phone that
+  the parcel's Live Activity or notification told of the hold that day,
+  which says so itself; and again at the start time 2 days before the last
+  day to pay, as CTT reminds you. With problems muted (see
+  [Muted statuses](#muted-statuses)), iPads and Android phones aren't told
+  of the hold, so they get it. Without a payment page, it says to pay
+  through the carrier's official site or app.
+- **Once a day**: a parcel gets at most one reminder of each kind a day
+  saying the same, so a hold learned of 2 days or less before its last day
+  to pay gets one "Pay customs".
 - **When**: outside [quiet hours](#quiet-hours): what they hold goes as they
   end, while it still holds, except the evening reminder, which doesn't go
   when the heads-up time falls in them. The options don't allow that while
   the reminders are on; it can happen with options saved before 0.5.0 until
   you save them again. When quiet hours end after the start time, the
   morning reminders go as they end. A reminder missed while Home Assistant
-  was down goes when it's back, that day.
+  was down goes when it's back, that day. A reminder comes a few seconds
+  after its moment, after the parcels' own news of that moment.
+- **One alert**: a reminder comes quietly to a phone that heard an alert
+  from Parcels in the last 2 minutes, as from the
+  [heads-up](#heads-up-the-evening-before) or another reminder: at the
+  heads-up time a phone hears one alert. So a parcel ready on its last day,
+  or after the heads-up time the evening before, alerts once, with its news
+  or on an iPhone its Live Activity's start, and its reminder comes after
+  it, quietly. "Last day to collect" stays time-sensitive, and alerts, when
+  nothing told the phone of its parcel that day, so that it shows through a
+  Focus.
 - **Who**: the phones that get Parcels' notifications, as the other
   reminders; a private parcel's, its owners' only. Never for a muted shop's
   or carrier's parcel, an archived one, or while
@@ -1932,7 +1955,12 @@ With **Remind of pickups and customs** on, as it is unless you turn it off
   due then.
 - **Taken off**: a parcel's newer reminder replaces its earlier one, and its
   reminder leaves the phones once the parcel was collected, left its point,
-  was paid for, or was muted, archived or removed.
+  was paid for, or was muted, archived or removed. One whose point, last
+  day or amount changed leaves at once: as when a parcel moves to another
+  point, the new one comes at its own moment, that evening too if it's
+  still before quiet hours. A reminder muting took off doesn't come back
+  when the shop or carrier is unmuted: the parcel's next one comes at its
+  own moment.
 - They have [buttons](#buttons-on-notifications), and tapping one opens the
   parcel's details. The hub's diagnostics count the reminders sent
   (`deadline_reminders`).
@@ -2027,7 +2055,9 @@ start one quietly, and everything held then comes quietly. Time-sensitive
 news keeps its level, so each parcel out for delivery that quiet hours held
 alerts, and so does news of what happened after they ended, such as a parcel
 going out for delivery a minute later, and the answer to your own reply to a
-reminder.
+reminder. So does each "Last day to collect", except where its parcel's own
+news or Live Activity told the phone that day (see
+[One alert](#reminders-to-collect-and-to-pay)).
 
 On Android, what comes quietly comes on its own notification channel,
 **Parcels (quiet)**, of low importance: in the notification list, without a
@@ -2110,7 +2140,9 @@ tracking number keep their own buttons.
   **Muted shops** (see [Muted shops and carriers](#muted-shops-and-carriers));
   remove it there to unmute.
 - **Manage delivery**, **Track live**, **Open tracking**, **Open order** and
-  **Pay customs** open the carrier's or the shop's page.
+  **Pay customs** open the carrier's or the shop's page. DHL's and FedEx's
+  **Pay customs** opens the parcel's details instead, where their page is,
+  as its link carries the notice's own token; CTT's opens its portal.
 - **Delivered**, on the doorbell's question, marks the parcel delivered at
   the time of the ring, with **Undo** in its details; **Not yet** changes
   nothing (see [At the door](#at-the-door)).
@@ -2377,12 +2409,15 @@ the notice, as CTT counts them.
 | DHL eCommerce | 10 days | none documented |
 
 - **A locker** is a point whose name says so, such as "Cacifo", "Locky",
-  "Citypaq" or "Packstation"; any other point is a counter. Without the
-  point's name, the earlier of the carrier's two times counts, when it
-  documents both.
-- **Amazon's own times** count for a parcel Amazon sent to a point: 3 days
-  at an Amazon Hub Locker, 7 at a Hub Counter or a CTT counter, 5 at a CTT
-  locker and 14 at other points; 3 without the point's name.
+  "Citypaq", "Packstation", "Pickup Station", "Taquilla", "Casier",
+  "Consigne", "Armadietto", "Pakketautomaat" or "Pakketkluis"; any other
+  point is a counter. Without the point's name, the earlier of the
+  carrier's two times counts, when it documents both.
+- **Amazon's own times** count for a parcel Amazon sent to a point, by the
+  point's kind: 3 days at an Amazon locker, 7 at an Amazon counter or a
+  CTT counter, 5 at a CTT locker and 14 at other points; 3 without the
+  point's name. At another carrier's point, such as an InPost locker or a
+  GLS ParcelShop, the carrier's own time counts when it's shorter.
 - **No time documented**: UPS, FedEx, DHL Express, Paack, Vinted Go and the
   others document none for Portugal or Spain, and FedEx says each notice
   gives its own. Their parcels get no typical day and no reminder: their
@@ -2407,20 +2442,34 @@ parcel until you pay them.
 Parcels reads customs notices from the carriers' own e-mails, from CTT,
 CTT Expresso, DHL, UPS, FedEx and DPD:
 
-- **What's due**: the amount to pay, when the notice gives it (its total to
-  pay, never the goods' declared value), and the last day to pay, when it
-  gives one. Without one, a CTT or CTT Expresso parcel's is typical: 20
-  days from the notice, as CTT gives 20 days to clear a parcel from its
-  arrival in Portugal and may send the notice before that.
-- **Its own state**: the parcel says "Pay customs" on the Parcels page, and
-  "Pay customs by Mon 7 Dec · €6.75" in its Live Activity, its
-  notifications and the persistent notification; "Held at customs" when
-  the notice asks for nothing. Its next news, such as in transit once
-  paid, ends it.
+- **What's due**: the amount to pay, when the notice gives it: the first
+  amount after its label, as "Total a pagar: 6,75 € (IVA incluído
+  1,26 €)", or the notice's only one, never the VAT in it, the goods'
+  value, a weight or a count; a notice whose amounts are unclear gives
+  none. A notice can name the duties or import charges without the word
+  customs. The last day to pay, when the notice gives one, as "Pague até
+  …" or "Payment due date: …", also in a table, never a day to collect or
+  a delivery day. Without one, a CTT or CTT Expresso parcel's is typical:
+  20 days from the notice. CTT counts its 20 days from the parcel's
+  arrival in Portugal, and its notice may come before or after it, so the
+  real last day can differ: CTT's portal shows it.
+- **Paid, or nothing to pay**: a receipt, a notice that the shipper or the
+  seller paid (as with IOSS), or one that nothing is due, in any of the 7
+  languages, asks for nothing, and ends what an earlier notice of the hold
+  asked. So does a total of €0.00. Cash on delivery, paid to the driver,
+  is no customs charge.
+- **Its own state**: the parcel says "Pay customs" on the Parcels page,
+  also on the week's boxes, and "Pay customs by Mon 7 Dec · €6.75" in its
+  Live Activity, its notifications and the persistent notification, with
+  "(typical)" after a typical day; "Held at customs" when the notice asks
+  for nothing. Its next news, such as in transit once paid, ends it.
 - **Where to pay**: **Pay customs** opens CTT's clearance portal for CTT and
   CTT Expresso, and for DHL and FedEx the payment page their notice links,
-  when it's on the host they document for payments. Otherwise, as for UPS
-  and DPD, Parcels says to pay through the carrier's official site or app.
+  when it's on the host they document for payments and its words speak of
+  paying. On the phones, DHL's and FedEx's **Pay customs** opens the
+  parcel's details, where that page is: its token stays off the phones.
+  Otherwise, as for UPS and DPD, Parcels says to pay through the carrier's
+  official site or app.
 - **Reminders**: see [Reminders to collect and to pay](#reminders-to-collect-and-to-pay).
 
 Fake customs-fee messages are a common scam. CTT's notices send you to its
@@ -2428,8 +2477,9 @@ portal, and carry payment references only when you chose Multibanco or
 Payshop there; GLS never asks for payment online. Parcels reads a notice
 only from the carrier's own domain, verified by DKIM or DMARC, never links
 a look-alike address, and puts an e-mail from GLS asking for payment in
-**Needs review**, without an amount or a link (see
-[Privacy and safety](#privacy-and-safety)).
+**Needs review**, without an amount or a link, with a warning that it may
+be a scam and **Dismiss** first: **Accept** adds only its tracking number,
+never a customs hold (see [Privacy and safety](#privacy-and-safety)).
 
 ## Assist
 
@@ -4097,23 +4147,33 @@ actions:
   reminder that evening or day.
 - **No Pay customs link.** Parcels links only to CTT's portal, for CTT and
   CTT Expresso, and to the payment page of a DHL or FedEx notice on the
-  host they document. For other carriers, pay through their official site
-  or app, as the parcel's details say; never through a link in a text
-  message or an e-mail you aren't sure of (see
-  [Customs and import fees](#customs-and-import-fees)).
+  host they document, when its words speak of paying. For other carriers,
+  pay through their official site or app, as the parcel's details say;
+  never through a link in a text message or an e-mail you aren't sure of
+  (see [Customs and import fees](#customs-and-import-fees)). On the
+  phones, DHL's and FedEx's **Pay customs** opens the parcel's details,
+  where the link is.
 - **A GLS e-mail asking for customs fees waits in Needs review.** GLS says
   it never asks for payment online, so Parcels doesn't take such an e-mail
-  as a customs notice. Check with GLS through its own site before paying
-  anything.
+  as a customs notice: its reason says so, with a warning that it may be a
+  scam. Check with GLS through its own site before paying anything.
+  **Dismiss** removes it; **Accept** adds only its tracking number, and
+  the parcel's status stays as it is.
+- **A parcel says Pay customs, but it was paid.** A carrier's notice that
+  it was paid, or that nothing is due, ends the request; until one comes,
+  or other news of the parcel, it says Pay customs. Mark it delivered once
+  it arrives.
 - **No Open the e-mail link.** It shows on an e-mail's row to the mailbox's
   owner, or to administrators when the mailbox has none, for 120 days after
   Parcels read the e-mail. A mailbox removed from Parcels has none. An Outlook.com link may not open a message
   moved to another folder since Parcels read it: look for it in Outlook.
 - **A notification came without a sound or a banner.** It came with another:
   in the first 2 minutes after quiet hours end, what they held comes quietly
-  after a phone's first alert, and the doorbell's questions and the
-  nobody-home alerts come quietly within 2 minutes of another alert (see
-  [Quiet hours](#quiet-hours) and [Nobody home](#nobody-home)). It's in the
+  after a phone's first alert, and the doorbell's questions, the
+  nobody-home alerts, the heads-up and the reminders to collect and to pay
+  come quietly within 2 minutes of another alert (see
+  [Quiet hours](#quiet-hours), [Nobody home](#nobody-home) and
+  [Reminders to collect and to pay](#reminders-to-collect-and-to-pay)). It's in the
   phone's notification list; on Android, on the **Parcels (quiet)** channel.
   If those sound on an Android phone, lower that channel's importance in the
   phone's notification settings for the Home Assistant app: Parcels creates

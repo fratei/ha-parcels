@@ -68,6 +68,7 @@ from .const import (
     REASON_AI_FILL,
     REASON_AI_REJECTED,
     REASON_LOW_CONFIDENCE,
+    REASON_PAYMENT_REQUEST,
     REASON_RESTORED,
     REASON_UNKNOWN_FORMAT,
     REASON_UNKNOWN_SENDER,
@@ -177,6 +178,7 @@ from .parcelapp.sync import DATES_REPAIR_KEY, repair_parcel_dates
 from .parsers import (
     HELD_NOTES,
     NOTE_KNOWN_SENDER_UNPARSED,
+    NOTE_PAYMENT_REQUEST,
     is_refund,
     parse_message,
 )
@@ -472,6 +474,8 @@ def review_reason(verdict: SenderVerdict, result: ParseResult) -> str:
         return verdict.reason or "no_auth_header"
     if not verdict.known:
         return REASON_UNKNOWN_SENDER
+    if NOTE_PAYMENT_REQUEST in result.notes:
+        return REASON_PAYMENT_REQUEST
     if result.is_parcel:
         return REASON_LOW_CONFIDENCE
     return REASON_UNKNOWN_FORMAT

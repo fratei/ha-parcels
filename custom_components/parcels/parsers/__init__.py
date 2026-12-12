@@ -58,7 +58,8 @@ subject that asks for feedback, that the parcel has another status, as
 on its way or sent back, comes from its parser as that wait or status,
 below ``CONFIDENCE_APPLY``, with the ``kinds_differ`` note
 (``NOTE_KINDS_DIFFER``): it waits in Needs review, and the local AI is
-kept out too.
+kept out too. So does a payment request from a carrier that never asks
+for payment online, GLS, read as no kind (``NOTE_PAYMENT_REQUEST``).
 
 Last, ``add_details`` (``parsers.details``) adds what the e-mail says
 besides the status: the last day to collect a parcel at its pickup point,
@@ -89,7 +90,7 @@ from . import (
     tracking,
 )
 from .base import MailMessage, ParseResult, SenderVerdict
-from .carriers._common import NOTE_KINDS_DIFFER
+from .carriers._common import NOTE_KINDS_DIFFER, NOTE_PAYMENT_REQUEST
 from .codes import strip_codes
 from .details import add_details
 from .lang import fold
@@ -99,11 +100,15 @@ _LOGGER = logging.getLogger(__name__)
 
 NOTE_KNOWN_SENDER_UNPARSED = "known_sender_unparsed"
 # A reading held for Needs review, which the local AI isn't asked about: a
-# survey's, a carrier's receipt whose subject also gives a status, or a
-# carrier's e-mail that gainsays itself (NOTE_KINDS_DIFFER).
+# survey's, a carrier's receipt whose subject also gives a status, a
+# carrier's e-mail that gainsays itself (NOTE_KINDS_DIFFER), or a payment
+# request from a carrier that never asks for one online
+# (NOTE_PAYMENT_REQUEST).
 NOTE_SURVEY = "survey"
 NOTE_RECEIPT = "receipt"
-HELD_NOTES = frozenset({NOTE_SURVEY, NOTE_RECEIPT, NOTE_KINDS_DIFFER})
+HELD_NOTES = frozenset(
+    {NOTE_SURVEY, NOTE_RECEIPT, NOTE_KINDS_DIFFER, NOTE_PAYMENT_REQUEST}
+)
 NOT_PARCEL_CONFIDENCE = 0.9
 # Below CONFIDENCE_APPLY: an invoice's news goes to the AI or Needs review.
 INVOICE_CONFIDENCE = 0.6

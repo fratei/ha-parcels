@@ -351,14 +351,20 @@ def test_ignores_email_without_parcel_news(
 def test_a_gls_request_to_pay_is_no_customs_notice(
     load_eml: Loader, verdict_for: VerdictFor
 ) -> None:
-    """GLS never asks for payment online: its request waits in Needs review."""
+    """GLS never asks for payment online: its request waits in Needs review.
+
+    Only who sent it and the number count: no kind, day or customs.
+    """
     message = load_eml("carriers/gls_customs_pt.eml")
     result = parse_carrier(message, verdict_for(message), LISBON, "gls")
     assert result is not None
-    assert result.kind is MailKind.CUSTOMS
+    assert result.kind is MailKind.UNKNOWN
     assert "payment_request" in result.notes
     assert result.confidence < CONFIDENCE_APPLY
-    assert [shipment.customs for shipment in result.shipments] == [None]
+    [shipment] = result.shipments
+    assert (shipment.carrier, shipment.tracking_number) == ("gls", "620853017469")
+    assert shipment.kind is MailKind.UNKNOWN
+    assert (shipment.eta, shipment.event_time, shipment.customs) == (None, None, None)
 
 
 SENT = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
@@ -375,7 +381,7 @@ def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
         (
             "O seu objeto está em processo de desalfandegamento. Não é "
             "necessário qualquer pagamento.",
-            CustomsDue(),
+            CustomsDue(settled=True),
         ),
         ("Your parcel is in customs clearance.", CustomsDue()),
         # Asked to pay, without an amount.
@@ -390,6 +396,67 @@ def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
             "Valor declarado: 45,00 €\nDireitos a pagar\n12,30 €",
             CustomsDue(payment=True, amount="12.30", currency="EUR"),
         ),
+        # What's due comes first after its label: not the VAT in it, nor the
+        # goods' value.
+        (
+            "Total a pagar: 6,75 € (IVA incluído 1,26 €)",
+            CustomsDue(payment=True, amount="6.75", currency="EUR"),
+        ),
+        (
+            "Amount due: EUR 9.60 (shipment value EUR 45.00)",
+            CustomsDue(payment=True, amount="9.60", currency="EUR"),
+        ),
+        (
+            "Total due: 23.85 EUR. Of which import VAT: 4.46 EUR.",
+            CustomsDue(payment=True, amount="23.85", currency="EUR"),
+        ),
+        (
+            "Importo da pagare: 12,40 € (IVA 2,24 €, dazi 3,00 €, diritti 7,16 €)",
+            CustomsDue(payment=True, amount="12.40", currency="EUR"),
+        ),
+        (
+            "Total: 9,60 € (inclui IVA de 1,80 €)\nPague no portal.",
+            CustomsDue(payment=True, amount="9.60", currency="EUR"),
+        ),
+        # A total of a weight, a count or the goods' value isn't.
+        (
+            "Peso total: 1,2 kg\nValor declarado: 45,00 €\nDireitos e impostos: 9,60 €",
+            CustomsDue(payment=True, amount="9.60", currency="EUR"),
+        ),
+        (
+            "Total value: EUR 45.00\nDuties and taxes: EUR 9.60",
+            CustomsDue(payment=True, amount="9.60", currency="EUR"),
+        ),
+        # Paid, or nothing to pay: the notice asks for nothing, and ends an
+        # earlier request.
+        (
+            "Thank you for your payment of EUR 23.85. Your shipment has been "
+            "released by customs.",
+            CustomsDue(settled=True),
+        ),
+        ("Pagamento efetuado com sucesso.", CustomsDue(settled=True)),
+        ("Amount paid: EUR 23.85", CustomsDue(settled=True)),
+        (
+            "O IVA foi pago no momento da compra (IOSS), não tem de fazer nada.",
+            CustomsDue(settled=True),
+        ),
+        ("Não precisa de efetuar nenhum pagamento.", CustomsDue(settled=True)),
+        ("You don't need to pay anything.", CustomsDue(settled=True)),
+        ("Hemos recibido su pago.", CustomsDue(settled=True)),
+        ("Sie müssen nichts bezahlen.", CustomsDue(settled=True)),
+        ("Merci pour votre paiement.", CustomsDue(settled=True)),
+        ("Non è richiesto alcun pagamento.", CustomsDue(settled=True)),
+        ("Er zijn geen kosten te betalen.", CustomsDue(settled=True)),
+        ("Total a pagar: 0,00 €", CustomsDue(settled=True)),
+        # A condition asks for nothing yet; cash on delivery is no customs charge.
+        ("We will contact you if duties are due.", CustomsDue()),
+        (
+            "Your parcel has cleared customs. Cash on delivery: EUR 12.00, payable "
+            "to the driver.",
+            CustomsDue(),
+        ),
+        # An amount too long to be one isn't read.
+        ("Amount due: EUR " + "9" * 5000, CustomsDue(payment=True)),
     ],
 )
 def test_what_a_customs_notice_says_is_due(text: str, expected: CustomsDue) -> None:
@@ -423,6 +490,22 @@ def test_only_a_documented_payment_host_links() -> None:
     due = _customs(text, "fedex", fedex, fedex_pay)
     assert due is not None
     assert due.url == fedex_pay.url
+    # A page that isn't for paying, even the only one, isn't the payment page.
+    due = _customs(text, "fedex", fedex)
+    assert due is not None
+    assert due.url is None
+    # A token's letters say nothing; spaces or line breaks in a link drop it.
+    token = Link("https://del.dhl.com/PT/p/x?token=Q7helpZ", "Pay now")
+    due = _customs(text, "dhl", token)
+    assert due is not None
+    assert due.url == token.url
+    for broken in (
+        "https://del.dhl.com/pay\r\nX-Evil: 1",
+        "https://del.dhl.com/pay now",
+    ):
+        due = _customs(text, "dhl", Link(broken, "Pay now"))
+        assert due is not None
+        assert due.url is None
     for carrier in ("ctt", "ups", "dpd"):
         due = _customs(text, carrier, Link("https://p1.appserver.ctt.pt/x", "Pay"))
         assert due is not None

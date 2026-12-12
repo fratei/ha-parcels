@@ -65,7 +65,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import CONF_MUTED_SHOPS, ParcelStatus
 from .customs import asks_payment
-from .links import ParcelLinks, parcel_links
+from .links import CTT_CUSTOMS_PORTAL, ParcelLinks, parcel_links
 from .models import Parcel, dt_from_str, dt_to_str, merchant_key
 from .muting import Muting
 from .views import Viewer, viewer_for
@@ -455,16 +455,29 @@ class NotificationButtons:
             return offer.links.order is not None and viewer.owns(parcel)
         return self._uri(offer, button) is not None
 
-    @staticmethod
-    def _uri(offer: Offer, button: Button) -> str | None:
+    def _uri(self, offer: Offer, button: Button) -> str | None:
         links = offer.links
+        if button is Button.PAY:
+            return self._pay_uri(offer)
         return {
             Button.MANAGE: links.manage,
             Button.TRACK_LIVE: links.live,
             Button.TRACKING: links.tracking,
             Button.ORDER: links.order,
-            Button.PAY: links.pay,
         }.get(button)
+
+    def _pay_uri(self, offer: Offer) -> str | None:
+        """Return where Pay customs goes: CTT's portal, else the parcel's details.
+
+        A carrier's payment page from its notice carries the notice's token,
+        which may open its invoice or change the delivery: like a PIN, it
+        stays off push payloads, on the Parcels page.
+        """
+        pay = offer.links.pay
+        if pay is None or pay == CTT_CUSTOMS_PORTAL:
+            return pay
+        notifier = self._engine.notifier
+        return notifier.parcel_url(offer.parcel.id) if notifier is not None else None
 
     def _forget(self, now: datetime, *, stored: bool = True) -> None:
         """Forget buttons long expired, and those of parcels gone.

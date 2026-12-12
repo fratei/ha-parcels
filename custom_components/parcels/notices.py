@@ -14,6 +14,9 @@ When
     Once per device and evening: at the heads-up time, or later that evening
     when the first delivery for tomorrow becomes known, until the cut-off,
     while phone notifications are on. News after it doesn't send another.
+    It goes quietly to a device that heard an alert from Parcels in the last
+    2 minutes, as the pickup reminders of the same moment do (see
+    :mod:`.deadlines`): one alert a device.
 Who
     The devices that get phone notifications (the hub's notify persons; in
     test mode, the test device). A private parcel counts on its owners'
@@ -501,7 +504,9 @@ class ParcelNotices:
             payload = heads_up_payload(
                 device.kind, heads_up_message(found), url, actions
             )
-            if await notifier.async_notify(device.service, device.kind, payload):
+            if await notifier.async_notify(
+                device.service, device.kind, payload, gentle=True
+            ):
                 sent[device.service] = today.isoformat()
             else:
                 notifier.forget_buttons(actions)

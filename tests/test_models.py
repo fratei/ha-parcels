@@ -2727,5 +2727,9 @@ def test_a_customs_hold_keeps_what_its_notices_say() -> None:
         }
     }
     assert ParcelEvent.from_dict(damaged).customs == CustomsDue()
-    add(3, ParcelStatus.IN_TRANSIT)
+    # A later notice that it was paid, or that nothing is due, ends the request.
+    add(3, ParcelStatus.EXCEPTION, CustomsDue(settled=True))
+    assert parcel.state.customs == CustomsDue(settled=True)
+    assert ParcelEvent.from_dict(parcel.events[-1].as_dict()) == parcel.events[-1]
+    add(4, ParcelStatus.IN_TRANSIT)
     assert parcel.state.customs is None

@@ -8100,3 +8100,38 @@ async def test_a_customs_hold_says_what_to_pay(env: Env) -> None:
     env.changed()
     await env.settle()
     assert summary(ipad.take()) == [(tag_of(other), "Held at customs \u00b7 DHL")]
+
+
+async def test_a_typical_last_day_to_pay_says_so(env: Env, hass: HomeAssistant) -> None:
+    """CTT's notice gave no day: its typical one, 20 days on, is marked.
+
+    In the activity, the notifications and the persistent notification.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    parcel = env.parcel(eta=on(), merchant="AliExpress", carrier="ctt")
+    await env.start()
+    await env.goto(at(9, 10))
+    iphone.take()
+    ipad.take()
+    [origin] = parcel.origins
+    parcel.events.append(
+        ParcelEvent(
+            time=at(9, 10),
+            source=Source.PARSER,
+            origin=origin,
+            status=S.EXCEPTION,
+            kind=MailKind.CUSTOMS,
+            customs=CustomsDue(payment=True, amount="6.75", currency="EUR"),
+        )
+    )
+    parcel.touch(at(9, 10))
+    env.changed()
+    await env.settle()
+    text = "Pay customs by Wed 8 (typical) \u00b7 \u20ac6.75 \u00b7 CTT"
+    [update] = iphone.take()
+    assert update["message"] == text
+    assert summary(ipad.take()) == [(tag_of(parcel), text)]
+    assert "Pay customs by Wed 8 Jul (typical) \u00b7 \u20ac6.75" in (
+        persistent(hass) or ""
+    )

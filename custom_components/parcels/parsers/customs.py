@@ -54,22 +54,24 @@ PAYMENT_HOSTS: Final[dict[str, frozenset[str]]] = {
 NO_ONLINE_PAYMENT: Final = frozenset({"gls"})
 MAX_URL_CHARS = 2048
 
+# Amounts of at most 7 digits before the cents, as no customs charge is more.
 _NUMBER = (
-    r"[0-9]{1,3}(?:[.,\u00a0\u202f ][0-9]{3})+(?:[.,][0-9]{1,2})?"
-    r"|[0-9]+(?:[.,][0-9]{1,2})?"
+    r"[0-9]{1,3}(?:[.,\u00a0\u202f ][0-9]{3}){1,2}(?:[.,][0-9]{1,2})?"
+    r"|[0-9]{1,7}(?:[.,][0-9]{1,2})?"
 )
 _SYMBOLS: Final = {"€": "EUR", "£": "GBP", "$": "USD"}
 _AMOUNT_RE: Final = re.compile(
-    rf"(?:(?P<pre>[€£$]|\b(?:EUR|GBP|USD|CHF)\b)\s?(?P<lead>{_NUMBER})"
+    rf"(?:(?P<pre>[€£$]|\b(?:EUR|GBP|USD|CHF)\b)\s?(?P<lead>{_NUMBER})(?![0-9])"
     rf"|(?<![0-9.,])(?P<trail>{_NUMBER})\s?(?P<post>[€£$]|(?:EUR|GBP|USD|CHF|euros?)\b))",
     re.IGNORECASE,
 )
-# Labels of the total to pay, folded, strongest first: the amount on their
-# line, or on the next one, is the total.
+# Labels of the amount to pay, folded: the first amount after one, on its
+# line, or alone on the next, is what's due, whatever else the notice says.
 _DUE_LABELS: Final = (
     "total a pagar",
     "valor a pagar",
     "montante a pagar",
+    "importancia a pagar",
     "importe a pagar",
     "importe total a pagar",
     "amount due",
@@ -77,6 +79,7 @@ _DUE_LABELS: Final = (
     "amount to pay",
     "balance due",
     "zu zahlen",
+    "zu zahlender betrag",
     "zahlbetrag",
     "offener betrag",
     "montant a payer",
@@ -86,6 +89,8 @@ _DUE_LABELS: Final = (
     "te betalen",
     "openstaand bedrag",
 )
+# Labels of a total, folded: its amount is what's due unless the notice
+# says it was paid, or the total is of something else (see _NOT_DUE_RE).
 _TOTAL_LABELS: Final = (
     "total",
     "montante total",
@@ -100,61 +105,95 @@ _TOTAL_LABELS: Final = (
     "totaalbedrag",
     "totaal",
 )
-# The goods' value isn't what's due.
-_VALUE_LABELS: Final = (
-    "valor declarado",
-    "valor da mercadoria",
-    "valor do artigo",
-    "valor da encomenda",
-    "declared value",
-    "value of goods",
-    "goods value",
-    "item value",
-    "valor de la mercancia",
-    "valor del articulo",
-    "warenwert",
-    "deklarierter wert",
-    "valeur declaree",
-    "valeur de la marchandise",
-    "valore dichiarato",
-    "valore della merce",
-    "aangegeven waarde",
-    "waarde van de goederen",
+# Cash on delivery, paid to the driver: no customs charge, folded.
+_COD: Final = (
+    r"(?<![a-z])(?:cash on delivery|(?:pagamento )?a cobranca|contra ?reembolso"
+    r"|nachnahme|contre[- ]remboursement|contrassegno|rembours)(?![a-z])"
+)
+_COD_RE: Final = re.compile(_COD)
+# The goods' value, a weight or a count is no amount due, folded.
+_NOT_DUE_RE: Final = re.compile(
+    r"(?<![a-z])(?:valor (?:total )?(?:declarado|da mercadoria|do artigo|dos artigos"
+    r"|da encomenda|de la mercancia|del articulo|del envio)|valor declarado"
+    r"|declared value|(?:total|goods|item|shipment|customs|order) value"
+    r"|value of (?:the )?goods|warenwert|deklarierter wert|sendungswert"
+    r"|valeur (?:declaree|de la marchandise|totale|de l'envoi)"
+    r"|valore (?:dichiarato|della merce|totale|della spedizione)"
+    r"|aangegeven waarde|waarde van de goederen|totale waarde"
+    r"|peso|weight|gewicht|poids|volumes?|volumi|pacotes|packages|parcels|pakete"
+    r"|colis|pacchi|pakketten|artigos|items|artikel|articles|articoli)(?![a-z])"
+    rf"|{_COD}"
 )
 # Asking to pay, folded.
 _PAY_RE: Final = re.compile(
-    r"(?<![a-z])(?:pag(?:ar|amento|ue|o)|liquid(?:ar|e)"
+    r"(?<![a-z])(?:pag(?:ar|amento|ue|o|a)|liquid(?:ar|e)"
     r"|pay(?:ment|able)?|be paid|(?:is|are) due|amount due|abon(?:ar|e)"
     r"|(?:be)?zahl(?:en|ung)|begleichen|fallig|payer|paiement|regl(?:er|ez)"
     r"|pagare|betal(?:en|ing)|betaal)(?![a-z])"
 )
-# Saying nothing needs paying, folded.
-_NOTHING_DUE_RE: Final = re.compile(
-    r"(?<![a-z])(?:nao (?:e|sera) necessario (?:efetuar |fazer )?(?:qualquer |nenhum )?pagamento"
-    r"|nao (?:tem|precisa) (?:de |que )?pagar|nada a pagar|sem custos"
-    r"|no payment (?:is )?(?:required|needed|due)|nothing to pay|no charges? (?:is |are )?due"
-    r"|no (?:tiene|tienes|es necesario) (?:que )?(?:realizar )?(?:ningun )?pag(?:ar|o)"
-    r"|nada que pagar|keine zahlung|nichts zu (?:be)?zahlen|aucun paiement|rien a payer"
-    r"|nessun pagamento|nulla da pagare|geen betaling|niets te betalen)(?![a-z])"
+# A sentence that says it was paid, or that nothing is due, folded: a
+# receipt, duties the shipper or the seller (IOSS) paid, or nothing owed.
+_SETTLED_RE: Final = re.compile(
+    r"(?<![a-z])(?:"
+    r"thank(?:s| you) for (?:your )?pay[a-z]*"
+    r"|pay(?:ment)? (?:has been |was |is )?(?:received|processed|confirmed|completed"
+    r"|successful)|received your payment"
+    r"|pagamento (?:foi )?(?:efetuado|recebido|confirmado|concluido|processado|realizado)"
+    r"|recebemos o (?:seu )?pagamento"
+    r"|recibido (?:su|tu|el) pago|pago (?:recibido|realizado|confirmado|completado)"
+    r"|dank(?:e)? fur (?:ihre|deine) zahlung"
+    r"|zahlung (?:ist )?(?:eingegangen|erhalten|bestatigt)"
+    r"|merci (?:pour|de) (?:votre|ton) paiement"
+    r"|paiement (?:a ete )?(?:recu|confirme|effectue|valide)"
+    r"|grazie (?:per|del) (?:il )?pagamento"
+    r"|pagamento (?:e stato )?(?:ricevuto|effettuato|confermato)"
+    r"|bedankt voor (?:uw|je) betaling"
+    r"|betaling (?:is )?(?:ontvangen|voldaan|bevestigd)"
+    r"|(?:has|have) been (?:pre)?paid|(?:was|were) (?:pre)?paid|already paid|prepaid"
+    r"|(?:foi|foram) (?:pag[oa]s?|cobrad[oa]s?|liquidad[oa]s?)"
+    r"|(?:fue|fueron|ha sido|han sido) (?:pagad[oa]s?|abonad[oa]s?|realizad[oa]s?"
+    r"|cobrad[oa]s?)|ya (?:fue|ha sido|esta) (?:pagad|abonad|realizad)[a-z]*"
+    r"|(?:wurden?|ist|sind) (?:bereits |schon )?(?:bezahlt|beglichen|entrichtet)"
+    r"|(?:a|ont) ete (?:payes?|regles?|acquittes?)"
+    r"|(?:e|sono) (?:gia )?stat[oaie] pagat[oaie]"
+    r"|(?:is|zijn) (?:al |reeds )?(?:betaald|voldaan)"
+    r"|(?:amount|total|sum) paid|(?:valor|montante|total) pago|(?:importe|total) pagado"
+    r"|bezahlter betrag|montant paye|importo pagato|betaald bedrag"
+    r"|nothing (?:for you )?to pay|nothing (?:is )?due"
+    r"|no (?:further |additional |more )?payment"
+    r"|(?:do not|don't|dont|won't|will not) (?:need|have) to pay"
+    r"|(?:won't|will not) be charged"
+    r"|no (?:duties|taxes|charges|fees|costs)(?: or (?:duties|taxes|charges|fees))?"
+    r" (?:are|is) (?:due|payable)"
+    r"|nao (?:ha|existem?) [a-z ]{0,25}a pagar"
+    r"|nao (?:precisa|tem|tera|e necessario)[a-z ]{0,30} pag[a-z]*"
+    r"|isent[oa]s? de pagamento|sem (?:custos|encargos|valores)|nada a pagar"
+    r"|no (?:hay|tiene|tienes|tendra|debera|es necesario)[a-z ]{0,30} pag[a-z]*"
+    r"|nada que pagar|sin (?:coste|costes|cargos)"
+    r"|keine (?:zahlung|kosten|gebuhren|abgaben)|nichts (?:zu )?(?:be)?zahlen"
+    r"|(?:zahlung|bezahlung) (?:ist )?nicht (?:erforderlich|notig)"
+    r"|aucune? (?:droit|frais|paiement|montant|taxe)s?|rien a payer"
+    r"|(?:pas|plus) besoin de payer"
+    r"|(?:nessun|alcun) pagamento|non (?:ci sono|c'e)[a-z ]{0,25} da pagare"
+    r"|non (?:devi|deve|dovete|e necessario|occorre|serve) (?:[a-z]+ )?pagare"
+    r"|nulla da pagare"
+    r"|niets (?:te )?betalen|geen (?:kosten|betaling|heffingen)"
+    r"|hoeft (?:niets|niet) te betalen"
+    r")(?![a-z])"
 )
-# A link a notice gives for something else.
-_OTHER_LINK_WORDS: Final = (
-    "unsubscribe",
-    "privacy",
-    "privacidade",
-    "privacidad",
-    "datenschutz",
-    "confidentialite",
-    "cookie",
-    "help",
-    "ajuda",
-    "ayuda",
-    "hilfe",
-    "aide",
-    "aiuto",
-    "fraud",
-    "phishing",
+# "if duties are due": a condition, no request, folded.
+_CONDITION_RE: Final = re.compile(
+    r"(?<![a-z])(?:if|in case|caso|se|si|falls|wenn|sofern|qualora|als|indien)(?![a-z])"
 )
+_DIGIT_RE: Final = re.compile(r"[0-9]")
+# Where a sentence ends.
+_SENTENCE_RE: Final = re.compile(r"(?<=[.!?;])\s+|\n+")
+# A link a notice gives for something else, by its words or its path.
+_OTHER_LINK_RE: Final = re.compile(
+    r"(?<![a-z])(?:unsubscribe|privacy|privacidade|privacidad|datenschutz"
+    r"|confidentialite|cookies?|help|ajuda|ayuda|hilfe|aide|aiuto|fraud|phishing)(?![a-z])"
+)
+_UNSAFE_URL_RE: Final = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
 def _amount(match: re.Match[str]) -> tuple[str, str] | None:
@@ -177,53 +216,89 @@ def _amount(match: re.Match[str]) -> tuple[str, str] | None:
     return value, currency
 
 
-def _labelled(folded: str, labels: Iterable[str]) -> bool:
-    return any(
-        re.search(rf"(?<![a-z]){re.escape(label)}(?![a-z])", folded) for label in labels
-    )
+def _label_end(folded: str, labels: Iterable[str]) -> int | None:
+    """Return where the first of ``labels`` in a folded line ends, or None."""
+    ends = [
+        match.end()
+        for label in labels
+        if (match := re.search(rf"(?<![a-z]){re.escape(label)}(?![a-z])", folded))
+    ]
+    return min(ends) if ends else None
+
+
+def _first_amount(text: str) -> tuple[str, str] | None:
+    for match in _AMOUNT_RE.finditer(text):
+        if (found := _amount(match)) is not None:
+            return found
+    return None
+
+
+def _labelled_amount(lines: list[str], labels: Iterable[str]) -> tuple[str, str] | None:
+    """Return the first amount after one of ``labels``.
+
+    On the label's line, else alone at the start of the next line, as a
+    table's cell under its heading.
+    """
+    for index, line in enumerate(lines):
+        folded = fold(line)
+        end = _label_end(folded, labels)
+        if end is None or (labels is _TOTAL_LABELS and _NOT_DUE_RE.search(folded)):
+            continue
+        if (found := _first_amount(line[end:])) is not None:
+            return found
+        rest = folded[end:].strip(" :.-")
+        if not rest and index + 1 < len(lines):
+            following = lines[index + 1]
+            match = _AMOUNT_RE.match(following.strip())
+            if match is not None and (found := _amount(match)) is not None:
+                return found
+    return None
+
+
+def _due(lines: list[str]) -> tuple[tuple[str, str] | None, bool]:
+    """Return the amount due and whether a label of what's due names it."""
+    if (found := _labelled_amount(lines, _DUE_LABELS)) is not None:
+        return found, True
+    if (found := _labelled_amount(lines, _TOTAL_LABELS)) is not None:
+        return found, False
+    amounts = {
+        a
+        for line in lines
+        if not _NOT_DUE_RE.search(fold(line))
+        for m in _AMOUNT_RE.finditer(line)
+        if (a := _amount(m))
+    }
+    return (amounts.pop() if len(amounts) == 1 else None), False
 
 
 def find_amount_due(text: str) -> tuple[str, str] | None:
     """Return the total a customs notice says is due, as ("6.75", "EUR").
 
-    The amount after a label of the total to pay ("Total a pagar: 6,75 €",
-    "Amount due EUR 12.40"), on its line or the next; else the notice's only
-    amount, when it isn't the goods' value. None when it's unclear.
+    The first amount after a label of what's due ("Total a pagar: 6,75 €
+    (IVA incluído 1,26 €)", "Amount due EUR 12.40"), else after a label of
+    a total that isn't of the goods' value, a weight or a count, else the
+    notice's only amount that isn't one of those. None when it's unclear.
     """
-    lines = [line for line in text.splitlines() if line.strip()]
-    for labels in (_DUE_LABELS, _TOTAL_LABELS):
-        for index, line in enumerate(lines):
-            folded = fold(line)
-            if not _labelled(folded, labels) or _labelled(folded, _VALUE_LABELS):
-                continue
-            for candidate in (line, lines[index + 1] if index + 1 < len(lines) else ""):
-                found = [a for m in _AMOUNT_RE.finditer(candidate) if (a := _amount(m))]
-                if found:
-                    return found[-1]
-    amounts = {
-        a
-        for line in lines
-        if not _labelled(fold(line), _VALUE_LABELS)
-        for m in _AMOUNT_RE.finditer(line)
-        if (a := _amount(m))
-    }
-    return amounts.pop() if len(amounts) == 1 else None
+    return _due([line for line in text.splitlines() if line.strip()])[0]
+
+
+def _safe(url: str) -> bool:
+    return len(url) <= MAX_URL_CHARS and not _UNSAFE_URL_RE.search(url)
 
 
 def payment_link(links: Iterable[Link], carrier: str) -> str | None:
     """Return the payment page a carrier's notice links, on a host it documents.
 
-    A link on one of the carrier's payment hosts (``PAYMENT_HOSTS``): the
-    one whose words or address speak of paying, else the only one; never a
-    help, privacy or unsubscribe link. Hosts match exactly.
+    A link on one of the carrier's payment hosts (``PAYMENT_HOSTS``) whose
+    words or path speak of paying; never a help, privacy or unsubscribe
+    link, nor one with spaces or control characters. Hosts match exactly.
     """
     hosts = PAYMENT_HOSTS.get(carrier)
     if not hosts:
         return None
-    found: list[tuple[bool, str]] = []
     for link in links:
         url = link.url.strip()
-        if len(url) > MAX_URL_CHARS:
+        if not _safe(url):
             continue
         try:
             parts = urlsplit(url)
@@ -237,15 +312,23 @@ def payment_link(links: Iterable[Link], carrier: str) -> str | None:
             or parts.port is not None
         ):
             continue
-        words = fold(f"{link.text} {parts.path} {parts.query}")
-        if any(word in words for word in _OTHER_LINK_WORDS):
-            continue
-        found.append((bool(_PAY_RE.search(words)), url))
-    paying = [url for pays, url in found if pays]
-    if paying:
-        return paying[0]
-    urls = list(dict.fromkeys(url for _, url in found))
-    return urls[0] if len(urls) == 1 else None
+        # The query, a token, says nothing of what the page is for.
+        words = fold(f"{link.text} {parts.path}".replace("/", " "))
+        if not _OTHER_LINK_RE.search(words) and _PAY_RE.search(words):
+            return url
+    return None
+
+
+def _asks(sentence: str) -> bool:
+    """Return True when a folded sentence asks to pay customs."""
+    if (
+        not _PAY_RE.search(sentence)
+        or _SETTLED_RE.search(sentence)
+        or _COD_RE.search(sentence)
+    ):
+        return False
+    # "We will contact you if duties are due" asks for nothing yet.
+    return not (_CONDITION_RE.search(sentence) and not _DIGIT_RE.search(sentence))
 
 
 def read_customs(
@@ -259,18 +342,29 @@ def read_customs(
 ) -> CustomsDue | None:
     """Return what a carrier's customs notice says is due; None for others.
 
-    It asks for payment when it gives an amount or asks to pay, unless it
-    says nothing is due. The amount, the last day to pay and the payment
-    link are kept only when it asks for payment.
+    An amount after a label of what's due asks for payment, unless it's
+    nothing; else a notice that says it was paid or that nothing is due
+    (``settled``) asks for none, and one that asks to pay or gives an
+    amount does. The amount, the last day to pay and the payment link are
+    kept only when it asks for payment.
     """
     if carrier not in CUSTOMS_CARRIERS:
         return None
     whole = f"{subject}\n{text}"
-    folded = fold(whole)
-    if _NOTHING_DUE_RE.search(folded):
-        return CustomsDue()
-    amount = find_amount_due(whole)
-    if amount is None and not _PAY_RE.search(folded):
+    lines = [line for line in whole.splitlines() if line.strip()]
+    amount, labelled = _due(lines)
+    sentences = [fold(part) for part in _SENTENCE_RE.split(whole) if part.strip()]
+    if labelled and amount is not None and float(amount[0]) > 0:
+        payment = True
+    elif (labelled and amount is not None) or any(
+        _SETTLED_RE.search(sentence) for sentence in sentences
+    ):
+        return CustomsDue(settled=True)
+    else:
+        payment = any(_asks(sentence) for sentence in sentences) or (
+            amount is not None and float(amount[0]) > 0
+        )
+    if not payment:
         return CustomsDue()
     return CustomsDue(
         payment=True,

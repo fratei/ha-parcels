@@ -63,6 +63,11 @@ export function customsText(customs: CustomsHold, locale: LocaleOptions): string
   return date ? fmt(STRINGS.customsPayBy, { date }) : STRINGS.customsPay;
 }
 
+/** A code as a screen reader should say it at a counter: "4 8 2 9 1 3", one character at a time. */
+export function spelledOut(code: string): string {
+  return [...code.replace(/\s+/g, "")].join(" ");
+}
+
 /** Where to pay when Parcels has no payment page: the carrier's own site or app. */
 export function payThroughText(parcel: Parcel): string {
   const carrier = carrierLabel(parcel);

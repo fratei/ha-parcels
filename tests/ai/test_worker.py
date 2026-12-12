@@ -53,6 +53,7 @@ from custom_components.parcels.const import (
     REASON_AI_SUGGESTION,
     REASON_AI_TIMEOUT,
     REASON_AI_UNAVAILABLE,
+    REASON_PAYMENT_REQUEST,
     REASON_UNKNOWN_FORMAT,
     REASON_UNKNOWN_SENDER,
     SIGNAL_AI_UPDATED,
@@ -1155,6 +1156,47 @@ async def test_pickup_that_gainsays_itself_waits_in_review_not_for_the_ai(
     assert item.suggestion.kind is MailKind.READY_FOR_PICKUP
     assert item.suggestion.tracking_numbers == (TRACKING,)
     assert engine.data.parcels == {}
+
+
+async def test_gls_request_to_pay_waits_in_review_as_a_possible_scam(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    """GLS says it never asks for payment online: such a request may be a scam.
+
+    It waits under "Needs review" with its own reason, and the local AI
+    isn't asked. Nothing in it holds the parcel at customs: accepted, it
+    leaves the parcel in transit, as GLS's earlier e-mail said.
+    """
+    customs = load_message("carriers/gls_customs_pt.eml")
+    number = "620853017469"
+    on_its_way = dataclasses.replace(
+        customs,
+        message_id="<gls-transit@mail.example.com>",
+        provider_id="gls-transit",
+        subject=f"A sua encomenda GLS {number} está em trânsito",
+        text=f"Olá,\nA sua encomenda {number} está em trânsito.\n",
+        links=(),
+        date=RECEIVED - timedelta(days=1),
+        received=RECEIVED - timedelta(days=1),
+    )
+    request = dataclasses.replace(customs, date=RECEIVED, received=RECEIVED)
+    engine = await async_setup(hass, client, on_its_way, request)
+
+    (item,) = engine.data.review.values()
+    assert item.message not in [entry["hash"] for entry in engine.ai.queue]
+    generate.assert_not_awaited()
+    assert item.reason == REASON_PAYMENT_REQUEST
+    assert item.suggestion is not None
+    assert item.suggestion.kind is MailKind.UNKNOWN
+    assert item.suggestion.tracking_numbers == (number,)
+    (parcel,) = engine.data.parcels.values()
+    assert parcel.state.status is ParcelStatus.IN_TRANSIT
+
+    (touched,) = engine.review_accept(item.id)
+
+    state = engine.data.parcels[touched].state
+    assert state.status is ParcelStatus.IN_TRANSIT
+    assert state.customs is None
 
 
 async def test_email_kept_for_a_retry_over_an_update_skips_the_ai(
