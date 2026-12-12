@@ -1066,6 +1066,27 @@ def _customs_text(
     return text
 
 
+def _hold_key(state: ParcelState) -> str | None:
+    """Return what a parcel's customs hold asks, as its notifications show it.
+
+    None unless customs hold it until something is paid. It changes with
+    the request, its last day to pay and its amount.
+    """
+    if not asks_payment(state):
+        return None
+    due = pay_by(state)
+    customs = state.customs
+    return "|".join(
+        (
+            state.customs_asked.isoformat() if state.customs_asked else "",
+            due.day.isoformat() if due is not None else "",
+            "typical" if due is not None and due.typical else "",
+            (customs.amount or "") if customs is not None else "",
+            (customs.currency or "") if customs is not None else "",
+        )
+    )
+
+
 # Where a delivered parcel was left, after its delivery time.
 LEFT_AT_TEXT: dict[LeftAt, str] = {
     LeftAt.NEIGHBOUR: "with a neighbour",
@@ -1137,6 +1158,9 @@ class _Content:
     # The news status of each parcel it shows: once the user dismisses the
     # activity, only news it didn't show comes as a notification.
     shows: tuple[tuple[str, str], ...] = ()
+    # What each customs hold it shows asks (see _hold_key): a device told of
+    # it doesn't get the hold's "Pay customs" notice (see deadlines.py).
+    customs: tuple[tuple[str, str], ...] = ()
 
 
 def _status_texts(state: ParcelState, today: date) -> tuple[str, str]:
@@ -1268,6 +1292,7 @@ def _parcel_content(
         status=state.news_status.value,
         url=_detail_url(ctx.options.path, "parcel", parcel.id),
         shows=((parcel.id, state.news_status.value),),
+        customs=((parcel.id, hold),) if (hold := _hold_key(state)) else (),
     )
 
 
@@ -1911,6 +1936,9 @@ def _new_day() -> dict[str, Any]:
         # The devices that got the news yesterday's parcels held overnight
         # (see Notifier._async_overnight).
         "overnight": [],
+        # What each parcel's customs hold asked when a device's notification
+        # or activity showed it today (see Notifier.told_of_hold).
+        "holds": {},
     }
 
 
@@ -2078,6 +2106,7 @@ def _sanitize_day(raw: Mapping[str, Any]) -> dict[str, Any]:
     day["hushed"] = _statuses_by_device(raw.get("hushed"))
     day["held"] = _sanitize_held(raw.get("held"))
     day["overnight"] = _strings(raw.get("overnight"))
+    day["holds"] = _statuses_by_device(raw.get("holds"))
     return day
 
 
@@ -2210,6 +2239,8 @@ def _note_shown(
     if shows:
         day["shown"].setdefault(device.device_id, {}).update(shows)
         day["told"].setdefault(device.device_id, {}).update(shows)
+    if content.customs:
+        day["holds"].setdefault(device.device_id, {}).update(content.customs)
 
 
 def _flips_only(
@@ -2549,6 +2580,22 @@ class Notifier:
         return (
             day["notified"].get(device_id, {}).get(parcel.id) == state.status.value
             or day["told"].get(device_id, {}).get(parcel.id) == state.news_status.value
+        )
+
+    def told_of_hold(self, device_id: str, parcel: Parcel) -> bool:
+        """Return True when a device was told of a parcel's customs hold today.
+
+        By its notification of the parcel, or its Live Activity of the parcel
+        alone, showing what the hold asks now. Not when it was told only of a
+        problem before the hold, which brings no news of its own, nor when a
+        muted status held the news from it.
+        """
+        day = self._data["days"].get(dt_util.now().date().isoformat())
+        hold = _hold_key(parcel.state)
+        return (
+            day is not None
+            and hold is not None
+            and day["holds"].get(device_id, {}).get(parcel.id) == hold
         )
 
     def item_names(self) -> bool:
@@ -4386,6 +4433,8 @@ class Notifier:
             self.forget_buttons(actions)
         if result is _Result.SENT:
             day["notified"].setdefault(device.device_id, {})[parcel.id] = status
+            if content.customs:
+                day["holds"].setdefault(device.device_id, {}).update(content.customs)
             muted.pop(parcel.id, None)
             hushed.pop(parcel.id, None)
             tapped.pop(parcel.id, None)

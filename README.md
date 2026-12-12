@@ -1921,13 +1921,16 @@ With **Remind of pickups and customs** on, as it is unless you turn it off
   time gets none: its details say to collect it soon.
 - **Customs**: a parcel that customs hold until something is paid gets "Pay
   customs", as "Your AliExpress parcel waits at customs: €6.75 to pay by
-  Wed 8 Jul (typical).", within 2 days of the hold, except on a phone that
-  the parcel's Live Activity or notification told of the hold that day,
-  which says so itself; and again at the start time 2 days before the last
-  day to pay, as CTT reminds you. With problems muted (see
-  [Muted statuses](#muted-statuses)), iPads and Android phones aren't told
-  of the hold, so they get it. Without a payment page, it says to pay
-  through the carrier's official site or app.
+  Wed 8 Jul (typical).", within 2 days of the notice that asked, except on
+  a phone that the parcel's Live Activity or notification told of the hold
+  that day, which says so itself; and again at the start time 2 days
+  before the last day to pay, as CTT reminds you. A hold on a parcel
+  already shown with a problem brings no news of its own, so the iPads and
+  Android phones, whose notification still says what the problem was, get
+  it as Parcels learns of the hold; so do they with problems muted (see
+  [Muted statuses](#muted-statuses)), which keep the hold's news from them.
+  Without a payment page, it says to pay through the carrier's official
+  site or app.
 - **Once a day**: a parcel gets at most one reminder of each kind a day
   saying the same, so a hold learned of 2 days or less before its last day
   to pay gets one "Pay customs".
@@ -2421,10 +2424,15 @@ the notice, as CTT counts them.
 - **No time documented**: UPS, FedEx, DHL Express, Paack, Vinted Go and the
   others document none for Portugal or Spain, and FedEx says each notice
   gives its own. Their parcels get no typical day and no reminder: their
-  details say to collect them soon.
+  details say to collect them soon. A DHL parcel counts as DHL Express only
+  by its 10-digit waybill: one Parcels knows only by its `JJD…` number
+  counts as DHL eCommerce, with its 10 days and "Bring an ID.". A notice
+  that a parcel is ready, without its date, gives no typical day either:
+  the details then say its carrier gives no time, also for CTT.
 - **Bring an ID**: CTT's, CTT Expresso's, GLS's, DHL eCommerce's and
   Correos's counters ask for one, and the details and the reminders say
-  so.
+  so. Without the point's name, they say so for those carriers, though the
+  point may be a locker, which asks for none.
 
 The times come from the carriers' own help pages, read in December 2026
 and cited in Parcels' code. Carriers change them, so when the day matters,
@@ -2466,8 +2474,9 @@ CTT Expresso, DHL, UPS, FedEx and DPD:
 - **Where to pay**: **Pay customs** opens CTT's clearance portal for CTT and
   CTT Expresso, and for DHL and FedEx the payment page their notice links,
   when it's on the host they document for payments and its words speak of
-  paying. On the phones, DHL's and FedEx's **Pay customs** opens the
-  parcel's details, where that page is: its token stays off the phones.
+  paying: FedEx's only on `www.fedex.com`, so a link to `fedex.com` without
+  `www` gives none. On the phones, DHL's and FedEx's **Pay customs** opens
+  the parcel's details, where that page is: its token stays off the phones.
   Otherwise, as for UPS and DPD, Parcels says to pay through the carrier's
   official site or app.
 - **Reminders**: see [Reminders to collect and to pay](#reminders-to-collect-and-to-pay).

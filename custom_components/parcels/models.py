@@ -1095,6 +1095,9 @@ class ParcelState:
     left_at: LeftAt | None = None
     # What the carrier's customs notice says is due, while customs hold it.
     customs: CustomsDue | None = None
+    # When the hold began asking for payment: the time of the notice that
+    # asked, also when the parcel already had a problem before it.
+    customs_asked: datetime | None = None
     # The status's time is when an e-mail reported it, not when it happened:
     # the e-mail didn't say.
     status_reported: bool = False
@@ -1854,6 +1857,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     next_attempt: date | None = None
     left_at: LeftAt | None = None
     customs: CustomsDue | None = None
+    customs_asked: datetime | None = None
     # While no carrier is known and none has sent news, a shop or platform
     # with its own delivery service is the carrier.
     shop_carrier = carrier is None and not any(
@@ -1926,7 +1930,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             # delivery or customs hold starts afresh.
             if new_status not in _COLLECT_STATUSES:
                 collect_by = None
-            customs = None
+            customs = customs_asked = None
             next_attempt = (
                 event.next_attempt if new_status is ParcelStatus.ATTEMPTED else None
             )
@@ -1978,7 +1982,10 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
                 status, event, collect_by, next_attempt, left_at
             )
             if status is ParcelStatus.EXCEPTION and event.kind is MailKind.CUSTOMS:
+                asked = customs is not None and customs.payment
                 customs = merge_customs(customs, event.customs or CustomsDue())
+                if customs.payment and not asked:
+                    customs_asked = None if event.dayless else event.time
         # The expected date. The user's is exact and the carrier's replaces
         # any; a shop's fills in only for none, or for one that has passed,
         # by now (see below). News that couldn't take its step back doesn't
@@ -2291,6 +2298,13 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         next_attempt=next_attempt if status is ParcelStatus.ATTEMPTED else None,
         left_at=left_at if status is ParcelStatus.DELIVERED else None,
         customs=customs if status is ParcelStatus.EXCEPTION else None,
+        customs_asked=(
+            customs_asked
+            if status is ParcelStatus.EXCEPTION
+            and customs is not None
+            and customs.payment
+            else None
+        ),
         status_reported=status_reported and status_time is not None,
         typed_number=typed_number,
         typed_order=typed_order,

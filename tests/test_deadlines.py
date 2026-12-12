@@ -761,6 +761,66 @@ async def test_pay_customs_reaches_where_a_muted_status_held_the_news(
         await world.notifier.async_stop()
 
 
+async def test_a_hold_after_a_problem_says_pay_customs_where_it_wasnt_told(
+    world: World,
+) -> None:
+    """A problem at 09:00, then CTT's customs notice at 11:00, the same day.
+
+    The problem's news told the Android phone of the problem, and the hold
+    brings no news of its own: "Pay customs" goes to it, and nothing else
+    does. The iPhones' activities show the hold, so they get nothing more.
+    """
+    parcel = world.env.parcel(eta=on(), merchant="Temu", carrier="ctt")
+    await world.changed()
+    await world.goto(at(8))
+    for phone in (world.alex, world.sam):
+        world.env.token(phone, tag_of(parcel))
+    await world.goto(at(9))
+    world.env.change(parcel, S.EXCEPTION)
+    await world.changed()
+    [news] = world.pixel.take_all()
+    assert "Pay customs" not in news["message"]
+    for phone in (world.alex, world.sam):
+        phone.take_all()
+
+    hold(
+        world,
+        parcel,
+        CustomsDue(payment=True, amount="6.75", currency="EUR"),
+        at(11),
+    )
+    await world.goto(at(11))
+    await world.changed()
+    [notice] = world.pixel.take_all()
+    assert notice["title"] == "Pay customs"
+    for phone in (world.alex, world.sam):
+        [update] = phone.take_all()
+        assert "Pay customs" in update["message"]
+
+
+async def test_a_hold_on_an_older_problem_still_gets_its_notice(world: World) -> None:
+    """A problem 3 days ago, then the customs notice today: it counts from that.
+
+    Every phone gets "Pay customs" as Parcels learns of the hold.
+    """
+    parcel = world.env.parcel(
+        S.EXCEPTION,
+        merchant="Temu",
+        carrier="ctt",
+        when=at(10, 0, DAY - timedelta(days=3)),
+    )
+    hold(
+        world,
+        parcel,
+        CustomsDue(payment=True, amount="6.75", currency="EUR"),
+        at(10),
+    )
+    await world.goto(at(10))
+    await world.changed()
+    for payloads in world.take():
+        assert [payload["title"] for payload in payloads] == ["Pay customs"]
+
+
 async def test_nothing_with_the_option_off(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:

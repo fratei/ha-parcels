@@ -10,14 +10,16 @@ Pickups
     to collect it soon.
 Customs
     A parcel that customs hold until something is paid (see :mod:`.customs`)
-    gets "Pay customs" as Parcels learns of the hold, within 2 days of it,
-    except on a device that its Live Activity or notification of the parcel
-    told of the hold that day, which says so itself (not where a muted
-    status held that news); and a reminder at the start time 2 days before
-    its last day to pay, as CTT sends one. Pay customs opens CTT's portal,
-    or the parcel's details, where the carrier's payment page from its
-    notice is: its token stays off the phones (see :mod:`.buttons`). Without
-    one, the message says to pay through the carrier's official site or app.
+    gets "Pay customs" as Parcels learns of the hold, within 2 days of the
+    notice that asked, except on a device that its Live Activity or
+    notification of the parcel told of the hold that day, which says so
+    itself: not one told only of a problem before it, whose notification no
+    news replaced, nor where a muted status held that news; and a reminder
+    at the start time 2 days before its last day to pay, as CTT sends one.
+    Pay customs opens CTT's portal, or the parcel's details, where the
+    carrier's payment page from its notice is: its token stays off the
+    phones (see :mod:`.buttons`). Without one, the message says to pay
+    through the carrier's official site or app.
 When
     Outside quiet hours: what they hold goes as they end, while it still
     holds, and a moment missed while Home Assistant was down goes when it's
@@ -128,8 +130,9 @@ class _Due:
     # What it says, as a digest: a change replaces it (see _signature).
     said: str
     urgent: bool = False
-    # It tells the parcel's news as Parcels learns of it: a device that the
-    # parcel's own notification or activity told of it that day doesn't get it.
+    # It tells of a customs hold as Parcels learns of it: a device that the
+    # parcel's own notification or activity told of the hold that day doesn't
+    # get it; one told only of a problem before it does.
     news: bool = False
 
 
@@ -521,7 +524,9 @@ class DeadlineReminders:
                 customs.currency if customs else None,
                 customs_payment_url(state) is not None,
             )
-            began = state.status_time
+            # Counted from the notice that asked, also on a parcel that had a
+            # problem before it.
+            began = state.customs_asked or state.status_time
             if began is not None:
                 yield _Due(
                     f"{group}:{began.isoformat()}:{said}:notice",
@@ -534,8 +539,8 @@ class DeadlineReminders:
                     "Pay customs",
                     message,
                     said,
-                    # A device that today's activities or notifications told
-                    # of the hold has heard it.
+                    # A device that its own activity or notification told of
+                    # the hold that day has heard it.
                     news=True,
                 )
             if due is not None:
@@ -580,10 +585,10 @@ class DeadlineReminders:
         for device in phones:
             if parcel.private and device.persons.isdisjoint(owners):
                 continue
-            heard = notifier.told_of(device.device_id, parcel)
-            if item.news and heard:
+            if item.news and notifier.told_of_hold(device.device_id, parcel):
                 told = True
                 continue
+            heard = notifier.told_of(device.device_id, parcel)
             actions = notifier.buttons(offer, device)
             payload = _payload(
                 device.kind,
