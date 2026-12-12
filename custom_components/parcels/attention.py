@@ -197,6 +197,22 @@ def todays_window(state: ParcelState, today: date) -> tuple[str, datetime] | Non
     return f"window:{today.isoformat()}:{eta.window_start or ''}-{eta.window_end}", end
 
 
+def arose(concern: Concern, today: date) -> datetime | None:
+    """Return when a concern arose, when that's a moment of the day.
+
+    A missed window as its grace ends, a delay as its notice came. A late or
+    stuck parcel's comes with the day.
+    """
+    if concern.reason == REASON_WINDOW and concern.window_end is not None:
+        end = datetime.combine(
+            today, concern.window_end, tzinfo=dt_util.get_default_time_zone()
+        )
+        return end + WINDOW_GRACE
+    if concern.reason == REASON_DELAYED:
+        return concern.at
+    return None
+
+
 def window_missed(state: ParcelState, now: datetime) -> bool:
     """Return True when a parcel on its way missed today's delivery window.
 

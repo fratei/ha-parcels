@@ -8,8 +8,8 @@ Quiet hours
     the cut-off to the start time of Live Activities unless set otherwise,
     as notifications waited before 0.4.0. What comes during them waits for
     their end, and goes then only if it still holds; a button's reply goes
-    at once or not at all. In the first 2 minutes after they end, only a
-    device's first notification alerts (see "One alert at a time" in
+    at once or not at all. In the first 2 minutes after they end, a device
+    hears one alert for what they held (see "One alert at a time" in
     :mod:`.notifier`). Live Activities keep their own start time and
     cut-off, and the persistent notification in Home Assistant doesn't
     wait.
@@ -164,3 +164,13 @@ def mark_time_sensitive(data: dict[str, Any], *, android: bool) -> None:
         data["priority"] = "high"
     else:
         data.setdefault("push", {})["interruption-level"] = "time-sensitive"
+
+
+def marked_time_sensitive(data: Any) -> bool:
+    """Return True for a notification's ``data`` made time-sensitive."""
+    if not isinstance(data, Mapping):
+        return False
+    push = data.get("push")
+    return data.get("priority") == "high" or (
+        isinstance(push, Mapping) and push.get("interruption-level") == "time-sensitive"
+    )

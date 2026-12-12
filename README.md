@@ -1880,15 +1880,25 @@ place. Live Activities keep their own start and cut-off times, and the persisten
 wait. The heads-up time must be outside quiet hours.
 
 **One alert as they end.** In the first 2 minutes after quiet hours end,
-each phone's first notification from Parcels alerts, and the others come
-quietly, without a sound or a banner and not time-sensitive: the parcels'
-news, alerts, the heads-up, reminders and the
-[doorstep's](#at-the-door). An iPhone's Live Activities can't start
-quietly: when they start then, as they do when quiet hours end at the start
-time, they alert, and the notifications that follow come quietly. On
-Android a quiet notification is quiet only while one with its tag still
-shows, so a new one may still sound. The answer to your own reply to a
-reminder alerts as usual.
+each phone hears one alert for what they held: its first notification from
+Parcels alerts, and the rest of what they held comes quietly, without a
+sound or a banner and not time-sensitive: the parcels' news, alerts, the
+heads-up, reminders and the [doorstep's](#at-the-door), also when several
+come at the same moment. The phones' own news goes first: an iPhone's Live
+Activities start before the rest, and their start, which can't be quiet, is
+its alert. Time-sensitive news keeps its level, so each parcel out for
+delivery that quiet hours held alerts, and so does news of what happened
+after they ended, such as a parcel going out for delivery a minute later,
+and the answer to your own reply to a reminder.
+
+On Android, what comes quietly comes on its own notification channel,
+**Parcels (quiet)**, of low importance: in the notification list, without a
+sound or a pop-up, also when it's new. The Home Assistant app gives a
+channel the importance of the first notification on it, and Parcels can't
+change it after that; you can, in the phone's notification settings for the
+Home Assistant app. Parcels' quiet updates of a notification, such as a flip
+back, come on its usual channel, quiet while the notification they replace
+still shows.
 
 ### Time-sensitive notifications
 
@@ -3853,12 +3863,16 @@ actions:
   **Settings > People**: anyone unknown or unavailable may be home. The
   alert comes as a parcel goes out for delivery or its time window starts,
   not for a parcel only expected today, and once per parcel a day.
-- **A notification came without a sound or a banner.** It came with
-  another: in the first 2 minutes after quiet hours end, only a phone's
-  first notification from Parcels alerts, and the doorbell's questions and
-  the nobody-home alerts come quietly within 2 minutes of another alert
-  (see [Quiet hours](#quiet-hours) and [Nobody home](#nobody-home)). It's in
-  the phone's notification list.
+- **A notification came without a sound or a banner.** It came with another:
+  in the first 2 minutes after quiet hours end, only a phone's first
+  notification of what they held alerts, and the doorbell's questions and
+  the nobody-home alerts come quietly within 2 minutes of another alert (see
+  [Quiet hours](#quiet-hours) and [Nobody home](#nobody-home)). It's in the
+  phone's notification list; on Android, on the **Parcels (quiet)** channel.
+  If those sound on an Android phone, lower that channel's importance in the
+  phone's notification settings for the Home Assistant app: Parcels creates
+  it with low importance, and only the phone's settings change it after
+  that.
 - **A return pickup has no Live Activity.** One set for today before the
   start time starts only within 15 minutes of it, not after a restart or an
   update later that day, nor from an older e-mail read late (see

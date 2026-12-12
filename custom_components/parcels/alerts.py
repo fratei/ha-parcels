@@ -56,6 +56,7 @@ from .attention import (
     REASON_WINDOW,
     REASONS,
     Concern,
+    arose,
     concerns,
     next_change,
     todays_window,
@@ -487,6 +488,7 @@ class AttentionAlerts:
         offer = offers(
             concern.reason, [parcel], f"{TAG_PREFIX}{token}", notifier.muting()
         )
+        since = arose(concern, today)
         sent: dict[str, str] = {}
         for device in devices:
             actions = notifier.buttons(offer, device)
@@ -498,7 +500,9 @@ class AttentionAlerts:
                 url=url,
                 actions=actions,
             )
-            if await notifier.async_notify(device.service, device.kind, payload):
+            if await notifier.async_notify(
+                device.service, device.kind, payload, since=since
+            ):
                 sent[device.service] = device.kind.value
             else:
                 notifier.forget_buttons(actions)

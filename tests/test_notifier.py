@@ -73,6 +73,7 @@ from custom_components.parcels.models import (
 )
 from custom_components.parcels.notifier import (
     DEBOUNCE_COOLDOWN,
+    QUIET_CHANNEL,
     STATE_KEY,
     DeviceKind,
     Notifier,
@@ -1069,9 +1070,9 @@ async def test_a_delivery_held_through_midnight_goes_when_quiet_hours_end(
 async def test_what_quiet_hours_held_alerts_each_device_once(env: Env) -> None:
     """As they end, a device's first notification alerts; the rest are quiet.
 
-    Not time-sensitive either. On Android, quiet is ``alert_once``. An
-    iPhone's Live Activity starts first, as it can't start quietly. News
-    after those first 2 minutes alerts again.
+    Not time-sensitive either. On Android, quiet is on its own channel, of
+    low importance. An iPhone's Live Activity starts first, as it can't start
+    quietly. News after those first 2 minutes alerts again.
     """
     env.hub()
     iphone = env.phone("Alex iPhone", ALEX)
@@ -1100,6 +1101,10 @@ async def test_what_quiet_hours_held_alerts_each_device_once(env: Env) -> None:
         assert quiet_keys(news[-1]["data"]) == {
             "alert_once" if phone is pixel else "push"
         }
+        if phone is pixel:
+            quiet = news[-1]["data"]
+            assert (quiet["channel"], quiet["importance"]) == (QUIET_CHANNEL, "low")
+            assert "priority" not in quiet
         first_pushes.append(payloads[0])
     assert ["live_update" in push["data"] for push in first_pushes] == [
         True,
@@ -1111,6 +1116,266 @@ async def test_what_quiet_hours_held_alerts_each_device_once(env: Env) -> None:
     await env.settle()
     [out] = ipad.take()
     assert out["data"]["push"] == URGENT
+
+
+def part_alert(number: int) -> dict[str, Any]:
+    """Return a notification as another part of Parcels sends one."""
+    return {
+        "title": f"Alert {number}",
+        "message": "A parcel needs attention.",
+        "data": {"tag": f"parcels-part-{number}"},
+    }
+
+
+def alerted(payloads: list[dict[str, Any]]) -> dict[str, bool]:
+    """Return whether each notification alerted, by tag."""
+    return {payload["data"]["tag"]: sounds(payload) for payload in payloads}
+
+
+async def test_parts_sending_at_once_as_quiet_hours_end_alert_once(env: Env) -> None:
+    """Several parts sending to a device at the same moment alert it once.
+
+    The first push claims the device before it goes, even while a slow push
+    relay holds it, and the others wait for it, then come quietly.
+    """
+    env.hub()
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    notifier = await env.start()
+    await env.goto(at(9))
+    await env.goto(at(8, 0, NEXT_DAY))
+    assert ipad.take() == pixel.take() == []
+
+    env.gate = gate = Gate()
+    sends = [
+        asyncio.create_task(
+            notifier.async_notify(phone.service, kind, part_alert(number))
+        )
+        for phone, kind in ((ipad, DeviceKind.IPAD), (pixel, DeviceKind.ANDROID))
+        for number in range(3)
+    ]
+    await gate.wait_entered()
+    gate.release.set()
+    assert await asyncio.gather(*sends) == [True] * 6
+    for phone in (ipad, pixel):
+        assert alerted(phone.take()) == {
+            "parcels-part-0": True,
+            "parcels-part-1": False,
+            "parcels-part-2": False,
+        }
+
+
+async def test_an_alert_that_fails_gives_the_device_back(env: Env) -> None:
+    """A push that fails gives back its claim on the device: the next alerts."""
+    env.hub()
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    notifier = await env.start()
+    await env.goto(at(9))
+    await env.goto(at(8, 0, NEXT_DAY))
+    received: list[dict[str, Any]] = []
+    failures = [HomeAssistantError("The push relay is down")]
+
+    async def handle(call: ServiceCall) -> None:
+        await asyncio.sleep(0)
+        if failures:
+            raise failures.pop()
+        received.append(dict(call.data))
+
+    env.hass.services.async_register("notify", ipad.service, handle)
+    sent = await asyncio.gather(
+        *(
+            notifier.async_notify(ipad.service, DeviceKind.IPAD, part_alert(number))
+            for number in range(3)
+        )
+    )
+    assert sent == [False, True, True]
+    assert alerted(received) == {"parcels-part-1": True, "parcels-part-2": False}
+
+
+async def test_a_gentle_notification_waits_for_an_alert_on_its_way(
+    env: Env,
+) -> None:
+    """A gentle notification sent while an alert is on its way comes quietly."""
+    env.hub()
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    notifier = await env.start()
+    await env.goto(at(10))
+    env.gate = gate = Gate()
+    news = asyncio.create_task(
+        notifier.async_notify(ipad.service, DeviceKind.IPAD, part_alert(1))
+    )
+    await gate.wait_entered()
+    gentle = asyncio.create_task(
+        notifier.async_notify(ipad.service, DeviceKind.IPAD, part_alert(2), gentle=True)
+    )
+    await asyncio.sleep(0)
+    gate.release.set()
+    assert await news
+    assert await gentle
+    assert alerted(ipad.take()) == {"parcels-part-1": True, "parcels-part-2": False}
+
+
+async def test_as_quiet_hours_end_the_devices_own_news_goes_first(env: Env) -> None:
+    """Another part's alert as quiet hours end waits for the devices' news.
+
+    An iPhone's Live Activity starts first, and its start is the iPhone's one
+    alert; the other part's alert then comes quietly.
+    """
+    env.hub()
+    iphone = env.phone("Alex iPhone", ALEX)
+    parcel = env.parcel(eta=on(NEXT_DAY), merchant="Zalando", carrier="dpd")
+    notifier = await env.start()
+    await env.goto(at(9))
+    iphone.take()
+
+    # The other part's timer fires before the notifier's.
+    env.freezer.move_to(at(8, 0, NEXT_DAY))
+    assert await notifier.async_notify(iphone.service, DeviceKind.IPHONE, part_alert(1))
+    start, alert = iphone.take()
+    assert start["data"]["tag"] == tag_of(parcel)
+    assert sounds(start)
+    assert alert["data"]["tag"] == "parcels-part-1"
+    assert alert["data"]["push"] == {"interruption-level": "passive"}
+    await env.goto(at(8, 0, NEXT_DAY))
+    assert iphone.take() == []
+
+
+async def test_a_cancelled_alert_gives_the_device_back(env: Env) -> None:
+    """An alert cancelled on its way gives back its claim: the next one alerts."""
+    env.hub()
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    notifier = await env.start()
+    await env.goto(at(10))
+    env.gate = gate = Gate()
+    first = asyncio.create_task(
+        notifier.async_notify(ipad.service, DeviceKind.IPAD, part_alert(1))
+    )
+    await gate.wait_entered()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await notifier.async_notify(
+        ipad.service, DeviceKind.IPAD, part_alert(2), gentle=True
+    )
+    assert alerted(ipad.take()) == {"parcels-part-2": True}
+
+
+async def test_a_release_cancelled_on_its_way_is_done_again(env: Env) -> None:
+    """As quiet hours end, a cancelled evaluation doesn't count as their release.
+
+    The next part's alert waits for one that finishes: the iPhone's Live
+    Activity starts first, and the alert comes quietly.
+    """
+    env.hub()
+    iphone = env.phone("Alex iPhone", ALEX)
+    parcel = env.parcel(eta=on(NEXT_DAY), merchant="Zalando", carrier="dpd")
+    notifier = await env.start()
+    await env.goto(at(9))
+    iphone.take()
+
+    env.freezer.move_to(at(8, 0, NEXT_DAY))
+    env.gate = gate = Gate()
+    first = asyncio.create_task(
+        notifier.async_notify(iphone.service, DeviceKind.IPHONE, part_alert(1))
+    )
+    await gate.wait_entered()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert iphone.take() == []
+    assert await notifier.async_notify(iphone.service, DeviceKind.IPHONE, part_alert(2))
+    start, alert = iphone.take()
+    assert start["data"]["tag"] == tag_of(parcel)
+    assert sounds(start)
+    assert alert["data"]["tag"] == "parcels-part-2"
+    assert not sounds(alert)
+
+
+async def test_news_read_while_a_push_waits_for_its_device_isnt_sent_stale(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """A round's push that waited for another alert to its device checks again.
+
+    News read meanwhile starts the round over: the device hears what holds,
+    not what no longer does.
+    """
+    env.hub()
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    notifier = await env.start()
+    await env.goto(at(10))
+    ipad.take()
+
+    env.gate = gate = Gate()
+    other = asyncio.create_task(
+        notifier.async_notify(ipad.service, DeviceKind.IPAD, part_alert(1))
+    )
+    await gate.wait_entered()
+    env.change(parcel, S.OUT_FOR_DELIVERY)
+    env.freezer.tick(timedelta(seconds=DEBOUNCE_COOLDOWN + 1))
+    async_fire_time_changed(hass)
+    for _ in range(100):
+        await asyncio.sleep(0)
+    env.change(parcel, S.DELIVERED)
+    gate.release.set()
+    assert await other
+    await hass.async_block_till_done()
+    messages = [payload["message"] for payload in ipad.take()]
+    assert messages[0] == "A parcel needs attention."
+    assert [message.split(" ")[0] for message in messages[1:]] == ["Delivered"]
+
+
+async def test_only_what_quiet_hours_held_comes_quietly(env: Env) -> None:
+    """News after quiet hours end keeps its level, and so does time-sensitive news.
+
+    Two parcels that went out for delivery during them both alert as they
+    end. A minute later, a parcel going out for delivery is time-sensitive,
+    and a delivery then alerts; a delivery during them, read only then,
+    comes quietly.
+    """
+    env.hub()
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    early = env.parcel(eta=on(NEXT_DAY), merchant="Zalando", carrier="dpd")
+    earlier = env.parcel(eta=on(NEXT_DAY), merchant="IKEA", carrier="ctt")
+    going = env.parcel(eta=on(NEXT_DAY), merchant="Fnac", carrier="ctt")
+    done = env.parcel(eta=on(NEXT_DAY), merchant="Worten", carrier="gls")
+    read_late = env.parcel(eta=on(NEXT_DAY), merchant="Decathlon", carrier="seur")
+    await env.start()
+    await env.goto(at(9))
+    await env.goto(at(7, 30, NEXT_DAY))
+    env.change(early, S.OUT_FOR_DELIVERY)
+    env.change(earlier, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    assert ipad.take() == pixel.take() == []
+
+    await env.goto(at(8, 0, NEXT_DAY))
+    for phone, (key, mark) in ((ipad, ("push", URGENT)), (pixel, ("priority", "high"))):
+        payloads = phone.take()
+        assert len(payloads) == 2
+        assert all(sounds(payload) for payload in payloads)
+        assert all(payload["data"][key] == mark for payload in payloads)
+
+    await env.goto(at(8, 0, NEXT_DAY) + timedelta(seconds=46))
+    env.change(going, S.OUT_FOR_DELIVERY)
+    await env.settle()
+    [out] = ipad.take()
+    assert out["data"]["push"] == URGENT
+    [out] = pixel.take()
+    assert out["data"]["priority"] == "high"
+    assert sounds(out)
+
+    env.change(done, S.DELIVERED)
+    await env.settle()
+    for phone in (ipad, pixel):
+        [news] = phone.take()
+        assert sounds(news)
+
+    env.change(read_late, S.DELIVERED, when=at(7, 40, NEXT_DAY))
+    await env.settle()
+    for phone in (ipad, pixel):
+        [news] = phone.take()
+        assert not sounds(news)
 
 
 async def test_a_delivery_before_the_day_opens_goes_when_quiet_hours_end(

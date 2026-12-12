@@ -23,7 +23,7 @@ from custom_components.parcels.const import (
     ParcelStatus,
 )
 from custom_components.parcels.models import Parcel, ParcelEvent, Source
-from custom_components.parcels.notifier import Notifier
+from custom_components.parcels.notifier import Notifier, sounds
 from custom_components.parcels.workdays import WorkingDays
 
 from .test_buttons import add_buttons, amazon_parcel, titles
@@ -280,6 +280,38 @@ async def test_delay_notice_alert(world: World) -> None:
             "Amazon is delayed. It's now expected tomorrow.",
         )
     ]
+
+
+async def test_a_delay_after_quiet_hours_end_keeps_its_sound(world: World) -> None:
+    """As quiet hours end, only what they held comes quietly after an alert.
+
+    A delay notice that came after they ended alerts; one that came during
+    them, read only then, comes quietly.
+    """
+    world.env.parcel(eta=on(YESTERDAY), when=at(9, day=YESTERDAY))
+    fresh = world.env.parcel(merchant="Zalando", when=at(7))
+    held = world.env.parcel(merchant="IKEA", when=at(7))
+    await world.changed()
+    await world.env.goto(at(8))
+    assert [len(alerts) for alerts in world.take()] == [1, 1, 1]
+
+    await world.env.goto(at(8) + timedelta(seconds=40))
+    for parcel, moment in ((fresh, at(8) + timedelta(seconds=40)), (held, at(7, 50))):
+        parcel.events.append(
+            ParcelEvent(
+                time=moment,
+                source=Source.PARSER,
+                status=S.IN_TRANSIT,
+                kind=MailKind.DELAYED,
+            )
+        )
+        parcel.touch(moment)
+    await world.changed()
+    for alerts in world.take():
+        assert {alert["message"]: sounds(alert) for alert in alerts} == {
+            "Zalando is delayed.": True,
+            "IKEA is delayed.": False,
+        }
 
 
 async def test_delay_notice_without_a_date_alert(world: World) -> None:

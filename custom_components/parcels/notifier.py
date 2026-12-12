@@ -160,17 +160,25 @@ Joined parcels
     alert.
 
 One alert at a time
-    In the first 2 minutes after quiet hours end, a device's first
-    notification from Parcels alerts and the others come quietly: its own
-    news, alerts, the heads-up, reminders and the doorstep's (see
-    :meth:`Notifier._async_call`), but not the answer to someone's own
-    reply. A Live Activity's start, which can't be quiet, counts as the
-    first; it still alerts after another. The doorstep's notifications come
-    quietly to a device that heard an alert from Parcels in the last 2
-    minutes (see :mod:`.doorstep`). Quietly is passive on iOS and not
-    time-sensitive; on Android it's ``alert_once``, which Android honours
-    only while a notification with the same tag shows. What each device
-    last heard is kept in memory only.
+    In the first 2 minutes after quiet hours end, a device hears one alert
+    for what they held: its first notification from Parcels alerts, and the
+    rest of what they held comes quietly, whether its own news, alerts, the
+    heads-up, reminders or the doorstep's (see
+    :meth:`Notifier._async_call`). Not the answer to someone's own reply,
+    nor time-sensitive news, nor news of what happened after they ended,
+    such as a parcel going out for delivery a minute later: they keep their
+    level. The devices' own news goes first, before what other parts send
+    then (see :meth:`Notifier._async_wait_released`): an iPhone's Live
+    Activities start, and their start, which can't be quiet, is its alert;
+    it still alerts after another. The doorstep's notifications come quietly
+    to a device that heard an alert from Parcels in the last 2 minutes (see
+    :mod:`.doorstep`). Whether a push alerts is decided one push at a time
+    for each device, so that several parts sending at once alert it once.
+    Quietly is passive on iOS and not time-sensitive. On Android it's on the
+    "Parcels (quiet)" channel, of low importance, which shows it without a
+    sound or a pop-up; the companion app gives a channel the importance of
+    its first notification, and only the phone's settings change it after
+    that. What each device last heard is kept in memory only.
 
 Return pickups
     A return whose carrier collects it today (see
@@ -266,6 +274,7 @@ from .interruptions import (
     NO_QUIET_HOURS,
     QuietHours,
     mark_time_sensitive,
+    marked_time_sensitive,
     time_sensitive,
 )
 from .models import (
@@ -345,6 +354,12 @@ COMMANDS = frozenset({CLEAR_NOTIFICATION, "update_widgets"})
 # After quiet hours end, and after a device heard an alert, this long is one
 # moment: one alert a device (see "One alert at a time").
 SOUND_SPAN = timedelta(minutes=2)
+# The Android notification channel of what goes quietly. The companion app
+# creates it with the importance of its first notification; after that, only
+# the phone's settings change it.
+QUIET_CHANNEL = "Parcels (quiet)"
+QUIET_IMPORTANCE = "low"
+_QUIET_IMPORTANCES = frozenset({"low", "min"})
 PERSISTENT_TITLE = "Parcels"
 
 DASH = "\u2013"
@@ -1531,7 +1546,8 @@ def sounds(payload: Mapping[str, Any]) -> bool:
 
     Not a command, such as one that clears a notification or ends an
     activity, a Live Activity's silent update, or a notification sent
-    quietly: passive on iOS, ``alert_once`` on Android.
+    quietly: passive on iOS; on Android, on a channel of low importance, or
+    ``alert_once``.
     """
     if payload.get("message") in COMMANDS:
         return False
@@ -1542,14 +1558,20 @@ def sounds(payload: Mapping[str, Any]) -> bool:
         return not data.get("silent")
     push = data.get("push")
     passive = isinstance(push, Mapping) and push.get("interruption-level") == "passive"
-    return not data.get("alert_once") and not passive
+    return (
+        not data.get("alert_once")
+        and not passive
+        and data.get("importance") not in _QUIET_IMPORTANCES
+    )
 
 
 def quietly(payload: dict[str, Any], kind: DeviceKind) -> dict[str, Any]:
     """Return a notification as it goes quietly, and not time-sensitive.
 
-    Passive on iOS; ``alert_once`` on Android, which is quiet only while one
-    with its tag shows. A Live Activity's start or update goes as it is.
+    Passive on iOS. On Android, on the quiet channel, of low importance,
+    which shows it without a sound or a pop-up even when it's new, and
+    ``alert_once``, should someone have raised that channel's importance. A
+    Live Activity's start or update goes as it is.
     """
     data = dict(payload.get("data") or {})
     if data.get("live_update"):
@@ -1557,6 +1579,8 @@ def quietly(payload: dict[str, Any], kind: DeviceKind) -> dict[str, Any]:
     if kind is DeviceKind.ANDROID:
         data.pop("priority", None)
         data["alert_once"] = True
+        data["channel"] = QUIET_CHANNEL
+        data["importance"] = QUIET_IMPORTANCE
     else:
         data["push"] = {
             **(data.get("push") or {}),
@@ -2085,6 +2109,13 @@ def _taken_back(day: dict[str, Any], device_id: str, parcel: Parcel) -> bool:
     return told in TAKEN_BACK_FROM and parcel.state.status not in KEY_STATUSES
 
 
+def _news_time(state: ParcelState) -> datetime | None:
+    """Return when a parcel's status came about, when its time is known."""
+    if state.status_undated or state.status_timeless:
+        return None
+    return state.status_time
+
+
 def _undone(day: dict[str, Any], device_id: str, parcel: Parcel) -> bool:
     """Return whether news takes back a delivery the device was told of.
 
@@ -2245,8 +2276,16 @@ class Notifier:
         # device: it comes quietly (see note_tapped).
         self._tapped: dict[str, dict[str, str]] = {}
         # When each device last heard an alert from Parcels, by notify
-        # service (see "One alert at a time"). Kept in memory only.
+        # service (see "One alert at a time"), and one lock per device that
+        # decides, one push at a time, whether a push alerts it. Kept in
+        # memory only.
         self._sounded: dict[str, datetime] = {}
+        self._sound_locks: dict[str, asyncio.Lock] = {}
+        # When the last evaluation that finished began, and the task that
+        # runs one now: another part's alert as quiet hours end waits for
+        # an evaluation since (see _async_wait_released).
+        self._evaluated_at: datetime | None = None
+        self._evaluating: asyncio.Task[Any] | None = None
         self._merged_day: str | None = None
         self._saved = json.dumps(self._data, sort_keys=True)
 
@@ -2516,22 +2555,41 @@ class Notifier:
         *,
         gentle: bool = False,
         answer: bool = False,
+        since: datetime | None = None,
     ) -> bool:
         """Send a notification to one device; return True when it went.
 
         A ``gentle`` one goes quietly to a device that heard an alert from
         Parcels in the last SOUND_SPAN, and an ``answer`` to someone's own
-        reply is never held back (see "One alert at a time").
+        reply is never held back. ``since`` is when its news happened, if
+        known: news after the end of quiet hours isn't what they held. As
+        they end, the devices' own news goes first (see "One alert at a
+        time").
         """
-        if gentle and self.sounded_recently(service):
-            payload = quietly(payload, kind)
-        result = await self._async_call(service, kind, payload, hold=not answer)
+        if not answer and sounds(payload):
+            await self._async_wait_released()
+        result = await self._async_call(
+            service, kind, payload, hold=not answer, gentle=gentle, since=since
+        )
         return result is _Result.SENT
 
-    def sounded_recently(self, service: str) -> bool:
-        """Return True when a device heard an alert from Parcels in SOUND_SPAN."""
-        last = self._sounded.get(service)
-        return last is not None and dt_util.utcnow() - last < SOUND_SPAN
+    async def _async_wait_released(self) -> None:
+        """As quiet hours end, let an evaluation since then go first.
+
+        It starts the iPhones' Live Activities, whose start is then their one
+        alert, and sends the news quiet hours held, before another part's
+        notifications. Never from within an evaluation.
+        """
+        ended = self._after_quiet_hours(dt_util.utcnow())
+        if (
+            ended is None
+            or not self._ready
+            or self._stopped
+            or (self._evaluated_at is not None and self._evaluated_at >= ended)
+            or asyncio.current_task() is self._evaluating
+        ):
+            return
+        await self._async_evaluate(since=ended)
 
     def _after_quiet_hours(self, now: datetime) -> datetime | None:
         """Return when quiet hours ended, while that's less than SOUND_SPAN ago."""
@@ -2608,7 +2666,7 @@ class Notifier:
             "test_activity_running": "test" in state,
         }
 
-    async def _async_evaluate(self) -> None:
+    async def _async_evaluate(self, since: datetime | None = None) -> None:
         """Bring activities, notifications and the timer up to date.
 
         Sending can take longer than the debouncer waits. News read while a
@@ -2616,15 +2674,23 @@ class Notifier:
         gets a mix of old and new, and a flip back is quiet on every device.
         The last of EVALUATION_ROUNDS finishes from today's parcels as they
         were when it began, and news read during it gets an evaluation of its
-        own soon after, for every device alike.
+        own soon after, for every device alike. With ``since``, nothing is
+        done when an evaluation that began then or later has finished; one
+        that failed or was cancelled doesn't count.
         """
         async with self._lock:
-            if self._stopped:
+            if self._stopped or (
+                since is not None
+                and self._evaluated_at is not None
+                and self._evaluated_at >= since
+            ):
                 return
             self._ready = True
+            self._evaluating = asyncio.current_task()
             self._cancel_timer()
             ctx = self._next_round()
             rounds = EVALUATION_ROUNDS
+            finished = False
             try:
                 while True:
                     rounds -= 1
@@ -2632,12 +2698,16 @@ class Notifier:
                     if self._stopped or not self._changed or rounds == 0:
                         break
                     ctx = self._next_round()
+                finished = True
             except Exception as err:
                 _LOGGER.error(
                     "Updating the parcel notifications failed: %s",
                     describe_error(err),
                 )
             finally:
+                self._evaluating = None
+                if finished:
+                    self._evaluated_at = ctx.now
                 # Each look for a token that finds none waits longer.
                 self._pin_tries = 0 if self._pin_at is None else self._pin_tries + 1
                 if self._changed:
@@ -3977,7 +4047,12 @@ class Notifier:
         del self._data["test"]
 
     async def _async_send(
-        self, service: str, kind: DeviceKind, payload: dict[str, Any]
+        self,
+        service: str,
+        kind: DeviceKind,
+        payload: dict[str, Any],
+        *,
+        since: datetime | None = None,
     ) -> _Result:
         """Call a mobile_app notify service; nothing that is sent is logged.
 
@@ -3985,7 +4060,9 @@ class Notifier:
         """
         if self._restartable and self._changed:
             return _Result.STALE
-        return await self._async_call(service, kind, payload)
+        return await self._async_call(
+            service, kind, payload, since=since, evaluating=True
+        )
 
     async def _async_call(
         self,
@@ -3994,25 +4071,80 @@ class Notifier:
         payload: dict[str, Any],
         *,
         hold: bool = True,
+        gentle: bool = False,
+        since: datetime | None = None,
+        evaluating: bool = False,
     ) -> _Result:
         """Call a mobile_app notify service; nothing that is sent is logged.
 
-        Every push of Parcels goes through here. In the first SOUND_SPAN after
-        quiet hours end, a notification to a device that already heard an
-        alert since goes quietly, unless ``hold`` is off (see "One alert at a
-        time").
+        Every push of Parcels goes through here. Whether one alerts a device
+        is decided under the device's lock, one push at a time, and an alert
+        claims the device before it's sent, so that pushes from several parts
+        at once find it claimed; one that fails or is cancelled gives the
+        claim back. What goes quietly then is up to :meth:`_goes_quietly`
+        (see "One alert at a time"). An evaluation's push that waited for the
+        lock while the parcels changed isn't sent: the next round sends what
+        holds.
         """
         if not self.hass.services.has_service(NOTIFY_DOMAIN, service):
             _LOGGER.debug("A device (%s) has no notify service", kind)
             return _Result.MISSING
-        alerts = sounds(payload)
-        if alerts and hold:
-            now = dt_util.utcnow()
-            ended = self._after_quiet_hours(now)
-            last = self._sounded.get(service)
-            if ended is not None and last is not None and last >= ended:
+        if not sounds(payload):
+            return await self._async_deliver(service, kind, payload)
+        lock = self._sound_locks.setdefault(service, asyncio.Lock())
+        async with lock:
+            if evaluating and self._restartable and self._changed:
+                return _Result.STALE
+            if self._goes_quietly(
+                service, payload, hold=hold, gentle=gentle, since=since
+            ):
                 payload = quietly(payload, kind)
-                alerts = sounds(payload)
+            if sounds(payload):
+                before = self._sounded.get(service)
+                self._sounded[service] = dt_util.utcnow()
+                result = _Result.FAILED
+                try:
+                    result = await self._async_deliver(service, kind, payload)
+                finally:
+                    if result is not _Result.SENT:
+                        if before is None:
+                            self._sounded.pop(service, None)
+                        else:
+                            self._sounded[service] = before
+                return result
+        return await self._async_deliver(service, kind, payload)
+
+    def _goes_quietly(
+        self,
+        service: str,
+        payload: Mapping[str, Any],
+        *,
+        hold: bool,
+        gentle: bool,
+        since: datetime | None,
+    ) -> bool:
+        """Return True for an alert that goes quietly, as the device just had one.
+
+        A ``gentle`` one within SOUND_SPAN of the device's last alert. In the
+        first SOUND_SPAN after quiet hours end, what they held once the device
+        heard an alert since: not an answer (``hold`` off), nor news of what
+        happened after they ended (``since``), nor time-sensitive news.
+        """
+        last = self._sounded.get(service)
+        if last is None:
+            return False
+        now = dt_util.utcnow()
+        if gentle and now - last < SOUND_SPAN:
+            return True
+        if not hold or marked_time_sensitive(payload.get("data")):
+            return False
+        ended = self._after_quiet_hours(now)
+        return ended is not None and last >= ended and (since is None or since <= ended)
+
+    async def _async_deliver(
+        self, service: str, kind: DeviceKind, payload: dict[str, Any]
+    ) -> _Result:
+        """Call a mobile_app notify service as it is."""
         try:
             await self.hass.services.async_call(
                 NOTIFY_DOMAIN, service, payload, blocking=True
@@ -4022,8 +4154,6 @@ class Notifier:
                 "Notifying a device (%s) failed: %s", kind, describe_error(err)
             )
             return _Result.FAILED
-        if alerts:
-            self._sounded[service] = dt_util.utcnow()
         return _Result.SENT
 
     def _retry(self, now: datetime) -> None:
@@ -4182,7 +4312,9 @@ class Notifier:
             urgent=time_sensitive(parcel.state, ctx.today),
             actions=actions,
         )
-        result = await self._async_send(device.service, device.kind, payload)
+        result = await self._async_send(
+            device.service, device.kind, payload, since=_news_time(parcel.state)
+        )
         if result is not _Result.SENT:
             self.forget_buttons(actions)
         if result is _Result.SENT:
