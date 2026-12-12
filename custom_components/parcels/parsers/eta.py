@@ -1821,10 +1821,12 @@ def _first_words(s: str, count: int) -> str:
     return s[: words[-1].end()] if words else ""
 
 
-def _after_anchor(s: str) -> str:
+def _after_anchor(s: str, *, paid_for: bool = False) -> str:
     """Return the text after the last delivery phrase in ``s``.
 
-    A delivery word in a place ("ponto de entrega") is no delivery phrase.
+    A delivery word in a place ("ponto de entrega") is no delivery phrase;
+    with ``paid_for``, nor is one that's paid for ("Pay the import duties
+    for your delivery by").
     """
     end = 0
     for regex in (_STRONG_RE, _WEAK_RE):
@@ -1833,8 +1835,22 @@ def _after_anchor(s: str) -> str:
                 s, max(0, match.start() - 30), match.start()
             ) or _PLACE_AFTER_RE.match(s, match.end()):
                 continue
+            if paid_for and _paid_for(s, match.start()):
+                continue
             end = max(end, match.end())
     return s[end:]
+
+
+def _paid_for(s: str, start: int) -> bool:
+    """Return True when the words before ``start`` pay for what follows.
+
+    A pay word, then a preposition right before it: "Pague as taxas da sua
+    entrega", "Bezahlen Sie die Gebühren für die Zustellung".
+    """
+    return bool(_FOR_BEFORE_RE.search(s, 0, start)) and any(
+        _PAY_PURPOSE_RE.fullmatch(" ".join(match.group(0).split()))
+        for match in _PURPOSE_STEM_RE.finditer(s, 0, start)
+    )
 
 
 def _date_dot(text: str, pos: int) -> bool:
@@ -1843,13 +1859,22 @@ def _date_dot(text: str, pos: int) -> bool:
     return bool(match and text[match.end()].islower())
 
 
-def _is_deadline(before: str, after: str, atom: _Atom, *, ready: bool = False) -> bool:
+def _is_deadline(
+    before: str,
+    after: str,
+    atom: _Atom,
+    *,
+    ready: bool = False,
+    paid_for: bool = False,
+) -> bool:
     """Return True when the words around a date make it a deadline.
 
-    ``ready`` also counts the words for a ready parcel, as collect-by dates do.
+    ``ready`` also counts the words for a ready parcel, as collect-by dates
+    do; ``paid_for`` reads a delivery that's paid for as no delivery phrase
+    (see :func:`_after_anchor`).
     """
     stems = _PURPOSE_STEM_RE if ready else _DEADLINE_STEM_RE
-    tail = _last_words(_after_anchor(before), DEADLINE_MAX_WORDS)
+    tail = _last_words(_after_anchor(before, paid_for=paid_for), DEADLINE_MAX_WORDS)
     if _DEADLINE_NOUN_RE.search(tail):
         return True
     limited = bool(_LIMIT_END_RE.search(before))
@@ -3020,8 +3045,20 @@ def _collects(found: _Located, pickup: bool) -> bool:
     )
     own = _purposes(tail.rsplit(",", 1)[-1])
     # "Abholbar vom 12.12. bis 22.12.": a range for collecting ends on its
-    # last day.
+    # last day; so does one with the word after it ("Vom 12.12. bis 22.12.
+    # abholbar").
     if found.start != found.end and own and own[-1][2] == "collect":
+        return True
+    if (
+        found.start != found.end
+        and not own
+        and (later := _purposes(following))
+        and later[0][2] == "collect"
+        and not (
+            _STRONG_RE.search(following, 0, later[0][0])
+            or _WEAK_RE.search(following, 0, later[0][0])
+        )
+    ):
         return True
     if _is_deadline(found.before, found.after, found.atom, ready=True):
         purpose = _nearest_purpose(tail, following)
@@ -3042,7 +3079,13 @@ def _collects(found: _Located, pickup: bool) -> bool:
         return bool(_collect_purpose(stems[-1][2], context, pickup))
     later = _purposes(found.after)
     if not later:
-        return False
+        # A pickup notice's own period, said with no word for it ("A
+        # encomenda fica no cacifo durante 3 dias"); not a delivery's.
+        return pickup and not any(
+            regex.search(text)
+            for regex in (_STRONG_RE, _WEAK_RE, _DELIVERS_RE)
+            for text in (found.clause, found.after)
+        )
     if _STRONG_RE.search(found.after, 0, later[0][0]) or _WEAK_RE.search(
         found.after, 0, later[0][0]
     ):
@@ -3105,7 +3148,33 @@ _PAY_LABEL_RE = re.compile(
     r"|scadenza(?: del)? pagamento|(?:da )?pagare entro(?: il)?|pagamento entro(?: il)?"
     r"|uiterste betaaldatum|betaaldatum|vervaldatum"
     r"|(?:te )?betalen (?:voor|tot)|betaal (?:voor|uiterlijk)"
+    r"|(?:pagamento|pago)(?: [a-z]+){0,3} (?:efetuad|efectuad|realizad|feit|hech)[oa]"
+    r" (?:ate(?: ao| a| o)?|antes d[eo]|hasta(?: el)?|antes del?)"
+    r"|pagamento (?:va|deve essere|dovra essere) effettuat[oa] (?:entro(?: il)?|prima del)"
+    r"|payment (?:must|should|has to|needs to) be (?:made|completed|received)"
+    r" (?:by|before|no later than|not later than)"
+    r"|(?:which|payment|amount|duties|taxes|charges|fees|it) (?:is|are) due"
+    r" (?:by|before|on)|payable (?:by|before|until)"
+    r"|zahlung (?:muss|sollte|ist)(?: [a-z]+)? (?:bis(?: zum| spatestens)?|spatestens)"
+    r"|paiement (?:doit etre |sera )?effectue (?:avant(?: le)?|au plus tard(?: le)?)"
+    r"|betaling (?:moet|dient)(?: [a-z]+)? (?:uiterlijk|voor|tot)"
     r")\s*[:\-\u2013]?\s*\Z"
+)
+# A limit word alone after a comma ("Pague os direitos aduaneiros, até 18 de
+# dezembro"): the words before the comma say what the date is for, folded.
+_LIMIT_ONLY_RE = re.compile(
+    r"\A\s*(?:ate|ate ao|ate a|by|before|until|no later than|not later than|hasta(?: el)?"
+    r"|antes del?|bis(?: zum| spatestens)?|spatestens(?: bis)?(?: zum)?|avant(?: le)?"
+    r"|jusqu'(?:au|a)|au plus tard(?: le)?|entro(?: il)?|non oltre(?: il)?|uiterlijk"
+    r"|voor|tot)\s*\Z"
+)
+# A preposition and its article right before a word make it the object of
+# what comes before ("Pay the import duties for your delivery by 18
+# December"), folded.
+_FOR_BEFORE_RE = re.compile(
+    r"(?<![a-z])(?:for|of|da|das|do|dos|de|del|della|dello|delle|fur|pour|per|voor|van)"
+    r"(?:\s+(?:the|your|a|o|as|os|sua|seu|suas|seus|la|el|su|tu|die|der|das|den|ihre"
+    r"|ihr|votre|vos|le|les|il|lo|tua|uw|je|het))?\s*\Z"
 )
 # A delivery verb between a date and its purpose makes it the delivery's
 # day ("Pay now and we'll deliver by 14 December"), folded.
@@ -3127,9 +3196,10 @@ def _pay_purpose(own: str) -> tuple[bool | None, int]:
     """Return whether the last deadline stem of a date's own words is to pay.
 
     None without one; with where the words after that stem start. Expiry
-    and hold stems ("valid until", "held until … to pay") say nothing, and
+    and hold stems ("valid until", "held until … to pay") say nothing,
     paying after which something happens is a condition, not what the date
-    is for.
+    is for, and a word after paying and its preposition is what's paid for
+    ("Pay the import duties for your delivery by 18 December").
     """
     last: tuple[bool | None, int] = (None, 0)
     for match in _PURPOSE_STEM_RE.finditer(own):
@@ -3139,9 +3209,22 @@ def _pay_purpose(own: str) -> tuple[bool | None, int]:
         paying = bool(_PAY_PURPOSE_RE.fullmatch(word))
         if paying and _AFTER_PAYING_RE.search(own, 0, match.start()):
             continue
+        if not paying and last[0] and _FOR_BEFORE_RE.search(own, 0, match.start()):
+            continue
         end = _WORD_END_RE.match(own, match.end())
         last = (paying, end.end() if end else match.end())
     return last
+
+
+def _delivers(own: str, start: int) -> bool:
+    """Return True when a delivery verb follows ``start`` in a date's words.
+
+    Not a delivery noun after a preposition ("for your delivery").
+    """
+    return any(
+        not _FOR_BEFORE_RE.search(own, 0, match.start())
+        for match in _DELIVERS_RE.finditer(own, start)
+    )
 
 
 def find_pay_by(
@@ -3168,26 +3251,30 @@ def find_pay_by(
     for found in _located(text, reference, tz, lang):
         if not ref <= found.end <= ref + timedelta(days=MAX_PAY_DAYS):
             continue
-        if _is_other(found.before, found.after, found.atom):
-            continue
-        words = _after_anchor(found.before)
+        words = _after_anchor(found.before, paid_for=True)
         tail = _last_words(words, DEADLINE_MAX_WORDS)
+        # A label of the last day to pay is never another date's ("O
+        # pagamento deve ser efetuado até 18/12/2026").
         if _PAY_LABEL_RE.search(tail) or _PAY_LABEL_RE.search(found.cell):
             return found.end
+        if _is_other(found.before, found.after, found.atom):
+            continue
         own = tail.rsplit(",", 1)[-1]
+        if _LIMIT_ONLY_RE.match(own) and "," in tail:
+            own = tail.rsplit(",", 2)[-2] + own
         paying, after = _pay_purpose(own)
-        if paying is False or _DELIVERS_RE.search(own, after):
+        if paying is False or _delivers(own, after):
             continue
         if paying:
             if found.start != found.end or _is_deadline(
-                found.before, found.after, found.atom
+                found.before, found.after, found.atom, paid_for=True
             ):
                 return found.end
             continue
         # No purpose of its own: a delivery phrase before it makes it the
         # delivery's day.
         if len(words) < len(found.before) or not _is_deadline(
-            found.before, found.after, found.atom
+            found.before, found.after, found.atom, paid_for=True
         ):
             continue
         following = (

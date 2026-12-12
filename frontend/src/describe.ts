@@ -218,6 +218,26 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
   return parts.join(" · ");
 }
 
+/**
+ * A customs hold for screen readers: "Pay customs by Fri 1 Jan", else since
+ * when it's held, as "Held at customs since Sat 12 Dec"; "Customs paid".
+ */
+function customsLine(parcel: Parcel, since: string, locale: LocaleOptions): string {
+  const customs = parcel.customs;
+  if (customs?.settled) {
+    return STRINGS.customsPaid;
+  }
+  if (customs?.payment && customs.pay_by) {
+    const date = formatDate(customs.pay_by, locale);
+    return fmt(STRINGS.payCustomsBy, {
+      date: customs.pay_by_typical ? `${date} (${STRINGS.typical})` : date,
+    });
+  }
+  return fmt(customs?.payment ? STRINGS.payCustomsHeldSince : STRINGS.heldAtCustomsSince, {
+    date: since,
+  });
+}
+
 /** The estimated delivery of a parcel without an expected day. */
 function estimateOf(parcel: Parcel): Parcel["estimate"] {
   return parcel.restricted || etaRange(parcel) !== null ? null : parcel.estimate;
@@ -346,7 +366,11 @@ export function describeParcel(parcel: Parcel, context: ChipContext): string {
       parts.push(fmt(STRINGS.readyForPickupSince, { date: day }));
       break;
     case "status":
-      parts.push(fmt(STRINGS.statusOn, { status, date: day }));
+      parts.push(
+        isCustomsHold(parcel)
+          ? customsLine(parcel, day, locale)
+          : fmt(STRINGS.statusOn, { status, date: day }),
+      );
       break;
     case "late":
       if (status) {

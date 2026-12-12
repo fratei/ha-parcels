@@ -2405,6 +2405,78 @@ def _handed_over(
     return False
 
 
+# Duties a sentence says were paid, prepaid or included, or that there are
+# none, folded: news of the journey, not a hold ("Duties and taxes: paid by
+# the shipper.", "Import VAT: included", "IVA de importação foi cobrado
+# pelo vendedor (IOSS)", "Die Zollgebühren wurden bereits bezahlt").
+_DUTIES_PAID_RE = re.compile(
+    r"(?<![a-z])(?:"
+    r"pre-?paid|paid by (?:the )?(?:sender|shipper|seller|merchant|retailer|vendor)"
+    r"|(?:has|have|had) been (?:pre-?)?paid|(?:was|were) (?:pre-?)?paid"
+    r"|already (?:been )?paid|: (?:pre-?)?paid|no (?:import )?(?:charges|duties|taxes|fees)"
+    r"|(?:foi|foram) (?:pag|cobrad|liquidad)[a-z]*|(?:pag|cobrad)[oa]s? pel[oa]"
+    r"|ja (?:foi|foram|esta|estao) pag[a-z]*"
+    r"|(?:fue|fueron|ha sido|han sido|esta|estan) (?:ya )?(?:pagad|abonad|cobrad)[a-z]*"
+    r"|ya (?:esta|estan|fue|fueron) (?:pagad|abonad)[a-z]*|pagad[oa]s? por"
+    r"|(?:wurden?|ist|sind) (?:bereits |schon )?(?:bezahlt|beglichen|entrichtet"
+    r"|vorausbezahlt)|bereits bezahlt|vorausbezahlt"
+    r"|(?:a|ont) ete (?:payes?|regles?|acquittes?|prepayes?)|deja payes?|payes? par"
+    r"|(?:e|sono) (?:gia )?stat[oaie] pagat[a-z]*|gia pagat[a-z]*|pagat[oaie] dal"
+    r"|(?:is|zijn) (?:al |reeds )?(?:betaald|voldaan|vooruitbetaald)|vooruitbetaald"
+    r")(?![a-z])"
+)
+# Duties included, in a sentence without an amount ("Duties and taxes are
+# included", "Aranceles incluidos"): a line of what's due names its amount
+# ("Direitos e IVA incluídos: 6,75 €"), folded.
+_DUTIES_INCLUDED_RE = re.compile(
+    r"(?<![a-z])(?:(?:are|is) included|included in|: included|incluid[oa]s?"
+    r"|inklusive|inbegriffen|enthalten|inclus|compris|inclus[oaie]|inbegrepen"
+    r"|inclusief)(?![a-z])"
+)
+# Still to be paid, as a hold says: "released once the duties have been
+# paid", folded.
+_DUTIES_PENDING_RE = re.compile(
+    r"(?<![a-z])(?:once|until|as soon as|when|sobald|bis|wenn|assim que|ate que"
+    r"|quando|logo que|una vez|hasta que|cuando|une fois|jusqu'a ce que|des que"
+    r"|quand|finche|appena|zodra|totdat|wanneer)(?![a-z])"
+)
+# Paying them first, then other news: "Após o pagamento das taxas
+# aduaneiras, a sua encomenda está disponível para levantamento", folded.
+_AFTER_PAYING_DUTIES_RE = re.compile(
+    r"(?<![a-z])(?:(?:after|following|upon) (?:the )?payment of|apos o pagamento d"
+    r"|depois do pagamento d|tras el pago d|despues del pago d"
+    r"|nach (?:der )?(?:zahlung|bezahlung) d|apres (?:le )?(?:paiement|reglement) d"
+    r"|dopo il pagamento d|na (?:de )?betaling van)"
+)
+_SENTENCE_END_RE = re.compile(r"[.!?;](?=\s|\Z)|\n")
+
+
+def _duties_settled(s: str, start: int, end: int) -> bool:
+    """Return True when a customs phrase's sentence says its duties are settled.
+
+    That is paid, prepaid or included, or that there are none, unless still
+    to be paid ("once the duties have been paid"); or paid before other
+    news of the parcel in the same sentence.
+    """
+    begin = max((m.end() for m in _SENTENCE_END_RE.finditer(s, 0, start)), default=0)
+    stop = _SENTENCE_END_RE.search(s, end)
+    sentence = s[begin : stop.start() if stop else len(s)]
+    paid = _DUTIES_PAID_RE.search(sentence) or (
+        _DUTIES_INCLUDED_RE.search(sentence) and not re.search(r"[0-9]", sentence)
+    )
+    if paid and not _DUTIES_PENDING_RE.search(sentence):
+        return True
+    paying = _AFTER_PAYING_DUTIES_RE.search(sentence)
+    news = phrase_regex(
+        (
+            *KIND_PHRASES[MailKind.READY_FOR_PICKUP],
+            *KIND_PHRASES[MailKind.DELIVERED],
+            *KIND_PHRASES[MailKind.OUT_FOR_DELIVERY],
+        )
+    )
+    return paying is not None and bool(news.search(sentence, paying.end()))
+
+
 def _match_ok(
     s: str,
     text: str,
@@ -2416,6 +2488,8 @@ def _match_ok(
     today: date | None = None,
 ) -> bool:
     if any(a <= match.start and match.end <= b for a, b in exclusions):
+        return False
+    if match.kind is MailKind.CUSTOMS and _duties_settled(s, match.start, match.end):
         return False
     clause_start, clause_end = _clause(s, text, match.start, match.end, lang)
     if clause_end < len(s) and s[clause_end] == "?":

@@ -616,9 +616,12 @@ api.parcel.app, which Parcels contacts itself with your API key.
   suggestion you accept. Parcels never opens the link. Only the people who
   may see the parcel see it, on the Parcels page. DHL's and FedEx's pages
   carry their notice's own token, which may open the duty invoice or
-  change the delivery, so it never goes to the phones: their **Pay
-  customs** button opens the parcel's details. CTT's portal, the same for
-  everyone, is the button's own link.
+  change the delivery: it's stored with the parcel in Home Assistant, for
+  its details, and never sent to the phones or anywhere else, such as the
+  logs, the diagnostics, the calendar feed, Assist, the AI tool or
+  `parcels.get_deliveries`. Their **Pay customs** button on the phones
+  opens the parcel's details. CTT's portal, the same for everyone, is the
+  button's own link.
 - **Opening an e-mail.** **Open the e-mail**, on a row of a parcel's
   **E-mails**, links to the message in Gmail or Outlook.com on the web: the
   link holds the mailbox's address and the message's ID in it, never the
@@ -1284,8 +1287,8 @@ A parcel's details also help with what its news asks of you:
   gives no time." when the carrier documents none; **Map**, when the point
   has an address; and "Bring an ID." at the counters that ask for one.
   **Show the code** shows its PIN or pickup code large, with the point's
-  name and the last day, to show at the counter or type at the locker;
-  screen readers read it one character at a time.
+  name and the last day, "(typical)" when it is, to show at the counter or
+  type at the locker; screen readers read it one character at a time.
   Parcels draws no QR code or barcode: InPost and Correos document that
   theirs exist, not what they hold, so one drawn from the code might not
   open the locker.
@@ -1665,7 +1668,9 @@ How they behave:
   update. A window with only an end ("by 14:00") counts down only while the
   parcel is out for delivery. A shared activity shows no countdown while one
   of its packages has a failed attempt or a problem, so its text says so
-  ("2 of 5 delivered · 1 problem · next: Amazon via DPD 13–14h"); a parcel's
+  ("2 of 5 delivered · 1 problem · next: Amazon via DPD 13–14h"), and a
+  customs hold as one, "1 to pay customs", or "1 at customs" when nothing
+  is asked or it's paid; a parcel's
   own activity keeps its countdown. No activity counts down while it shows a
   delivery PIN.
 - Updates are sent only when something changes, and silently unless the
@@ -1925,9 +1930,10 @@ With **Remind of pickups and customs** on, as it is unless you turn it off
   a phone that the parcel's Live Activity or notification told of the hold
   that day, which says so itself; and again at the start time 2 days
   before the last day to pay, as CTT reminds you. A hold on a parcel
-  already shown with a problem brings no news of its own, so the iPads and
-  Android phones, whose notification still says what the problem was, get
-  it as Parcels learns of the hold; so do they with problems muted (see
+  already shown with a problem, or as held at customs with nothing to pay,
+  brings no news of its own, so the iPads and Android phones, whose
+  notification still says what they were told, get it as Parcels learns
+  of the request; so do they with problems muted (see
   [Muted statuses](#muted-statuses)), which keep the hold's news from them.
   Without a payment page, it says to pay through the carrier's official
   site or app.
@@ -1961,7 +1967,8 @@ With **Remind of pickups and customs** on, as it is unless you turn it off
   was paid for, or was muted, archived or removed. One whose point, last
   day or amount changed leaves at once: as when a parcel moves to another
   point, the new one comes at its own moment, that evening too if it's
-  still before quiet hours. A reminder muting took off doesn't come back
+  still before quiet hours; changed back the same day, the one that holds
+  comes again. A reminder muting took off doesn't come back
   when the shop or carrier is unmuted: the parcel's next one comes at its
   own moment.
 - They have [buttons](#buttons-on-notifications), and tapping one opens the
@@ -2420,7 +2427,10 @@ the notice, as CTT counts them.
   point's kind: 3 days at an Amazon locker, 7 at an Amazon counter or a
   CTT counter, 5 at a CTT locker and 14 at other points; 3 without the
   point's name. At another carrier's point, such as an InPost locker or a
-  GLS ParcelShop, the carrier's own time counts when it's shorter.
+  GLS ParcelShop, the carrier's own time counts when it's shorter. With
+  only Amazon's e-mail, the point's name says whose it is ("Citypaq …",
+  "Cacifo InPost …"), and a locker of a network not known counts 3 days,
+  as an Amazon locker.
 - **No time documented**: UPS, FedEx, DHL Express, Paack, Vinted Go and the
   others document none for Portugal or Spain, and FedEx says each notice
   gives its own. Their parcels get no typical day and no reminder: their
@@ -2450,27 +2460,39 @@ parcel until you pay them.
 Parcels reads customs notices from the carriers' own e-mails, from CTT,
 CTT Expresso, DHL, UPS, FedEx and DPD:
 
-- **What's due**: the amount to pay, when the notice gives it: the first
-  amount after its label, as "Total a pagar: 6,75 € (IVA incluído
-  1,26 €)", or the notice's only one, never the VAT in it, the goods'
-  value, a weight or a count; a notice whose amounts are unclear gives
-  none. A notice can name the duties or import charges without the word
-  customs. The last day to pay, when the notice gives one, as "Pague até
-  …" or "Payment due date: …", also in a table, never a day to collect or
-  a delivery day. Without one, a CTT or CTT Expresso parcel's is typical:
+- **What's due**: the amount to pay, when the notice gives it: the amount
+  after its label, as "Total a pagar: 6,75 € (IVA incluído 1,26 €)" or
+  "Amount due (incl. VAT of EUR 4.46): EUR 23.85", the total after "=",
+  or the notice's only one; never the VAT in it, the goods' value, a
+  weight, a count or what the sender owes. A notice whose amounts are
+  unclear gives none. A notice can name the duties or import charges
+  without the word customs; news that they were paid, prepaid or included,
+  as with DDP or IOSS, is no hold, nor is a parcel that waits at its point
+  once they're paid. The last day to pay, when the notice gives one, as
+  "Pague até …", "Payment due date: …" or "O pagamento deve ser efetuado
+  até …", also in a table, never a day to collect or a delivery day. Without one, a CTT or CTT Expresso parcel's is typical:
   20 days from the notice. CTT counts its 20 days from the parcel's
   arrival in Portugal, and its notice may come before or after it, so the
   real last day can differ: CTT's portal shows it.
-- **Paid, or nothing to pay**: a receipt, a notice that the shipper or the
-  seller paid (as with IOSS), or one that nothing is due, in any of the 7
-  languages, asks for nothing, and ends what an earlier notice of the hold
-  asked. So does a total of €0.00. Cash on delivery, paid to the driver,
-  is no customs charge.
+- **Paid, or nothing to pay**: a receipt, an amount paid that covers what
+  was due, a notice that the shipper or the seller paid (as with IOSS), or
+  one that nothing is due, in any of the 7 languages, asks for nothing,
+  and ends what an earlier notice of the hold asked. So does a total of
+  €0.00. It must say so outright: "Once payment has been received, we
+  will deliver", "If you have already paid, please disregard this
+  message", a question, or nothing more to pay the driver are parts of a
+  request. In doubt, Parcels keeps asking: a payment missed can send the
+  parcel back, while the carrier's site shows one already made. Cash on
+  delivery, paid to the driver, is no customs charge.
 - **Its own state**: the parcel says "Pay customs" on the Parcels page,
   also on the week's boxes, and "Pay customs by Mon 7 Dec · €6.75" in its
   Live Activity, its notifications and the persistent notification, with
-  "(typical)" after a typical day; "Held at customs" when the notice asks
-  for nothing. Its next news, such as in transit once paid, ends it.
+  "(typical)" after a typical day and the month when it's a week or more
+  away; "Held at customs" when the notice asks for nothing, and "Customs
+  paid" once a notice says it was paid. An iPad's or Android phone's
+  notification of the hold is replaced, quietly, when what it asks changes
+  or it's paid. Its next news, such as in transit once paid, ends it.
+  Screen readers hear by when to pay, or since when it's held.
 - **Where to pay**: **Pay customs** opens CTT's clearance portal for CTT and
   CTT Expresso, and for DHL and FedEx the payment page their notice links,
   when it's on the host they document for payments and its words speak of
@@ -4169,8 +4191,11 @@ actions:
   **Dismiss** removes it; **Accept** adds only its tracking number, and
   the parcel's status stays as it is.
 - **A parcel says Pay customs, but it was paid.** A carrier's notice that
-  it was paid, or that nothing is due, ends the request; until one comes,
-  or other news of the parcel, it says Pay customs. Mark it delivered once
+  it was paid, or that nothing is due, ends the request, and the parcel
+  says "Customs paid"; until one comes, or other news of the parcel, it
+  says Pay customs. In doubt Parcels keeps asking: a notice that only says
+  what happens once you pay, or to ignore it if you already did, ends
+  nothing. The carrier's site shows a payment made. Mark it delivered once
   it arrives.
 - **No Open the e-mail link.** It shows on an e-mail's row to the mailbox's
   owner, or to administrators when the mailbox has none, for 120 days after

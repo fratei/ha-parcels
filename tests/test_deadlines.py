@@ -412,9 +412,10 @@ async def test_a_payment_token_stays_on_the_page(
 ) -> None:
     """DHL's payment page carries its notice's token, which may change the delivery.
 
-    Like a PIN, it stays off the phones, the logs, the stored state, the
-    diagnostics, get_deliveries, Assist, the LLM tool and the calendar feed:
-    only the parcel's details on the Parcels page link it.
+    Like a PIN, it's stored only with the parcel, for its details on the
+    Parcels page: never in the pushes, the logs, the reminders' and the
+    notifier's state, the diagnostics, get_deliveries, Assist, the LLM tool
+    or the calendar feed.
     """
     caplog.set_level(logging.DEBUG)
     events = async_capture_events(hass, MATCH_ALL)
@@ -819,6 +820,70 @@ async def test_a_hold_on_an_older_problem_still_gets_its_notice(world: World) ->
     await world.changed()
     for payloads in world.take():
         assert [payload["title"] for payload in payloads] == ["Pay customs"]
+
+
+@pytest.mark.parametrize(("carrier", "amount"), [("ctt", "6.75"), ("ups", "18.40")])
+async def test_a_request_after_held_at_customs_says_pay_customs(
+    world: World, carrier: str, amount: str
+) -> None:
+    """Held at customs at 10:00, asked to pay at 11:00, the same day.
+
+    The Android phone heard only that it's held, which asks for nothing:
+    "Pay customs" goes to it as the request comes, also for UPS, which
+    gives no last day to pay and so no reminder. The iPhones' activities
+    show the request.
+    """
+    parcel = world.env.parcel(eta=on(), merchant="Temu", carrier=carrier)
+    await world.changed()
+    await world.goto(at(8))
+    for phone in (world.alex, world.sam):
+        world.env.token(phone, tag_of(parcel))
+    hold(world, parcel, CustomsDue(), at(10))
+    await world.goto(at(10))
+    await world.changed()
+    [news] = world.pixel.take_all()
+    assert "Held at customs" in news["message"]
+    for phone in (world.alex, world.sam):
+        phone.take_all()
+
+    hold(
+        world,
+        parcel,
+        CustomsDue(payment=True, amount=amount, currency="EUR"),
+        at(11),
+    )
+    await world.goto(at(11))
+    await world.changed()
+    [notice] = world.pixel.take_all()
+    assert notice["title"] == "Pay customs"
+    for phone in (world.alex, world.sam):
+        [update] = phone.take_all()
+        assert "Pay customs" in update["message"]
+
+
+async def test_an_amount_changed_back_is_on_the_phones_again(world: World) -> None:
+    """€23.85, then €25.10, then €23.85 again the same day.
+
+    Each change takes the request off the phones and sends the one that
+    holds, also the first again.
+    """
+    parcel = world.env.parcel(merchant="Loja Exemplo", carrier="dhl")
+    for hour, amount in ((10, "23.85"), (11, "25.10"), (12, "23.85")):
+        hold(
+            world,
+            parcel,
+            CustomsDue(payment=True, amount=amount, currency="EUR"),
+            at(hour),
+        )
+        await world.goto(at(hour))
+        await world.changed()
+        for payloads in world.take():
+            *cleared, notice = payloads
+            assert [payload["message"] for payload in cleared] == (
+                ["clear_notification"] if hour > 10 else []
+            )
+            assert notice["title"] == "Pay customs"
+            assert f"€{amount}" in notice["message"]
 
 
 async def test_nothing_with_the_option_off(

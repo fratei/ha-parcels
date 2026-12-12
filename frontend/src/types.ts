@@ -149,6 +149,8 @@ export interface CustomsHold {
   /** The last day to pay ("YYYY-MM-DD"); typical when the notice gave none. */
   pay_by: string | null;
   pay_by_typical: boolean;
+  /** Its last notice says it was paid, or that nothing is due. */
+  settled?: boolean;
 }
 
 export interface Parcel {

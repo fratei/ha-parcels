@@ -395,6 +395,7 @@ class DeadlineReminders:
         self._forget(today)
         muting = notifier.muting()
         wanted: dict[str, str] = {}
+        items: list[tuple[Parcel, _Due]] = []
         due: list[tuple[Parcel, _Due]] = []
         wakes: list[datetime] = []
         day = today.isoformat()
@@ -404,12 +405,24 @@ class DeadlineReminders:
                     continue
                 for item in self._items(parcel, today, notifier):
                     wanted[item.tag] = item.said
-                    if item.key in data["sent"] or now >= item.until:
-                        continue
-                    if now < item.at:
-                        wakes.append(item.at)
-                    else:
-                        due.append((parcel, item))
+                    items.append((parcel, item))
+        # A shown reminder whose words changed is taken off below, and the one
+        # that holds now goes, also when it went earlier that day: an amount
+        # changed and changed back.
+        stale = {
+            tag
+            for tag in data["shown"]
+            if tag in wanted and data["said"].get(tag, wanted[tag]) != wanted[tag]
+        }
+        for parcel, item in items:
+            if item.tag in stale and data["sent"].get(item.key) == day:
+                del data["sent"][item.key]
+            if item.key in data["sent"] or now >= item.until:
+                continue
+            if now < item.at:
+                wakes.append(item.at)
+            else:
+                due.append((parcel, item))
         for tag in list(data["shown"]):
             if tag not in wanted or data["said"].get(tag, wanted[tag]) != wanted[tag]:
                 await self._async_take_off(tag)

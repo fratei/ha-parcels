@@ -8102,6 +8102,79 @@ async def test_a_customs_hold_says_what_to_pay(env: Env) -> None:
     assert summary(ipad.take()) == [(tag_of(other), "Held at customs \u00b7 DHL")]
 
 
+async def test_the_combined_activity_counts_customs_apart(env: Env) -> None:
+    """With several parcels today, a customs hold isn't counted as a problem."""
+    iphone = env.phone("Alex iPhone", ALEX)
+    env.hub(**{CONF_COLLAPSE_THRESHOLD: 1})
+    held = env.parcel(eta=on(), merchant="AliExpress", carrier="ctt")
+    env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    await env.start()
+    await env.goto(at(9))
+    env.token(iphone, COMBINED)
+    iphone.take()
+    [origin] = held.origins
+    held.events.append(
+        ParcelEvent(
+            time=at(9, 10),
+            source=Source.PARSER,
+            origin=origin,
+            status=S.EXCEPTION,
+            kind=MailKind.CUSTOMS,
+            customs=CustomsDue(payment=True, amount="6.75", currency="EUR"),
+        )
+    )
+    held.touch(at(9, 10))
+    await env.goto(at(9, 10))
+    env.changed()
+    await env.settle()
+    [update] = iphone.take()
+    assert "1 to pay customs" in update["message"]
+    assert "problem" not in update["message"]
+
+
+async def test_a_paid_hold_says_so(env: Env, hass: HomeAssistant) -> None:
+    """After CTT's receipt, the parcel's activity says its customs are paid.
+
+    So do the persistent notification and, quietly, an iPad's notification
+    of the request, until the carrier's next news.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    parcel = env.parcel(eta=on(), merchant="AliExpress", carrier="ctt")
+    await env.start()
+    await env.goto(at(9))
+    env.token(iphone, tag_of(parcel))
+    [origin] = parcel.origins
+    for minute, customs in (
+        (10, CustomsDue(payment=True, amount="6.75", currency="EUR")),
+        (20, CustomsDue(settled=True)),
+    ):
+        parcel.events.append(
+            ParcelEvent(
+                time=at(9, minute),
+                source=Source.PARSER,
+                origin=origin,
+                status=S.EXCEPTION,
+                kind=MailKind.CUSTOMS,
+                customs=customs,
+            )
+        )
+        parcel.touch(at(9, minute))
+        iphone.take()
+        ipad.take()
+        await env.goto(at(9, minute))
+        env.changed()
+        await env.settle()
+    [update] = iphone.take()
+    assert update["message"] == "Customs paid \u00b7 CTT"
+    assert "Customs paid" in (persistent(hass) or "")
+    # An iPad's notification of the request is replaced, quietly.
+    [news] = ipad.take()
+    assert news["message"] == "Customs paid \u00b7 CTT"
+    assert news["data"]["tag"] == tag_of(parcel)
+    assert not sounds(news)
+
+
 async def test_a_typical_last_day_to_pay_says_so(env: Env, hass: HomeAssistant) -> None:
     """CTT's notice gave no day: its typical one, 20 days on, is marked.
 
@@ -8128,7 +8201,7 @@ async def test_a_typical_last_day_to_pay_says_so(env: Env, hass: HomeAssistant) 
     parcel.touch(at(9, 10))
     env.changed()
     await env.settle()
-    text = "Pay customs by Wed 8 (typical) \u00b7 \u20ac6.75 \u00b7 CTT"
+    text = "Pay customs by Wed 8 Jul (typical) \u00b7 \u20ac6.75 \u00b7 CTT"
     [update] = iphone.take()
     assert update["message"] == text
     assert summary(ipad.take()) == [(tag_of(parcel), text)]

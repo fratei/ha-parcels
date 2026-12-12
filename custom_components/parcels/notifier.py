@@ -21,10 +21,12 @@ Device kinds
     iPhones get Live Activities. iPads and Android phones get one normal
     notification per parcel (same tag, each replacing the last) on key
     changes: out for delivery, ready for pickup, delivered, attempted and
-    exception (a customs hold reads "Pay customs by …" with what's due, or
-    "Held at customs"; see :mod:`.customs`), and one per return pickup while
-    it waits. An iPhone gets those notifications too for the parcels of an
-    activity the user dismissed (tag ``parcel-<id>-news``; see Live
+    exception (a customs hold reads "Pay customs by …" with what's due,
+    "Held at customs", or "Customs paid" once a notice says so; see
+    :mod:`.customs`), and one per return pickup while it waits. A change of
+    what a hold asks, or its payment, replaces its notification quietly. An
+    iPhone gets those notifications too for the parcels of an activity the
+    user dismissed (tag ``parcel-<id>-news``; see Live
     Activities), also once they moved to a later day, except news that
     iPhone's activities already showed that day. When newer news takes a
     parcel from out for delivery, ready for pickup or delivered back to
@@ -763,6 +765,16 @@ def _short_day(day: date, today: date) -> str:
     return f"{_WEEKDAYS[day.weekday()]} {day.day}"
 
 
+def _pay_day(day: date, today: date) -> str:
+    """Return a last day to pay for the lock screen, with its month beyond a week.
+
+    "Sun 21" within the next 6 days, "Fri 1 Jan" after them.
+    """
+    if 0 <= (day - today).days < 7:
+        return _short_day(day, today)
+    return _day_word(day, today)
+
+
 def _place(value: str | None) -> str:
     """Return the name of a pickup point for the lock screen, without its address."""
     text = _SPACES.sub(" ", str(value or "")).strip()
@@ -1034,6 +1046,8 @@ _STATUS_TEXT: dict[ParcelStatus, str] = {
 
 # A customs hold (see customs.py).
 CUSTOMS_HELD = "Held at customs"
+# A hold whose last notice says it was paid, or that nothing is due.
+CUSTOMS_PAID = "Customs paid"
 _CURRENCY_SIGNS = {"EUR": "\u20ac", "GBP": "\u00a3", "USD": "$"}
 
 
@@ -1203,9 +1217,10 @@ def _status_texts(state: ParcelState, today: date) -> tuple[str, str]:
         elif later is not None:
             text += f"{SEP}Expected {_day_word(later, today)}"
     elif status is S.EXCEPTION and asks_payment(state):
-        text, critical = _customs_text(state, today, _short_day), "Customs"
+        text, critical = _customs_text(state, today, _pay_day), "Customs"
     elif status is S.EXCEPTION and state.customs is not None:
-        text, critical = CUSTOMS_HELD, "Customs"
+        text = CUSTOMS_PAID if state.customs.settled else CUSTOMS_HELD
+        critical = "Customs"
         if later is not None:
             text += f"{SEP}Expected {_day_word(later, today)}"
     elif status is S.EXCEPTION:
@@ -1449,7 +1464,16 @@ def _combined_content(
     probably = sum(state.inferred for state in states)
     delivered = counts[S.DELIVERED] - probably
     pickup = counts[S.READY_FOR_PICKUP]
-    problems = counts[S.ATTEMPTED] + counts[S.EXCEPTION]
+    # Customs holds count apart from problems: to pay, or held or paid.
+    to_pay = sum(asks_payment(state) for state in states)
+    at_customs = sum(
+        state.status is S.EXCEPTION
+        and state.customs is not None
+        and not asks_payment(state)
+        for state in states
+    )
+    problems = counts[S.ATTEMPTED] + counts[S.EXCEPTION] - to_pay - at_customs
+    stopped = problems + to_pay + at_customs
     out = counts[S.OUT_FOR_DELIVERY]
     picked = sum(entry.done(ctx.today) for entry in returns)
     waiting = len(returns) - picked
@@ -1462,6 +1486,10 @@ def _combined_content(
     parts: list[str] = []
     if pickup:
         parts.append(f"{pickup} ready for pickup")
+    if to_pay:
+        parts.append(f"{to_pay} to pay customs")
+    if at_customs:
+        parts.append(f"{at_customs} at customs")
     if problems:
         parts.append(f"{problems} problem" + ("s" if problems > 1 else ""))
     if waiting:
@@ -1480,7 +1508,7 @@ def _combined_content(
         # The timer would hide the text that names a problem, or the PIN.
         if (
             pin is None
-            and not problems
+            and not stopped
             and (end := _chronometer_end(upcoming, ctx)) is not None
         ):
             when = int(end.timestamp())
@@ -1491,7 +1519,7 @@ def _combined_content(
         icon, color = ICONS[S.OUT_FOR_DELIVERY], COLORS[S.OUT_FOR_DELIVERY]
     elif done:
         icon, color = ICONS[S.DELIVERED], COLORS[S.DELIVERED]
-    elif problems:
+    elif stopped:
         icon, color = ICONS[S.EXCEPTION], COLORS[S.EXCEPTION]
     elif waiting:
         icon, color = RETURN_ICON, PINK
@@ -1786,7 +1814,11 @@ def _persistent_status(state: ParcelState, day: date, today: date) -> str:
     elif status is S.EXCEPTION and asks_payment(state):
         text = _customs_text(state, today, _day_word)
     elif status is S.EXCEPTION:
-        text = CUSTOMS_HELD if state.customs is not None else _STATUS_TEXT[status]
+        text = (
+            (CUSTOMS_PAID if state.customs.settled else CUSTOMS_HELD)
+            if state.customs is not None
+            else _STATUS_TEXT[status]
+        )
         if eta is not None and eta.end > day:
             text += f", expected {_day_word(eta.end, today)}"
     elif expected:
@@ -2210,6 +2242,22 @@ def _undone(day: dict[str, Any], device_id: str, parcel: Parcel) -> bool:
         device_id, {}
     ).get(parcel.id)
     return told == S.DELIVERED.value
+
+
+def _hold_changed(day: dict[str, Any], device_id: str, parcel: Parcel) -> bool:
+    """Return whether a device's notification showed a customs hold since changed.
+
+    What it asks, or that it was paid, while the parcel is still held: its
+    notification is replaced, quietly, as the status is the same. Not what
+    an iPhone's Live Activity showed, which updates itself.
+    """
+    told = day["holds"].get(device_id, {}).get(parcel.id)
+    return (
+        told is not None
+        and parcel.state.status is S.EXCEPTION
+        and day["notified"].get(device_id, {}).get(parcel.id) == S.EXCEPTION.value
+        and told != _hold_key(parcel.state)
+    )
 
 
 def _told(day: dict[str, Any], device_id: str, parcel_id: str) -> bool:
@@ -4433,8 +4481,11 @@ class Notifier:
             self.forget_buttons(actions)
         if result is _Result.SENT:
             day["notified"].setdefault(device.device_id, {})[parcel.id] = status
+            holds = day["holds"].setdefault(device.device_id, {})
             if content.customs:
-                day["holds"].setdefault(device.device_id, {}).update(content.customs)
+                holds.update(content.customs)
+            else:
+                holds.pop(parcel.id, None)
             muted.pop(parcel.id, None)
             hushed.pop(parcel.id, None)
             tapped.pop(parcel.id, None)
@@ -4485,6 +4536,7 @@ class Notifier:
                 _key_news(day, device.device_id, parcel, shown)
                 or _taken_back(day, device.device_id, parcel)
                 or self._due_again(device.device_id, parcel)
+                or _hold_changed(day, device.device_id, parcel)
             ):
                 continue
             tag = _news_tag(_tag_owner(day, device.device_id, parcel.id))
@@ -4538,6 +4590,7 @@ class Notifier:
                 _key_news(day, device.device_id, parcel, shown)
                 or _taken_back(day, device.device_id, parcel)
                 or self._due_again(device.device_id, parcel)
+                or _hold_changed(day, device.device_id, parcel)
             ):
                 continue
             owner = _tag_owner(day, device.device_id, parcel.id)

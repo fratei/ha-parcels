@@ -101,9 +101,16 @@ export function isCustomsHold(parcel: Pick<Parcel, "status" | "customs">): boole
   return parcel.status === "exception" && parcel.customs !== null;
 }
 
-/** A parcel's status as the page names it: a customs hold says so, as "Pay customs". */
+/**
+ * A parcel's status as the page names it: a customs hold says so, as "Pay
+ * customs", "Held at customs" or, once its notice says it was paid, "Customs
+ * paid".
+ */
 export function parcelStatusLabel(parcel: Pick<Parcel, "status" | "customs">): string {
   if (isCustomsHold(parcel)) {
+    if (parcel.customs?.settled) {
+      return STRINGS.customsPaid;
+    }
     return parcel.customs?.payment ? STRINGS.payCustoms : STRINGS.customsHeld;
   }
   return statusLabel(parcel.status);

@@ -1383,6 +1383,54 @@ DEC9 = date(2026, 12, 9)
         ("Échéance de paiement : 05/12/2026.", "fr", DEC5, None),
         ("Scadenza del pagamento: 05/12/2026.", "it", DEC5, None),
         ("Uiterste betaaldatum: 05-12-2026.", "nl", DEC5, None),
+        # A comma before the limit word: the words before it say what for.
+        ("Pague os direitos aduaneiros, até 5 de dezembro.", "pt", DEC5, None),
+        ("Please pay the duties, no later than 5 December.", "en", DEC5, None),
+        # A delivery that's paid for, after its preposition, is no delivery day.
+        ("Pay the import duties for your delivery by 5 December.", "en", DEC5, None),
+        ("Pague as taxas da sua entrega até 5 de dezembro.", "pt", DEC5, None),
+        (
+            "Bezahlen Sie die Gebühren für die Zustellung bis 05.12.2026.",
+            "de",
+            DEC5,
+            None,
+        ),
+        ("Paga i dazi per la consegna entro il 5 dicembre.", "it", DEC5, None),
+        (
+            "We deliver within 2 days of payment, which is due by 5 December.",
+            "en",
+            DEC5,
+            None,
+        ),
+        # The payment to be made by a day, then another date.
+        (
+            "O pagamento deve ser efetuado até 05/12/2026, caso contrário a "
+            "encomenda será devolvida a 09/12/2026.",
+            "pt",
+            DEC5,
+            None,
+        ),
+        (
+            "Il pagamento va effettuato entro il 05/12/2026; la consegna avverrà "
+            "entro il 09/12/2026.",
+            "it",
+            DEC5,
+            None,
+        ),
+        # A pickup's period said without its word, and a range with it after.
+        (
+            "A encomenda fica no cacifo durante 3 dias (até 04/12/2026).",
+            "pt",
+            None,
+            date(2026, 12, 4),
+        ),
+        ("Vom 03.12. bis 09.12. abholbar.", "de", None, DEC9),
+        (
+            "Betaal uiterlijk 5 december; wij bezorgen dan binnen 2 werkdagen.",
+            "nl",
+            DEC5,
+            None,
+        ),
     ],
 )
 def test_each_deadline_has_its_own_purpose(

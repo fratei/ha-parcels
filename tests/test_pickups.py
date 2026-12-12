@@ -211,12 +211,20 @@ def test_the_emails_day_wins() -> None:
         ("correos", "Citypaq Mercado Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 9)),
         ("inpost", "Cacifo InPost LIS01M", S.READY_FOR_PICKUP, date(2026, 12, 9)),
         ("gls", "GLS ParcelShop Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 11)),
+        # Only Amazon's e-mail, or Amazon as the carrier: the point's name
+        # says whose it is, and a locker of a network not known keeps it as
+        # an Amazon locker does, the earlier day.
+        (None, "Citypaq Mercado Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 9)),
+        ("amazon", "Cacifo InPost LIS01M", S.READY_FOR_PICKUP, date(2026, 12, 9)),
+        (None, "Locker SEUR Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 9)),
+        (None, "GLS ParcelShop Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 11)),
+        (None, "Pickup Station Exemplo", S.READY_FOR_PICKUP, date(2026, 12, 7)),
         # A missed delivery taken to a CTT shop follows CTT's own time.
         ("ctt", "Loja CTT Avenidas Novas", S.ATTEMPTED, date(2026, 12, 15)),
     ],
 )
 def test_amazons_own_times(
-    carrier: str, point: str | None, status: ParcelStatus, expected: date
+    carrier: str | None, point: str | None, status: ParcelStatus, expected: date
 ) -> None:
     """Amazon's times count for a point Amazon sent its order to."""
     state = parcel(carrier, point, status, merchant="Amazon.es").state

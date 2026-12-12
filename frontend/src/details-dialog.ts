@@ -1578,7 +1578,12 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         <span aria-hidden="true">${code ?? ""}</span><span class="sr-only">${spelledOut(code ?? "")}</span>
       </p>
       ${place ? html`<p>${place}</p>` : nothing}
-      ${collectBy ? html`<p class="hint">${STRINGS.collectBy} ${collectBy}</p>` : nothing}
+      ${collectBy
+        ? html`<p class="hint" data-counter-collect>
+            ${STRINGS.collectBy}
+            ${collectBy}${parcel.collect_by_typical ? ` (${STRINGS.typical})` : ""}
+          </p>`
+        : nothing}
       <p class="hint">${STRINGS.counterHint}${parcel.bring_id ? ` ${STRINGS.bringId}` : ""}</p>
     </div>`;
   }

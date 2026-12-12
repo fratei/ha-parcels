@@ -7,6 +7,8 @@ from datetime import UTC, date, datetime
 import pytest
 
 from custom_components.parcels.const import CONFIDENCE_APPLY, MailKind
+from custom_components.parcels.models import merge_customs
+from custom_components.parcels.parsers import parse_message
 from custom_components.parcels.parsers.base import (
     CustomsDue,
     Eta,
@@ -448,6 +450,58 @@ def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
         ("Non è richiesto alcun pagamento.", CustomsDue(settled=True)),
         ("Er zijn geen kosten te betalen.", CustomsDue(settled=True)),
         ("Total a pagar: 0,00 €", CustomsDue(settled=True)),
+        # Receipts that repeat what was due, or say when it was paid.
+        (
+            "Thank you for your payment.\nAmount due: EUR 23.85\nAmount paid: "
+            "EUR 23.85\nBalance: EUR 0.00",
+            CustomsDue(settled=True),
+        ),
+        ("Amount due: EUR 23.85 (paid on 9 December)", CustomsDue(settled=True)),
+        ("Pagamento recebido.\nTotal a pagar: 6,75 €", CustomsDue(settled=True)),
+        ("Total pago: 6,75 €", CustomsDue(settled=True)),
+        # What's due on its line, not the VAT before it.
+        (
+            "Amount due (incl. VAT of EUR 4.46): EUR 23.85",
+            CustomsDue(payment=True, amount="23.85", currency="EUR"),
+        ),
+        (
+            "Total a pagar (inclui IVA de 1,26 €): 6,75 €",
+            CustomsDue(payment=True, amount="6.75", currency="EUR"),
+        ),
+        (
+            "Zu zahlender Betrag (inkl. MwSt. 2,15 €): 12,40 €",
+            CustomsDue(payment=True, amount="12.40", currency="EUR"),
+        ),
+        (
+            "Montant à payer (dont TVA 2,15 €) : 12,40 €",
+            CustomsDue(payment=True, amount="12.40", currency="EUR"),
+        ),
+        (
+            "Importo da pagare (di cui IVA 2,24 €): 12,40 €",
+            CustomsDue(payment=True, amount="12.40", currency="EUR"),
+        ),
+        (
+            "Te betalen (incl. btw € 2,15): € 12,40",
+            CustomsDue(payment=True, amount="12.40", currency="EUR"),
+        ),
+        (
+            "Importe a pagar (IVA incluido 2,15 €): 12,40 €",
+            CustomsDue(payment=True, amount="12.40", currency="EUR"),
+        ),
+        (
+            "Amount due: VAT EUR 4.46 + duty EUR 3.00 + fee EUR 2.00 = EUR 9.46",
+            CustomsDue(payment=True, amount="9.46", currency="EUR"),
+        ),
+        # Not what the sender owes.
+        (
+            "Amount due by the sender: EUR 0.00\nAmount due by you: EUR 9.60",
+            CustomsDue(payment=True, amount="9.60", currency="EUR"),
+        ),
+        (
+            "Valor a pagar pelo remetente: 0,00 €\nValor a pagar pelo destinatário: "
+            "9,60 €",
+            CustomsDue(payment=True, amount="9.60", currency="EUR"),
+        ),
         # A condition asks for nothing yet; cash on delivery is no customs charge.
         ("We will contact you if duties are due.", CustomsDue()),
         (
@@ -462,6 +516,267 @@ def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
 def test_what_a_customs_notice_says_is_due(text: str, expected: CustomsDue) -> None:
     """A notice asks to pay when it gives an amount or says so."""
     assert _customs(text, "ups") == expected
+
+
+HELD = "Your shipment 1234567891 is held at customs."
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        "Your shipment will be released once the duties have been paid.",
+        "Once your payment is received, we will deliver your shipment.",
+        "If you have already paid, please disregard this message.",
+        "Assim que o pagamento for recebido, entregamos a encomenda.",
+        "Pagamento confirmado? A encomenda segue para entrega.",
+        "Una vez recibido el pago, entregaremos su envío.",
+        "Si el pago ya fue realizado, ignore este mensaje.",
+        "Sobald die Zahlung eingegangen ist, stellen wir die Sendung zu.",
+        "Une fois le paiement reçu, nous livrerons votre colis.",
+        "Si le paiement a été effectué, ignorez ce message.",
+        "Dopo che il pagamento è stato ricevuto, consegneremo la spedizione.",
+        "Zodra de betaling is ontvangen, bezorgen we uw zending.",
+        "Indien de betaling al is voldaan, kunt u dit bericht negeren.",
+        "There is no further payment at delivery.",
+        "Não terá de pagar nada ao estafeta.",
+        "Aucun frais supplémentaire à la livraison.",
+        "No tendrá que pagar nada al repartidor.",
+    ],
+)
+def test_paying_later_or_at_the_door_settles_nothing(later: str) -> None:
+    """A request that says what happens once paid still asks for payment.
+
+    So does one that says nothing more is paid to the driver: only a
+    receipt or a statement that nothing is due settles a hold.
+    """
+    assert _customs(f"{HELD} Please pay the duties online. {later}", "dhl") == (
+        CustomsDue(payment=True)
+    )
+    assert _customs(f"{HELD}\nTotal: EUR 9.60\n{later}", "dhl") == CustomsDue(
+        payment=True, amount="9.60", currency="EUR"
+    )
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        "Si prega di effettuare il pagamento dei dazi doganali.",
+        "Se requiere el pago de los aranceles para entregar su envío.",
+        "Se debe abonar el importe de los aranceles en línea.",
+        "Solicita-se o pagamento dos direitos aduaneiros no portal.",
+        "A encomenda encontra-se retida e deve efetuar o pagamento das taxas.",
+        "Caso pretenda receber a encomenda, efetue o pagamento no portal.",
+        "If you want to receive your shipment, please pay the duties online.",
+        "Wenn Sie die Sendung erhalten möchten, bezahlen Sie bitte die Abgaben.",
+        "Si vous souhaitez recevoir votre colis, veuillez payer les droits.",
+        "Betaal de invoerrechten als volgt: via de link hieronder.",
+        "Si desea recibir su envío, pague los aranceles en línea.",
+    ],
+)
+def test_an_impersonal_or_conditional_request_asks(request_: str) -> None:
+    """ "Si prega", "Se requiere" and a condition on receiving the parcel ask.
+
+    Only duties that may apply ask for nothing yet.
+    """
+    assert _customs(f"{HELD} {request_}", "ctt") == CustomsDue(payment=True)
+
+
+def test_a_later_notice_ends_a_request_only_by_saying_it_was_paid() -> None:
+    """A reminder that speaks of paying keeps what the first notice asked."""
+    first = _customs("Amount due: EUR 23.85\nPlease pay online.", "dhl")
+    reminder = _customs(
+        "Your shipment is on hold awaiting payment of duties and taxes.\nTotal: "
+        "EUR 23.85\nOnce payment has been received, we will deliver your shipment.",
+        "dhl",
+    )
+    receipt = _customs("Thank you for your payment.", "dhl")
+    assert first is not None
+    assert reminder is not None
+    assert receipt is not None
+    merged = merge_customs(first, reminder)
+    assert (merged.payment, merged.amount) == (True, "23.85")
+    assert merge_customs(merged, receipt) == CustomsDue(settled=True)
+
+
+RR = "RR123456785PT"
+
+
+def _news(sender: str, subject: str, text: str) -> MailMessage:
+    return MailMessage(
+        message_id="<20261210150000.news@example.com>",
+        provider_id="test",
+        provider="google",
+        mailbox="alex@example.com",
+        sender=sender,
+        sender_name="Carrier",
+        subject=subject,
+        date=datetime(2026, 12, 10, 15, 0, tzinfo=UTC),
+        text=text,
+    )
+
+
+@pytest.mark.parametrize(
+    ("parser", "sender", "subject", "text", "kinds"),
+    [
+        (
+            "ups",
+            "pkginfo@ups.com",
+            "UPS Update: Your package has shipped",
+            "Your package 1Z999AA10123456784 has shipped.\n\nDuties and taxes: paid "
+            "by the shipper.",
+            (MailKind.SHIPPED, MailKind.IN_TRANSIT),
+        ),
+        (
+            "ups",
+            "pkginfo@ups.com",
+            "UPS Update",
+            "Your package 1Z999AA10123456784 is on its way. Duties and taxes are "
+            "included.",
+            (MailKind.IN_TRANSIT,),
+        ),
+        (
+            "ups",
+            "pkginfo@ups.com",
+            "UPS Update",
+            "Your package 1Z999AA10123456784 is in transit.\n\nThere are no import "
+            "charges for this package.",
+            (MailKind.IN_TRANSIT,),
+        ),
+        (
+            "dhl",
+            "noreply@dhl.com",
+            "Shipment 1234567891 is on its way",
+            "Your shipment 1234567891 is on its way.\n\nImport duties and taxes have "
+            "been prepaid by the sender.",
+            (MailKind.IN_TRANSIT,),
+        ),
+        (
+            "fedex",
+            "TrackingUpdates@fedex.com",
+            "FedEx: 123456789012 in transit",
+            "Your package 123456789012 is in transit.\n\nImport VAT: included in "
+            "your order.",
+            (MailKind.IN_TRANSIT,),
+        ),
+        (
+            "dhl",
+            "noreply@dhl.de",
+            "Ihre Sendung ist unterwegs",
+            "Ihre Sendung 1234567891 ist unterwegs.\n\nDie Zollgebühren wurden "
+            "bereits bezahlt.",
+            (MailKind.IN_TRANSIT,),
+        ),
+        (
+            "ctt",
+            "noreply@ctt.pt",
+            f"Encomenda {RR} em trânsito",
+            f"A sua encomenda {RR} está em trânsito.\n\nO IVA de importação foi "
+            "cobrado pelo vendedor (IOSS).",
+            (MailKind.IN_TRANSIT,),
+        ),
+        (
+            "ctt",
+            "noreply@ctt.pt",
+            f"Encomenda {RR} disponível",
+            f"A sua encomenda {RR} está disponível para levantamento na Loja CTT "
+            "Exemplo. As taxas aduaneiras já foram pagas.",
+            (MailKind.READY_FOR_PICKUP,),
+        ),
+        (
+            "ctt",
+            "noreply@ctt.pt",
+            f"Encomenda {RR} no cacifo",
+            f"A sua encomenda {RR} está disponível no Cacifo CTT Exemplo; o IVA de "
+            "importação foi pago pelo vendedor.",
+            (MailKind.READY_FOR_PICKUP,),
+        ),
+        (
+            "dhl",
+            "noreply@dhl.es",
+            "Envío disponible",
+            "Tras el pago de los aranceles, tu envío 1234567891 está disponible para "
+            "recoger en el punto Exemplo.",
+            (MailKind.READY_FOR_PICKUP,),
+        ),
+    ],
+)
+def test_duties_paid_or_included_are_no_hold(
+    parser: str, sender: str, subject: str, text: str, kinds: tuple[MailKind, ...]
+) -> None:
+    """News that says the duties were paid, prepaid or included is no hold.
+
+    Nor is a parcel that waits at a point once they're paid.
+    """
+    message = _news(sender, subject, text)
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, parser)
+    assert result is not None
+    assert result.kind in kinds
+    assert all(shipment.customs is None for shipment in result.shipments)
+
+
+@pytest.mark.parametrize(
+    ("parser", "sender", "text"),
+    [
+        (
+            "ctt",
+            "noreply@ctt.pt",
+            f"A sua encomenda {RR} aguarda pagamento.\n\nDireitos aduaneiros e IVA "
+            "incluídos: 6,75 €.",
+        ),
+        (
+            "dhl",
+            "noreply@dhl.com",
+            "Your shipment 1234567891 can't be delivered yet: the seller didn't use "
+            "IOSS, so import VAT is due. Please pay online.",
+        ),
+    ],
+)
+def test_duties_due_stay_a_customs_notice(parser: str, sender: str, text: str) -> None:
+    """A line of what's due that includes the VAT, or IOSS not used, asks."""
+    message = _news(sender, "Customs", text)
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, parser)
+    assert result is not None
+    assert result.kind is MailKind.CUSTOMS
+    [shipment] = result.shipments
+    assert shipment.customs is not None
+    assert shipment.customs.payment
+
+
+def test_a_pickup_after_paying_keeps_its_point_and_last_day() -> None:
+    """Paid at customs first, the parcel waits at its point until its day."""
+    message = _news(
+        "noreply@ctt.pt",
+        f"Encomenda {RR} disponível",
+        f"Após o pagamento das taxas aduaneiras, a sua encomenda {RR} está "
+        "disponível para levantamento na Loja CTT Exemplo até 22/12/2026.",
+    )
+    verdict = SenderVerdict(domain="ctt.pt", authenticated=True, known=True)
+    result = parse_message(message, verdict, LISBON)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    [shipment] = result.shipments
+    assert shipment.collect_by == date(2026, 12, 22)
+    assert shipment.pickup_point is not None
+    assert "Loja CTT Exemplo" in shipment.pickup_point
+
+
+def test_french_duties_and_taxes_are_a_customs_notice() -> None:
+    """ "Droits et taxes" makes a customs notice without the word douane."""
+    message = _news(
+        "noreply@dhl.fr",
+        "Droits et taxes pour 1234567891",
+        "Votre envoi 1234567891 est en attente du paiement des droits et taxes."
+        "\n\nMontant total : 15,30 €\n\nUne fois le paiement reçu, nous livrerons "
+        "votre colis.",
+    )
+    verdict = SenderVerdict(domain="dhl.fr", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.CUSTOMS
+    [shipment] = result.shipments
+    assert shipment.customs is not None
+    assert (shipment.customs.payment, shipment.customs.amount) == (True, "15.30")
 
 
 def test_only_a_documented_payment_host_links() -> None:

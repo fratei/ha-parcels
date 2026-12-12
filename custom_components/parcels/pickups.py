@@ -29,7 +29,9 @@ pages, read in December 2026 and keyed as in that research:
   days at a Hub Locker, 7 at a Hub Counter or a CTT counter, 5 at a CTT
   locker and 14 at other points, after its e-mail; an ID at a counter.
   An Amazon order at another carrier's point gets the carrier's own time
-  when that's shorter: in doubt, the earlier day.
+  when that's shorter: in doubt, the earlier day. With only Amazon's e-mail,
+  the point's name says whose it is ("Citypaq …", "Cacifo InPost …"), and a
+  locker of a network not known keeps it as an Amazon locker does.
 - GLS-PT1, GLS-PT2, GLS-PT3, GLS-ES1, GLS-ES2 (read): 10 working days, or
   7 or 9 days, at a GLS point; a photo ID. GLS Portugal's lockers: none.
 - DPD1, DPD2 https://www.dpd.com/pt/pt/faq/por-quanto-tempo-a-minha-encomenda-ficara-armazenada-no-ponto-pickup/
@@ -140,6 +142,18 @@ _AMAZON_POINT_RE: Final = re.compile(
     r"(?<![a-z])(?:amazon|hub locker|hub counter)(?![a-z])"
 )
 _CTT_RE: Final = re.compile(r"(?<![a-z])ctt(?![a-z])")
+# The network a point's name says it's of, for an Amazon order whose carrier
+# isn't known, folded: "Citypaq …", "Cacifo InPost …", "GLS ParcelShop …".
+# CTT's lockers are Locky (CTT1).
+_NETWORKS: Final = (
+    ("inpost", re.compile(r"(?<![a-z])(?:inpost|ponto pack)(?![a-z])")),
+    ("correos", re.compile(r"(?<![a-z])(?:citypaq|correos)(?![a-z])")),
+    ("seur", re.compile(r"(?<![a-z])seur(?![a-z])")),
+    ("gls", re.compile(r"(?<![a-z])gls(?![a-z])")),
+    ("dpd", re.compile(r"(?<![a-z])dpd(?![a-z])")),
+    ("ctt", re.compile(r"(?<![a-z])(?:ctt|locky)(?![a-z])")),
+    ("dhl", re.compile(r"(?<![a-z])dhl(?![a-z])")),
+)
 # Carriers that ask for an ID at their counters (see above).
 _ID_CARRIERS: Final = frozenset({"ctt", "ctt_expresso", "gls", "dhl", "correos"})
 # A DHL Express waybill: ten digits, the last the others modulo 7.
@@ -198,8 +212,9 @@ def _amazon_holding(state: ParcelState) -> Holding:
     """Return Amazon's time for a point its order was sent to.
 
     By the point's kind: Amazon's own lockers 3 days and counters 7, CTT's
-    lockers 5 and counters 7, other points 14. Without the point's name,
-    the shortest: a Hub Locker's.
+    lockers 5 and counters 7, other points 14, their network's own time
+    counting too (see :func:`holdings`). Without the point's name, or at a
+    locker of a network not known, the shortest: a Hub Locker's.
     """
     if not state.pickup_point:
         return _AMAZON_HUB_LOCKER
@@ -209,7 +224,17 @@ def _amazon_holding(state: ParcelState) -> Holding:
         return _AMAZON_HUB_LOCKER if locker else _AMAZON_COUNTER
     if state.carrier in ("ctt", "ctt_expresso") or _CTT_RE.search(folded):
         return _AMAZON_CTT_LOCKER if locker else _AMAZON_COUNTER
+    if locker and _network(state.pickup_point) is None:
+        return _AMAZON_HUB_LOCKER
     return _AMAZON_OTHER
+
+
+def _network(point: str | None) -> str | None:
+    """Return the carrier whose network a point's name says it's of."""
+    if not point:
+        return None
+    folded = fold(point)
+    return next((name for name, regex in _NETWORKS if regex.search(folded)), None)
 
 
 def _dhl_express(state: ParcelState) -> bool:
@@ -218,16 +243,20 @@ def _dhl_express(state: ParcelState) -> bool:
     )
 
 
-def _carrier_holdings(state: ParcelState) -> list[Holding]:
+def _carrier_holdings(state: ParcelState, *, network: bool = False) -> list[Holding]:
     """Return the carrier's own times for a parcel's point.
 
     Without the point's name, each of the carrier's times, which must all be
-    known.
+    known. With ``network``, a point of another network than its carrier's,
+    or of an unknown carrier's, gets that network's times (Amazon's orders).
     """
     if _dhl_express(state):
         # DHL Express documents no time; only DHL eCommerce does.
         return []
-    times = HOLDING.get(state.carrier or "", {})
+    carrier = state.carrier or ""
+    if network and carrier in ("", "amazon"):
+        carrier = _network(state.pickup_point) or carrier
+    times = HOLDING.get(carrier, {})
     kind = point_kind(state.pickup_point)
     if kind is not None:
         return [times[kind]] if kind in times else []
@@ -244,7 +273,7 @@ def holdings(state: ParcelState) -> list[Holding]:
     if not waiting(state):
         return []
     if state.status is S.READY_FOR_PICKUP and _amazon(state):
-        return [_amazon_holding(state), *_carrier_holdings(state)]
+        return [_amazon_holding(state), *_carrier_holdings(state, network=True)]
     return _carrier_holdings(state)
 
 

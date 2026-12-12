@@ -429,6 +429,7 @@ def test_page_shows_customs_to_who_may_see_them() -> None:
         # CTT's 20 days from its notice.
         "pay_by": "2026-12-31",
         "pay_by_typical": True,
+        "settled": False,
     }
     assert shown["pay_url"] == CTT_CUSTOMS_PORTAL
     parcel.private = True

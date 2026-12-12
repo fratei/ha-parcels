@@ -45,8 +45,14 @@ export function amountText(
   }
 }
 
-/** "Pay €6.75 by Wed 15 Jul 2026 (typical)", or "Held at customs" when nothing is asked. */
+/**
+ * "Pay €6.75 by Wed 15 Jul 2026 (typical)", or "Held at customs" when nothing
+ * is asked, "Customs paid" once its notice says it was paid.
+ */
 export function customsText(customs: CustomsHold, locale: LocaleOptions): string {
+  if (customs.settled) {
+    return STRINGS.customsPaid;
+  }
   if (!customs.payment) {
     return STRINGS.customsHeld;
   }
