@@ -96,6 +96,14 @@ export function statusLabel(status: unknown): string {
   return lookup(STATUS_LABELS, status);
 }
 
+/** A parcel's status as the page names it: a customs hold says so, as "Pay customs". */
+export function parcelStatusLabel(parcel: Pick<Parcel, "status" | "customs">): string {
+  if (parcel.status === "exception" && parcel.customs) {
+    return parcel.customs.payment ? STRINGS.payCustoms : STRINGS.customsHeld;
+  }
+  return statusLabel(parcel.status);
+}
+
 export function kindLabel(kind: unknown): string {
   return lookup(KIND_LABELS, kind);
 }

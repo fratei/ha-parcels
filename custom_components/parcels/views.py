@@ -15,6 +15,11 @@ The link to a shop's order page, kept for a parcel the shop shipped without
 a tracking number (see :mod:`.awaiting`), is sent only to the parcel's
 owners, or to administrators when it has none. Besides the page, only the
 reminder on the owners' phones has it (see :mod:`.reminders`).
+
+The link to an e-mail in its mailbox (see :func:`.links.email_url`) goes
+only to the mailbox's owner, or to administrators when it has none, among
+those who may see the parcel: no one else could open that account, and the
+link names it. Parcels keeps no e-mail text.
 """
 
 from __future__ import annotations
@@ -32,8 +37,17 @@ from homeassistant.util import dt as dt_util
 
 from .attention import REASON_LATE, REASON_WINDOW, Concern, concerns
 from .awaiting import awaiting_number, parcel_order_link
-from .const import CARRIER_NAMES, CONF_DASHBOARD_PATH, CONF_SEVENTEENTRACK
+from .const import (
+    CARRIER_NAMES,
+    CONF_ADDRESS,
+    CONF_DASHBOARD_PATH,
+    CONF_OWNER,
+    CONF_PROVIDER,
+    CONF_SEVENTEENTRACK,
+    DOMAIN,
+)
 from .customer_returns import linked_parcels, order_index
+from .customs import pay_by
 from .dedup import (
     MergeSuggestion,
     amazon_disagree,
@@ -51,7 +65,7 @@ from .dedup import (
     split_problem,
 )
 from .estimates import Estimate, Estimator
-from .links import carrier_links, parcel_links
+from .links import carrier_links, email_url, parcel_links
 from .models import (
     FILL_ORIGIN_SUFFIX,
     FilteredItem,
@@ -77,6 +91,14 @@ from .models import (
 from .parsers.codes import strip_codes
 from .parsers.senders import is_free_mail, lookup, organizational_domain
 from .parsers.tracking import tracking_url
+from .pickups import (
+    LastDay,
+    WorkingDaysLike,
+    bring_id,
+    last_day,
+    map_url,
+    waiting,
+)
 from .return_window import (
     ReturnWindow,
     has_return_reminder,
@@ -323,6 +345,7 @@ def parcel_json(
     estimate: Estimate | None = None,
     return_window: ReturnWindow | None = None,
     return_reminder: bool = False,
+    workdays: WorkingDaysLike | None = None,
 ) -> dict[str, Any]:
     """Return a parcel as the page shows it.
 
@@ -331,13 +354,23 @@ def parcel_json(
     may not see the parcel. Such a viewer sees when it comes, including the
     next attempt, but not where it waits or was left, nor until when; of
     what it needs (``attention``, see :mod:`.attention`), only that it's
-    late or missed its window, and no estimate (see :mod:`.estimates`).
+    late or missed its window, and no estimate (see :mod:`.estimates`), nor
+    what customs hold it for. With ``workdays``, a parcel waiting at a point
+    has its typical last day when no e-mail gave one (see :mod:`.pickups`).
     """
     state = parcel.state
     eta = state.eta
     restricted = not viewer.can_see(parcel)
     awaiting = awaiting_number(parcel)
     links = parcel_links(parcel, state)
+    pickup = (
+        last_day(state, workdays)
+        if workdays is not None
+        else LastDay(state.collect_by)
+        if state.collect_by
+        else None
+    )
+    due = pay_by(state)
     result: dict[str, Any] = {
         "id": parcel.id,
         "merchant": state.merchant,
@@ -372,7 +405,28 @@ def parcel_json(
         "next_attempt": (
             state.next_attempt.isoformat() if state.next_attempt else None
         ),
-        "collect_by": state.collect_by.isoformat() if state.collect_by else None,
+        # The last day to collect it; typical when no e-mail gave it, and
+        # "collect soon" when no carrier's time is known (see pickups.py).
+        "collect_by": pickup.day.isoformat() if pickup else None,
+        "collect_by_typical": bool(pickup and pickup.typical),
+        "collect_soon": waiting(state) and pickup is None,
+        # A map search for its point, when the e-mail gave its address, and
+        # whether the point asks for an ID.
+        "pickup_map_url": map_url(state.pickup_point),
+        "bring_id": bring_id(state),
+        # What customs hold it for, and where to pay (see customs.py).
+        "customs": (
+            {
+                "payment": state.customs.payment,
+                "amount": state.customs.amount,
+                "currency": state.customs.currency,
+                "pay_by": due.day.isoformat() if due else None,
+                "pay_by_typical": bool(due and due.typical),
+            }
+            if state.customs is not None
+            else None
+        ),
+        "pay_url": links.pay,
         "left_at": state.left_at.value if state.left_at else None,
         "inferred": state.inferred,
         "inferred_reason": state.inferred_reason,
@@ -446,6 +500,12 @@ def parcel_json(
             pickup_code=None,
             has_code=False,
             collect_by=None,
+            collect_by_typical=False,
+            collect_soon=False,
+            pickup_map_url=None,
+            bring_id=False,
+            customs=None,
+            pay_url=None,
             left_at=None,
             order_numbers=[],
             references=[],
@@ -783,6 +843,7 @@ def snapshot(engine: ParcelsEngine, viewer: Viewer) -> dict[str, Any]:
                 estimate=estimator.estimate(parcel, today),
                 return_window=open_return_window(parcel, today),
                 return_reminder=has_return_reminder(data, parcel),
+                workdays=engine.workdays,
             )
             for parcel in data.parcels.values()
         ],
@@ -946,6 +1007,7 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
             ),
             return_window=open_return_window(parcel, local_date(now)),
             return_reminder=has_return_reminder(data, parcel),
+            workdays=engine.workdays,
         ),
         "timeline": timeline,
         "orders": orders,
@@ -1053,6 +1115,30 @@ def _email_parts(parcel: Parcel) -> dict[str, str]:
     }
 
 
+def _email_url(engine: ParcelsEngine, origin: Origin, viewer: Viewer) -> str | None:
+    """Return a link to an origin's e-mail in a mailbox the viewer owns, or None.
+
+    A mailbox without an owner is the administrators' (see the module's
+    description).
+    """
+    if origin.message is None:
+        return None
+    record = engine.data.messages.get(origin.message)
+    if record is None:
+        return None
+    for entry_id, message_id in sorted(record.refs.items()):
+        entry = engine.hass.config_entries.async_get_entry(entry_id)
+        if entry is None or entry.domain != DOMAIN:
+            continue
+        owner = entry.options.get(CONF_OWNER)
+        if not (owner in viewer.persons if owner else viewer.is_admin):
+            continue
+        address = entry.data.get(CONF_ADDRESS) or entry.unique_id
+        if url := email_url(entry.data.get(CONF_PROVIDER), address, message_id):
+            return url
+    return None
+
+
 def origin_rows(
     engine: ParcelsEngine, parcel: Parcel, viewer: Viewer
 ) -> list[dict[str, Any]]:
@@ -1118,6 +1204,8 @@ def origin_rows(
                 "pickup_point": strip_codes(origin.pickup_point),
                 "shipment": shipments.get(shipment) if shipment else None,
                 "email": origin.message is not None,
+                # The e-mail in its mailbox, for the mailbox's owner.
+                "email_url": _email_url(engine, origin, viewer),
                 "edits": origin.id == edits,
                 "part_of": parts.get(origin.id),
                 "split_blocked": (

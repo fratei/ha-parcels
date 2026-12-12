@@ -235,6 +235,22 @@ describe("the e-mails of a parcel", () => {
     assert.deepEqual(rowIds(rows, ["msg:c#0", "msg:gone#0"]), ["msg:c#0"]);
   });
 
+  test("a row opens its own e-mail, not one the local AI read with it", () => {
+    const link = "https://mail.google.com/mail/u/?authuser=alex@example.com#all/18c1f3a2b4d5e6f7";
+    const rows = originRows(
+      [
+        email({ id: "msg:b#0", time: T1, email_url: link }),
+        makeOrigin({ id: "msg:b#ai", source: "ai", email: true, time: T1, part_of: "msg:b#0", email_url: "https://x.example/" }),
+        email({ id: "msg:c#0", time: T2 }),
+      ],
+      GB,
+    );
+    assert.deepEqual(
+      rows.map((row) => row.emailUrl),
+      [link, null],
+    );
+  });
+
   test("the title counts the rows, e-mails or not", () => {
     const mails = originRows([email({ id: "msg:b#0" }), email({ id: "msg:c#0" })], GB);
     assert.equal(originsTitle(mails), "E-mails (2)");

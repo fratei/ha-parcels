@@ -761,3 +761,196 @@ describe("an estimated delivery", () => {
     assert.doesNotMatch(renderText(dialog(parcel)._renderView(parcel)), /Estimated/);
   });
 });
+
+/** Every string a template binds, properties included, as `.value=${text}`. */
+function bound(value: unknown): string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap(bound);
+  }
+  if (typeof value === "object" && value !== null && "values" in value) {
+    return bound((value as { values: unknown[] }).values);
+  }
+  return [];
+}
+
+const LISBON = { language: "en-GB", hour12: false, timeZone: "Europe/Lisbon" };
+
+/** A dialog that writes dates as in Lisbon, in British English. */
+function gbDialog(parcel?: Parcel): PickupHost {
+  const host = dialog(parcel) as PickupHost;
+  host.locale = LISBON;
+  return host;
+}
+
+interface PickupHost extends DetailsHost {
+  _renderOriginBody(row: unknown, inLabel: boolean): TemplateResult;
+  _startShare(): void;
+  _startHelp(): void;
+  _shareCode: boolean;
+}
+
+describe("a parcel at a pickup point", () => {
+  const POINT = "Cacifo InPost LIS01M, Rua Exemplo 1, 1000-001 Lisboa";
+  const MAP = "https://www.google.com/maps/search/?api=1&query=Cacifo%20InPost";
+  const WAITING = makeParcel({
+    id: "p1",
+    merchant: "Zalando",
+    carrier: "inpost",
+    carrier_name: "InPost",
+    tracking_number: "TESTTRACK000",
+    status: "ready_for_pickup",
+    pickup_point: POINT,
+    pickup_map_url: MAP,
+    collect_by: "2026-12-09",
+    collect_by_typical: true,
+    has_code: true,
+  });
+
+  function loaded(parcel: Parcel): PickupHost {
+    const host = gbDialog(parcel);
+    host._details = {
+      parcel: { ...parcel, pickup_code: "482913" },
+      timeline: [],
+      orders: [],
+      origins: [],
+      contradicted: [],
+      elsewhere: [],
+      merged_items_differ: false,
+    };
+    return host;
+  }
+
+  test("shows its typical last day and a map of its address", () => {
+    const html = renderText(loaded(WAITING)._renderView(WAITING));
+    assert.match(html, /Wed, 9 Dec 2026 · typical/);
+    assert.match(html, /data-typical>The carrier's usual time: its e-mail gave no day\./);
+    assert.ok(html.includes(`href="${MAP}" target="_blank" rel="noopener noreferrer" data-map`));
+    assert.doesNotMatch(html, /data-bring-id|data-collect-soon/);
+  });
+
+  test("says what to bring, and to collect it soon without a time", () => {
+    const counter = {
+      ...WAITING,
+      carrier: "ctt",
+      carrier_name: "CTT",
+      pickup_point: "Loja CTT Avenidas Novas",
+      pickup_map_url: null,
+      collect_by: null,
+      collect_by_typical: false,
+      collect_soon: true,
+      bring_id: true,
+    };
+    const html = renderText(loaded(counter)._renderView(counter));
+    assert.match(html, /data-bring-id>Bring an ID\./);
+    assert.match(html, /data-collect-soon>Collect it soon: its carrier gives no time\./);
+    assert.doesNotMatch(html, /data-map|data-typical/);
+  });
+
+  test("shows its code large", () => {
+    const host = loaded(WAITING);
+    assert.match(renderText(host._renderView(WAITING)), /482913<button type="button" class="link-btn" data-show-code>/);
+    host._mode = "code";
+    const html = renderText(host._renderBody(WAITING));
+    assert.match(html, /data-counter-code>482913</);
+    assert.match(html, /<p>Cacifo InPost LIS01M<\/p>/);
+  });
+
+  test("shares the tracking number, and the code only when chosen", () => {
+    const host = loaded(WAITING);
+    host._startShare();
+    assert.equal(host._mode, "share");
+    const html = renderText(host._renderBody(WAITING));
+    assert.match(html, /data-share-number/);
+    assert.match(html, /data-share-code/);
+    const texts = () => bound(host._renderBody(WAITING)).filter((value) => value.startsWith("Zalando · InPost\n"));
+    const [text] = texts();
+    assert.match(text ?? "", /Tracking number: TESTTRACK000/);
+    assert.doesNotMatch(text ?? "", /482913/);
+    host._shareCode = true;
+    assert.match(texts()[0] ?? "", /PIN or pickup code: 482913/);
+  });
+
+  test("isn't shared by someone who may not see it", () => {
+    const hidden = { ...WAITING, restricted: true };
+    assert.doesNotMatch(renderText(dialog(hidden)._renderActions(hidden)), /data-mode="share"/);
+    assert.match(renderText(dialog(WAITING)._renderActions(WAITING)), /data-mode="share"/);
+  });
+});
+
+describe("a parcel shown delivered", () => {
+  const ORDER = "https://www.amazon.es/your-orders/order-details?orderID=302-1234567-1234567";
+  const DELIVERED = makeParcel({
+    id: "p1",
+    merchant: "Amazon",
+    status: "delivered",
+    delivered_at: "2026-12-07T14:32:00+00:00",
+    order_numbers: ["302-1234567-1234567"],
+    order_links: [{ url: ORDER, order: "302-1234567-1234567" }],
+  });
+
+  test("offers a message for when it didn't arrive, with its order's page", () => {
+    const host = gbDialog(DELIVERED);
+    assert.match(renderText(host._renderActions(DELIVERED)), /data-mode="help">\s*Not received\?/);
+    host._startHelp();
+    const body = host._renderBody(DELIVERED);
+    assert.ok(bound(body).some((value) => value.includes("shows as delivered on 7 Dec 2026")));
+    assert.ok(renderText(body).includes(`href="${ORDER}" target="_blank" rel="noopener noreferrer" data-order-link>`));
+    const coming = { ...DELIVERED, status: "in_transit" as const };
+    assert.doesNotMatch(renderText(host._renderActions(coming)), /data-mode="help"/);
+  });
+});
+
+describe("a parcel held at customs", () => {
+  const PORTAL = "https://p1.appserver.ctt.pt/ProcessoAduaneiro/";
+  const HELD = makeParcel({
+    id: "p1",
+    merchant: "AliExpress",
+    carrier: "ctt",
+    carrier_name: "CTT",
+    status: "exception",
+    customs: { payment: true, amount: "6.75", currency: "EUR", pay_by: "2026-12-07", pay_by_typical: false },
+    pay_url: PORTAL,
+  });
+
+  test("says what to pay and links the payment page", () => {
+    const html = renderText(gbDialog(HELD)._renderView(HELD));
+    assert.match(html, /<dt>Status<\/dt><dd>Pay customs<\/dd>/);
+    assert.match(html, /data-customs>Pay €6\.75 by Mon, 7 Dec 2026</);
+    assert.match(html, new RegExp(`href="${PORTAL}" target="_blank" rel="noopener noreferrer" data-pay>\\s*Pay customs`));
+  });
+
+  test("says where to pay without a payment page, and nothing to someone who may not see it", () => {
+    const ups = { ...HELD, carrier: "ups", carrier_name: "UPS", pay_url: null };
+    assert.match(renderText(dialog(ups)._renderView(ups)), /data-pay-through>Pay through UPS's official site or app\./);
+    const hidden = { ...HELD, restricted: true, customs: null, pay_url: null };
+    assert.doesNotMatch(renderText(dialog(hidden)._renderView(hidden)), /data-customs|data-pay/);
+  });
+});
+
+describe("an e-mail of a parcel", () => {
+  test("opens in its mailbox, for its owner", () => {
+    const host = dialog() as PickupHost;
+    const row = {
+      ids: ["m1"],
+      lead: "m1",
+      header: "CTT",
+      when: "",
+      said: "",
+      facts: [],
+      items: [],
+      ai: null,
+      email: true,
+      emailUrl: "https://mail.google.com/mail/u/?authuser=alex@example.com#all/18c1f3a2b4d5e6f7",
+      edits: false,
+      splitBlocked: null,
+      sender: "email:CTT",
+    };
+    const html = renderText(host._renderOriginBody(row, false));
+    assert.match(html, /href="https:\/\/mail\.google\.com\/mail\/u\/\?authuser=alex@example\.com#all\/18c1f3a2b4d5e6f7"[^>]*data-email-link>\s*Open the e-mail/);
+    assert.doesNotMatch(renderText(host._renderOriginBody({ ...row, emailUrl: null }, false)), /data-email-link/);
+    assert.doesNotMatch(renderText(host._renderOriginBody(row, true)), /data-email-link/);
+  });
+});

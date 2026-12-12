@@ -23,8 +23,16 @@ from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ...const import MailKind
-from ..base import Eta, MailMessage, ParsedShipment, ParseResult, SenderVerdict
+from ..base import (
+    CustomsDue,
+    Eta,
+    MailMessage,
+    ParsedShipment,
+    ParseResult,
+    SenderVerdict,
+)
 from ..codes import cut_at_code, find_code, has_code_label, mask_codes, strip_codes
+from ..customs import NO_ONLINE_PAYMENT, read_customs
 from ..eta import find_collect_by, find_eta, parse_eta, parse_time_window
 from ..lang import (
     DAY_AFTER_TOMORROW,
@@ -255,6 +263,9 @@ NOTE_KIND_UNCLEAR = "kind_unclear"
 # The e-mail says both that the parcel was collected and that one still
 # waits: the pickup is read, below CONFIDENCE_APPLY, for the user to decide.
 NOTE_KINDS_DIFFER = "kinds_differ"
+# A carrier that never asks for payment online asked to pay (see
+# parsers.customs): it waits in Needs review, never as a customs notice.
+NOTE_PAYMENT_REQUEST = "payment_request"
 NO_BRAND_PENALTY = 0.05
 MAX_CONFIDENCE = 0.95
 
@@ -5653,6 +5664,21 @@ def parse_with_spec(
         confidence = min(confidence, CONFIDENCE_UNCLEAR)
     if kind is not MailKind.DELIVERED and _handover_doubted(doc):
         confidence = min(confidence, CONFIDENCE_UNCLEAR)
+    customs: CustomsDue | None = None
+    if kind is MailKind.CUSTOMS:
+        customs = read_customs(
+            message.text,
+            message.subject,
+            message.links[:MAX_LINKS],
+            message.date,
+            doc.tz,
+            doc.language,
+            carrier,
+        )
+        if customs is not None and customs.payment and carrier in NO_ONLINE_PAYMENT:
+            notes.append(NOTE_PAYMENT_REQUEST)
+            confidence = min(confidence, CONFIDENCE_UNCLEAR)
+            customs = None
     if decision.numbers:
         numbers = [
             n for n in numbers if _compact(n.number) in decision.numbers
@@ -5677,6 +5703,7 @@ def parse_with_spec(
             order_numbers=orders,
             tracking_url=tracking_url(number.carrier, number.number),
             reference=reference,
+            customs=customs,
         )
         for number in numbers
     ] or [
@@ -5690,6 +5717,7 @@ def parse_with_spec(
             pickup_code=pickup_code,
             order_numbers=orders,
             reference=reference,
+            customs=customs,
         )
     ]
     return ParseResult(

@@ -505,15 +505,29 @@ api.parcel.app, which Parcels contacts itself with your API key.
   nothing. Only these categories are kept, never names, house numbers or
   photos. From e-mails, it also reads the pickup point a carrier took a
   missed parcel to. These show in the parcel's details, its Live Activity
-  and notifications, and the persistent notification.
+  and notifications, and the persistent notification. Without a day in the
+  carrier's e-mail, the page shows the carrier's typical last day, marked
+  as such, and the phones are reminded the evening before and on the last
+  day (see [Pickups](#pickups)).
 - **Delivery PINs**: delivery PINs, one-time codes and pickup codes found in
   e-mails are shown on the parcel's box until it's delivered, and in its
   details. A pickup point's code shows only while the parcel is there. An
   option shows them in iPhones' Live Activities too (see
   [Privacy and safety](#privacy-and-safety)).
+- **Customs**: when a notice from CTT, CTT Expresso, DHL, UPS, FedEx or DPD
+  says customs hold a parcel until something is paid, the parcel says "Pay
+  customs", with the amount and the last day to pay when the notice gives
+  them, on the Parcels page, in its Live Activity and notifications and in
+  the persistent notification. **Pay customs** opens the carrier's own
+  payment page where Parcels knows it, and the phones are reminded 2 days
+  before the last day (see [Customs and import fees](#customs-and-import-fees)).
 - **A Parcels page** with a Monday-to-Sunday calendar of your deliveries and
   return pickups, the parcels that don't have a date yet, and the e-mails
   Parcels wasn't sure about, and a small **Today** card for any dashboard.
+  A parcel's details also show its pickup code large for the counter, share
+  it, open its e-mails in your mailbox, and give you a message for the shop
+  when a parcel shown delivered didn't arrive (see
+  [Pickup points, sharing and e-mails](#pickup-points-sharing-and-e-mails)).
 - **Assist** answers "What's arriving today?", "Any parcels tomorrow?" or
   "Is my parcel out for delivery?" in the seven languages, with the parcels
   the person asking may see (see [Assist](#assist)).
@@ -586,6 +600,35 @@ api.parcel.app, which Parcels contacts itself with your API key.
   in **Needs review** keeps its link until you accept or dismiss it. A number
   you type into the reminder reaches Home Assistant as the companion app's
   `mobile_app_notification_action` event, which the recorder keeps.
+- **Customs payment links.** Parcels links to a payment page only for a
+  customs hold, and only to CTT's clearance portal, always the same address
+  (`https://p1.appserver.ctt.pt/ProcessoAduaneiro/`), or to the page that a
+  DHL or FedEx customs notice links on the host the carrier documents for
+  its payments: `del.dhl.com` or `www.fedex.com`. A notice counts only when
+  its DKIM or DMARC passes for the carrier's own domain, so a look-alike
+  address, such as those CTT warns of, never makes a customs hold or a
+  link. Other carriers' holds say to pay through their official site or
+  app. GLS never asks for payment online: an e-mail from GLS asking for
+  payment waits in **Needs review**, without an amount or a link. What's
+  due comes only from the carriers' e-mails, never from the local AI or a
+  suggestion you accept. Parcels never opens the link. Only the people who
+  may see the parcel see it, on the Parcels page and as **Pay customs** on
+  their phones' notifications.
+- **Opening an e-mail.** **Open the e-mail**, on a row of a parcel's
+  **E-mails**, links to the message in Gmail or Outlook.com on the web: the
+  link holds the mailbox's address and the message's ID in it, never the
+  e-mail's text, which Parcels still doesn't keep. It shows only to the
+  mailbox's owner, or to administrators when the mailbox has none, on a
+  parcel they may see. It's never logged, nor in diagnostics, entities or
+  events.
+- **Maps.** A pickup point's **Map** link searches Google Maps for the
+  point's name and address as the carrier's e-mail gave them, and only when
+  they hold an address: a postcode, or a street with a number. Parcels
+  doesn't contact Google; your browser does when you open the link.
+- **Sharing.** **Share** and **Not received?** build their text in your
+  browser, from what the page shows you. **Share** hands it to your
+  device's share sheet, or copies it; **Not received?** only copies it.
+  Parcels sends nothing.
 - **Buttons on notifications.** A button that changes something carries an
   opaque token, valid for a day, that only its user may use, on any of their
   phones; nothing in it names the parcel. A tap reaches Home Assistant as
@@ -625,13 +668,17 @@ api.parcel.app, which Parcels contacts itself with your API key.
   or delivery PINs unless you turn those options on. A code that a carrier
   wrote right after the pickup point's name isn't part of the name. With item names on, a
   parcel without items shows its name in the Parcel app instead. A reminder
-  to add a tracking number shows the shop and the order number.
+  to add a tracking number shows the shop and the order number. A customs
+  hold shows what's due and by when, as "Pay customs by Mon 7 Dec · €6.75",
+  and a reminder to collect a parcel the point's name and the last day.
   A parcel marked private, like a return of its items, notifies only its
   owner and is only counted in the shared persistent notification. The link
   that opens a parcel or a return from them carries only its ID in Parcels.
 - **Delivery PINs** are shown on the Parcels page, to the people who can see
   the parcel: on its box until it's delivered, returned or cancelled, in its
-  details, and to administrators in the e-mails waiting for review. They
+  details, large with **Show the code**, and to administrators in the
+  e-mails waiting for review. **Share** adds it only when you tick **Include
+  the PIN or pickup code**, which starts unticked each time. They
   never appear in entity states or attributes, the recorder, events,
   Parcels' own logs, diagnostics, the persistent notification or the
   notifications of iPads and Android phones, and reach iPhones only with the
@@ -889,13 +936,14 @@ entry.
 | Show delivery PINs on the lock screen | off | iPhones' Live Activities also show a parcel's PIN or pickup code while it's out for delivery or ready for pickup. Anyone who can see the iPhone can read it. See [Privacy and safety](#privacy-and-safety). |
 | Alerts for parcels that need attention | off | A phone notification when a parcel is late, has had no news for some working days, missed its delivery window or is delayed: once per change, outside quiet hours, while phone notifications are on. Private parcels alert their owners only. See [Needs attention](#needs-attention). |
 | Heads-up the evening before | off | A phone notification the evening before a delivery: "Arriving tomorrow: Zalando 09:00–12:00 and Amazon (2) are expected tomorrow." See [Heads-up the evening before](#heads-up-the-evening-before). |
-| Heads-up time | 19:00 | When the heads-up goes. Outside quiet hours; shown while the heads-up is on. |
+| Heads-up time | 19:00 | When the heads-up, and the evening reminder to collect a parcel, go. Outside quiet hours while either is on. |
+| Remind of pickups and customs | on | Phone notifications the evening before and on the last day to collect a parcel from a pickup point, and when customs hold a parcel until something is paid, again 2 days before the last day to pay. See [Reminders to collect and to pay](#reminders-to-collect-and-to-pay). |
 | Doorbells | none | Doorbell event entities. A ring near a parcel's delivery is noted on its timeline, and for a parcel without carrier tracking the phones ask whether it arrived. See [At the door](#at-the-door). |
 | Door sensors | none | Binary sensors, such as a mailbox sensor: turning on counts as a ring does. Parcels' own aren't offered. |
 | Package cameras | none | Camera event entities whose event types include `package`: only a package detection counts, and only those are offered. |
 | Alert when nobody's home | off | A phone notification when a parcel is out for delivery, or its time window starts, while everyone who counts is away. See [Nobody home](#nobody-home). |
 | People who count for nobody home | everyone | Leave empty for everyone, children included. Shown while the alert is on. |
-| Muted shops | none | These shops' parcels start no Live Activity and send no phone notification, alert, heads-up or reminder to add a tracking number; their return pickups and return reminders still notify. Lists the shops of your parcels; you can type others. See [Muted shops and carriers](#muted-shops-and-carriers). |
+| Muted shops | none | These shops' parcels start no Live Activity and send no phone notification, alert, heads-up, reminder to add a tracking number, or reminder to collect them or pay their customs; their return pickups and return reminders still notify. Lists the shops of your parcels; you can type others. See [Muted shops and carriers](#muted-shops-and-carriers). |
 | Muted carriers | none | The same for the parcels of these carriers. |
 | Muted statuses | none | News of these statuses sends no notification to iPads, Android phones and iPhones without the parcel's Live Activity: out for delivery, ready for pickup, delivered, delivery attempted or a problem. Live Activities still show it, and alerts, the heads-up and reminders still go. See [Muted statuses](#muted-statuses). |
 | Live status from 17TRACK | on | Has effect only when the 17TRACK integration is set up. See [17TRACK](#17track). |
@@ -967,9 +1015,11 @@ add a resource.
   Select a parcel for its timeline, carrier and carrier link, tracking
   number, shipment reference, the shipment's other packages, when it was
   delivered and where it was left, the next attempt after a missed one,
-  pickup point and the last day to collect it, PIN or pickup code,
-  marketplace seller ("Sold by"), name in the Parcel app and parcel ID, and
-  to mark it delivered, edit it, make it private, merge, split or archive it.
+  pickup point and the last day to collect it, PIN or pickup code, what
+  customs hold it for, marketplace seller ("Sold by"), name in the Parcel
+  app and parcel ID, and to mark it delivered, edit it, make it private,
+  merge, split, share or archive it (see
+  [Pickup points, sharing and e-mails](#pickup-points-sharing-and-e-mails)).
   Its expected date ends in "· Parcel app" when it comes from the Parcel app.
   Without one, an estimate may take its place, as "Estimated Fri, 11 Dec –
   Mon, 14 Dec 2026", with where it comes from (see
@@ -1218,6 +1268,42 @@ parcel is private to someone else. Automations and scripts can. The review
 card's **Filtered**, and the e-mails in its **Needs review**, show only to
 administrators.
 
+### Pickup points, sharing and e-mails
+
+A parcel's details also help with what its news asks of you:
+
+- **At a pickup point**: the last day to collect it, the day the carrier's
+  e-mail gave or, without one, the carrier's typical one, marked "·
+  typical" (see [Pickups](#pickups)), or "Collect it soon: its carrier
+  gives no time." when the carrier documents none; **Map**, when the point
+  has an address; and "Bring an ID." at the counters that ask for one.
+  **Show the code** shows its PIN or pickup code large, with the point's
+  name and the last day, to show at the counter or type at the locker.
+  Parcels draws no QR code or barcode: InPost and Correos document that
+  theirs exist, not what they hold, so one drawn from the code might not
+  open the locker.
+- **Held at customs**: what to pay and by when, as "Pay €6.75 by Mon, 7 Dec
+  2026", with **Pay customs**, or which site to pay through without it (see
+  [Customs and import fees](#customs-and-import-fees)).
+- **Share**, for a parcel you may see: its shop and carrier, its news, its
+  pickup point and last day to collect it, as text, through your device's
+  share sheet, or copied where it has none. The tracking number goes unless
+  you untick it, and the PIN or pickup code only when you tick it, each
+  time. Someone else's private parcel can't be shared, nor one marked
+  private that has no owner.
+- **Not received?**, on a parcel shown delivered: a message for the shop or
+  the carrier, with when it was delivered and where it was left, its order
+  numbers, carrier and tracking number, to copy into your own message, and
+  **Open order** for each order with a page, such as Amazon's. Nothing is
+  sent.
+- **Open the e-mail**, on a row of **E-mails**: the message in Gmail or
+  Outlook.com on the web, in the mailbox that got it, for the mailbox's
+  owner, or administrators when it has none. On an iPhone or an iPad it
+  opens in the browser, not in the Gmail or Outlook app. Outlook.com's link
+  goes by the message's ID when Parcels read it, so a message moved to
+  another folder since may not open. It shows for 120 days after Parcels
+  read the e-mail, while its mailbox is in Parcels.
+
 ### Links to the carrier and the shop
 
 A parcel's details link its carrier's and its shop's own pages, which the
@@ -1255,9 +1341,14 @@ A parcel's details link its carrier's and its shop's own pages, which the
   details show it to everyone who may see the parcel, as they show its
   order numbers; its button goes only to the phones of the parcel's owners,
   or of administrators when it has none.
+- **Pay customs**: for a parcel customs hold until something is paid,
+  CTT's clearance portal for CTT and CTT Expresso, and for DHL and FedEx
+  the payment page their own notice links, on the host they document for
+  payments (see [Customs and import fees](#customs-and-import-fees)).
 
 Each follows a pattern from the carrier's or the shop's own site, cited in
-Parcels' code, and goes to its own address only. Someone else's private
+Parcels' code, or for a customs payment page a host the carrier documents,
+and goes to its own address only. Someone else's private
 parcel shows none. UPS's, FedEx's, SEUR's, myDPD's and Leroy Merlin's sites
 block automated reading, so their patterns could be checked only through
 search engines or web archives: a carrier or a shop that moves a page breaks
@@ -1801,13 +1892,59 @@ phones of the people to notify get one notification at the heads-up time,
   notifications. Turned back on after the heads-up time and before quiet
   hours start, it sends the evening's heads-up at once.
 
+### Reminders to collect and to pay
+
+With **Remind of pickups and customs** on, as it is unless you turn it off
+(see [Options](#options)), the phones are reminded of a parcel's deadlines:
+
+> **Collect by tomorrow**
+> Your Zalando parcel waits at Cacifo InPost LIS01M until tomorrow
+> (typical).
+
+- **Pickups**: a parcel waiting at a pickup point with a last day to
+  collect it, from the carrier's e-mail or typical (see [Pickups](#pickups)),
+  gets "Collect by tomorrow" the evening before, at the heads-up time, and
+  "Last day to collect" on the last day, at the start time,
+  [time-sensitive](#time-sensitive-notifications). At a counter that asks
+  for an ID, they add "Bring an ID.". A parcel whose carrier documents no
+  time gets none: its details say to collect it soon.
+- **Customs**: a parcel that customs hold until something is paid gets "Pay
+  customs", as "Your AliExpress parcel waits at customs: €6.75 to pay by
+  Wed 8 Jul (typical).", within 2 days of the hold, unless that day's Live
+  Activities and notifications already show the parcel, which say so
+  themselves; and again at the start time 2 days before the last day to
+  pay, as CTT reminds you. Without a payment page, it says to pay through
+  the carrier's official site or app.
+- **Once a day**: a parcel gets at most one reminder of each kind a day, so
+  a hold learned of 2 days or less before its last day to pay gets one "Pay
+  customs".
+- **When**: outside [quiet hours](#quiet-hours): what they hold goes as they
+  end, while it still holds, except the evening reminder, which doesn't go
+  when the heads-up time falls in them. The options don't allow that while
+  the reminders are on; it can happen with options saved before 0.5.0 until
+  you save them again. When quiet hours end after the start time, the
+  morning reminders go as they end. A reminder missed while Home Assistant
+  was down goes when it's back, that day.
+- **Who**: the phones that get Parcels' notifications, as the other
+  reminders; a private parcel's, its owners' only. Never for a muted shop's
+  or carrier's parcel, an archived one, or while
+  `switch.parcels_live_activities` is off: turned back on, it sends what's
+  due then.
+- **Taken off**: a parcel's newer reminder replaces its earlier one, and its
+  reminder leaves the phones once the parcel was collected, left its point,
+  was paid for, or was muted, archived or removed.
+- They have [buttons](#buttons-on-notifications), and tapping one opens the
+  parcel's details. The hub's diagnostics count the reminders sent
+  (`deadline_reminders`).
+
 ### Muted shops and carriers
 
 Parcels from a shop in **Muted shops**, or carried by a carrier in **Muted
 carriers**, start no Live Activity and send no phone notification, no
-[alert](#needs-attention), no heads-up and no
-[reminder to add a tracking number](#shipped-without-a-tracking-number).
-Muting one ends its Live Activity and takes its notification off iPads,
+[alert](#needs-attention), no heads-up, no
+[reminder to add a tracking number](#shipped-without-a-tracking-number)
+and no [reminder to collect it or pay its customs](#reminders-to-collect-and-to-pay).
+Muting one ends its Live Activity and takes its notifications off iPads,
 Android phones and iPhones. They still show on the Parcels page, in the
 persistent notification, in the sensors and in the calendar, and their
 return pickups and [return reminders](#return-windows) still go. A parcel's
@@ -1904,7 +2041,9 @@ still shows.
 ### Time-sensitive notifications
 
 News that matters today is time-sensitive: a parcel out for delivery, or one
-ready for pickup, or missed, whose last day to collect is today. On iPhones
+ready for pickup, or missed, whose last day to collect is today, as the
+carrier's e-mail gave it, and the reminder on a parcel's last day to collect
+it (see [Reminders to collect and to pay](#reminders-to-collect-and-to-pay)). On iPhones
 and iPads it shows through a Focus, and may be announced. An Android phone
 gets it with
 [high priority](https://firebase.google.com/docs/cloud-messaging/android-message-priority),
@@ -1934,6 +2073,8 @@ opens the Parcels page.
 | Delayed ([alert](#needs-attention)) | Manage delivery, else Open tracking · Open order · Not mine |
 | [Heads-up](#heads-up-the-evening-before) about one parcel | Manage delivery, else Open tracking · Open order · Mute this shop |
 | [Return reminder](#return-windows) | Open order |
+| Problem, held at [customs](#customs-and-import-fees) until paid, and its [reminders](#reminders-to-collect-and-to-pay) | Pay customs, else Open tracking · Open order · Not mine |
+| [Collect by tomorrow, Last day to collect](#reminders-to-collect-and-to-pay) | Picked up · Open tracking · Not mine |
 | [The doorbell's question](#at-the-door) | Delivered · Not yet |
 | [Nobody's home](#nobody-home) | Manage delivery, else Open order · Mute this shop |
 | [Doorbell rang. Nobody's home.](#nobody-home) | Manage delivery, else Track live, else Open tracking, else Open order |
@@ -1945,8 +2086,9 @@ administrators when it has none, and **Mute this shop** only on
 administrators' phones, never for a private parcel. Reminders to add a
 tracking number keep their own buttons.
 
-- **Mark delivered**, or **Picked up** for a parcel ready for pickup, marks
-  the parcel delivered, as the Parcels page does; **Undo** in its details
+- **Mark delivered**, or **Picked up** for a parcel ready for pickup and on
+  the reminders to collect one, marks the parcel delivered, as the Parcels
+  page does; **Undo** in its details
   takes it back. The phone that tapped hears of the delivery quietly, the
   others as usual.
 - **Not mine** archives a parcel that isn't for this home: its notifications
@@ -1967,8 +2109,8 @@ tracking number keep their own buttons.
 - **Mute this shop** adds the parcel's shop, or its marketplace seller, to
   **Muted shops** (see [Muted shops and carriers](#muted-shops-and-carriers));
   remove it there to unmute.
-- **Manage delivery**, **Track live**, **Open tracking** and **Open order**
-  open the carrier's or the shop's page.
+- **Manage delivery**, **Track live**, **Open tracking**, **Open order** and
+  **Pay customs** open the carrier's or the shop's page.
 - **Delivered**, on the doorbell's question, marks the parcel delivered at
   the time of the ring, with **Undo** in its details; **Not yet** changes
   nothing (see [At the door](#at-the-door)).
@@ -2209,6 +2351,85 @@ can see the parcel can turn it on, also with `parcels.update` and
 `sensor.parcels_return_deadline` gives the last day of the window that
 closes first, among delivered parcels that aren't private. A parcel archived
 as not for this home has no return window.
+
+## Pickups
+
+A parcel waits at a pickup point when it's ready for pickup, or when, after
+a missed delivery, the carrier took it to a point it names, with no next
+attempt. Its last day to collect it is the day the carrier's e-mail gives.
+Without one, Parcels takes the carrier's typical time for that kind of
+point, counted from the day the parcel became ready, and shows the day as
+typical. Where a carrier's own pages give different times, the shortest
+counts, so a reminder is never late. Working days skip weekends and the
+public holidays of Home Assistant's country, and count from the day after
+the notice, as CTT counts them.
+
+| Carrier | Counter: shop, office or Pickup point | Locker |
+| --- | --- | --- |
+| CTT | 6 working days | 5 days |
+| CTT Expresso | 5 working days | 5 days |
+| DPD | 7 working days | 3 days |
+| GLS | 7 days | none documented |
+| InPost | 5 days | 5 days |
+| Correos | 15 days | 5 days |
+| Correos Express | 7 days | none documented |
+| SEUR | none documented | 5 days |
+| DHL eCommerce | 10 days | none documented |
+
+- **A locker** is a point whose name says so, such as "Cacifo", "Locky",
+  "Citypaq" or "Packstation"; any other point is a counter. Without the
+  point's name, the earlier of the carrier's two times counts, when it
+  documents both.
+- **Amazon's own times** count for a parcel Amazon sent to a point: 3 days
+  at an Amazon Hub Locker, 7 at a Hub Counter or a CTT counter, 5 at a CTT
+  locker and 14 at other points; 3 without the point's name.
+- **No time documented**: UPS, FedEx, DHL Express, Paack, Vinted Go and the
+  others document none for Portugal or Spain, and FedEx says each notice
+  gives its own. Their parcels get no typical day and no reminder: their
+  details say to collect them soon.
+- **Bring an ID**: CTT's, CTT Expresso's, GLS's, DHL eCommerce's and
+  Correos's counters ask for one, and the details and the reminders say
+  so.
+
+The times come from the carriers' own help pages, read in December 2026
+and cited in Parcels' code. Carriers change them, so when the day matters,
+go by the carrier's notice.
+
+## Customs and import fees
+
+Since 1 July 2026 the EU charges a flat €3 duty per item on parcels up to
+€150 bought from outside the EU, and since 1 November 2026 a €2 handling
+fee per item (Council Regulation (EU) 2026/382, and Regulation (EU)
+2026/2108 with Delegated Regulation (EU) 2026/2152), besides import VAT.
+A seller may charge them at checkout; otherwise the carrier holds the
+parcel until you pay them.
+
+Parcels reads customs notices from the carriers' own e-mails, from CTT,
+CTT Expresso, DHL, UPS, FedEx and DPD:
+
+- **What's due**: the amount to pay, when the notice gives it (its total to
+  pay, never the goods' declared value), and the last day to pay, when it
+  gives one. Without one, a CTT or CTT Expresso parcel's is typical: 20
+  days from the notice, as CTT gives 20 days to clear a parcel from its
+  arrival in Portugal and may send the notice before that.
+- **Its own state**: the parcel says "Pay customs" on the Parcels page, and
+  "Pay customs by Mon 7 Dec · €6.75" in its Live Activity, its
+  notifications and the persistent notification; "Held at customs" when
+  the notice asks for nothing. Its next news, such as in transit once
+  paid, ends it.
+- **Where to pay**: **Pay customs** opens CTT's clearance portal for CTT and
+  CTT Expresso, and for DHL and FedEx the payment page their notice links,
+  when it's on the host they document for payments. Otherwise, as for UPS
+  and DPD, Parcels says to pay through the carrier's official site or app.
+- **Reminders**: see [Reminders to collect and to pay](#reminders-to-collect-and-to-pay).
+
+Fake customs-fee messages are a common scam. CTT's notices send you to its
+portal, and carry payment references only when you chose Multibanco or
+Payshop there; GLS never asks for payment online. Parcels reads a notice
+only from the carrier's own domain, verified by DKIM or DMARC, never links
+a look-alike address, and puts an e-mail from GLS asking for payment in
+**Needs review**, without an amount or a link (see
+[Privacy and safety](#privacy-and-safety)).
 
 ## Assist
 
@@ -2931,7 +3152,9 @@ actions:
   expected day or the day of its last news, whichever is later. So does a
   parcel whose items you send back, never later than the day the return
   started, and a package whose shipment's other package was delivered, on
-  that one's day.
+  that one's day. If it really was delivered elsewhere, **Not received?** in
+  its details gives you a message for the shop or the carrier (see
+  [Pickup points, sharing and e-mails](#pickup-points-sharing-and-e-mails)).
 - **A parcel has no date yet.** Shops and carriers often give the day only in
   a later e-mail. With the [local AI](#local-ai), Parcels asks it for a date
   a parser missed, and administrators can select **Check again** in the
@@ -3864,6 +4087,28 @@ actions:
   **Settings > People**: anyone unknown or unavailable may be home. The
   alert comes as a parcel goes out for delivery or its time window starts,
   not for a parcel only expected today, and once per parcel a day.
+- **No reminder to collect a parcel.** It needs a last day: the carrier's
+  e-mail's, or a typical one, which only the carriers in
+  [Pickups](#pickups) have, and the parcel's details show it. Check that
+  **Remind of pickups and customs** is on, and that the parcel's shop and
+  carrier aren't muted. The evening reminder goes at the heads-up time, and
+  not when that falls in quiet hours; the last day's goes at the start
+  time. A last day that its e-mail gave only after those times has no
+  reminder that evening or day.
+- **No Pay customs link.** Parcels links only to CTT's portal, for CTT and
+  CTT Expresso, and to the payment page of a DHL or FedEx notice on the
+  host they document. For other carriers, pay through their official site
+  or app, as the parcel's details say; never through a link in a text
+  message or an e-mail you aren't sure of (see
+  [Customs and import fees](#customs-and-import-fees)).
+- **A GLS e-mail asking for customs fees waits in Needs review.** GLS says
+  it never asks for payment online, so Parcels doesn't take such an e-mail
+  as a customs notice. Check with GLS through its own site before paying
+  anything.
+- **No Open the e-mail link.** It shows on an e-mail's row to the mailbox's
+  owner, or to administrators when the mailbox has none, for 120 days after
+  Parcels read the e-mail. A mailbox removed from Parcels has none. An Outlook.com link may not open a message
+  moved to another folder since Parcels read it: look for it in Outlook.
 - **A notification came without a sound or a banner.** It came with another:
   in the first 2 minutes after quiet hours end, what they held comes quietly
   after a phone's first alert, and the doorbell's questions and the
@@ -3915,7 +4160,10 @@ actions:
   them only when an e-mail, 17TRACK or the Parcel app says them clearly, and
   only for the parcel's current status: a new status clears them, apart from
   the last day to collect, which stays while the parcel waits to be
-  collected.
+  collected. Without the carrier's day, the details show a typical one for
+  the carriers in [Pickups](#pickups), and "Collect it soon" for the
+  others; the Live Activities, notifications, sensors and the persistent
+  notification show only the e-mail's.
 - **A parcel showed as ready for pickup while it was out for delivery.**
   Before 0.1.13, 17TRACK's "ready to be picked up" was always a pickup,
   though 17TRACK also uses it for out for delivery, and the carrier's own

@@ -454,6 +454,53 @@ describe("normalizeParcel", () => {
     assert.equal(normalizeParcel("p1"), null);
   });
 
+  test("reads a pickup's last day and a customs hold, and drops what it can't trust", () => {
+    const parcel = normalizeParcel({
+      id: "p1",
+      collect_by_typical: true,
+      collect_soon: true,
+      bring_id: true,
+      pickup_map_url: "https://www.google.com/maps/search/?api=1&query=Rua%20Exemplo%201",
+      customs: { payment: true, amount: "6.75", currency: "EUR", pay_by: "2026-07-20", pay_by_typical: true },
+      pay_url: "https://p1.appserver.ctt.pt/ProcessoAduaneiro/",
+    });
+    assert.ok(parcel);
+    assert.equal(parcel.collect_by_typical, true);
+    assert.equal(parcel.collect_soon, true);
+    assert.equal(parcel.bring_id, true);
+    assert.equal(parcel.pickup_map_url, "https://www.google.com/maps/search/?api=1&query=Rua%20Exemplo%201");
+    assert.deepEqual(parcel.customs, {
+      payment: true,
+      amount: "6.75",
+      currency: "EUR",
+      pay_by: "2026-07-20",
+      pay_by_typical: true,
+    });
+    assert.equal(parcel.pay_url, "https://p1.appserver.ctt.pt/ProcessoAduaneiro/");
+
+    const bad = normalizeParcel({
+      id: "p1",
+      collect_by_typical: "yes",
+      collect_soon: 1,
+      bring_id: "true",
+      pickup_map_url: "javascript:alert(1)",
+      customs: { payment: "yes", amount: "6,75", currency: "EUR", pay_by: "soon", pay_by_typical: 1 },
+      pay_url: "http://p1.appserver.ctt.pt/ProcessoAduaneiro/",
+    });
+    assert.ok(bad);
+    assert.equal(bad.collect_by_typical, false);
+    assert.equal(bad.collect_soon, false);
+    assert.equal(bad.bring_id, false);
+    assert.equal(bad.pickup_map_url, null);
+    assert.deepEqual(bad.customs, { payment: false, amount: null, currency: null, pay_by: null, pay_by_typical: false });
+    assert.equal(bad.pay_url, null);
+    assert.equal(normalizeParcel({ id: "p1", customs: { amount: 7, currency: "euro" } })?.customs?.amount, null);
+    assert.equal(normalizeParcel({ id: "p1", customs: { amount: "7", currency: "euro" } })?.customs?.currency, null);
+    for (const none of [null, "customs", 3, undefined]) {
+      assert.equal(normalizeParcel({ id: "p1", customs: none })?.customs, null);
+    }
+  });
+
   test("reads when Home Assistant last noted something at the door", () => {
     const at = "2026-07-14T13:46:00+00:00";
     assert.equal(normalizeParcel({ id: "p1", home_event_at: at })?.home_event_at, at);
@@ -764,5 +811,23 @@ describe("normalizeDetails", () => {
     assert.equal(rest.at(-1)?.edits, true);
     assert.equal(rest.at(-1)?.dayless, false);
     assert.equal(rest.at(-1)?.timeless, false);
+  });
+
+  test("links an e-mail only to its mailbox's https page", () => {
+    const link = "https://mail.google.com/mail/u/?authuser=alex@example.com#all/18c1f3a2b4d5e6f7";
+    const details = normalizeDetails({
+      parcel: { id: "p1" },
+      origins: [
+        { id: "m1", email_url: link },
+        { id: "m2", email_url: "javascript:alert(1)" },
+        { id: "m3", email_url: 7 },
+        { id: "m4" },
+      ],
+    });
+    assert.ok(details);
+    assert.deepEqual(
+      details.origins.map((origin) => origin.email_url),
+      [link, null, null, null],
+    );
   });
 });

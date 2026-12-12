@@ -149,6 +149,18 @@ describe("carrier and shop", () => {
     );
   });
 
+  test("name a customs hold for what it is", () => {
+    const held = makeParcel({
+      merchant: "Example Shop",
+      carrier: "ctt",
+      carrier_name: "CTT",
+      status: "exception",
+      customs: { payment: true, amount: "6.75", currency: "EUR", pay_by: null, pay_by_typical: false },
+    });
+    assert.equal(chipMeta(held, { locale: GB, showStatus: true }), "CTT · Pay customs");
+    assert.equal(describeParcel(held, { locale: GB }), "Example Shop, carrier CTT, Pay customs");
+  });
+
   test("keep quiet about the carrier of another user's private parcel", () => {
     const parcel = makeParcel({ restricted: true, private: true });
     assert.equal(describeParcel(parcel, { locale: GB }), "Private parcel, In transit, private");

@@ -227,6 +227,7 @@ if TYPE_CHECKING:
     from .alerts import AttentionAlerts
     from .buttons import NotificationButtons
     from .coordinator import MailboxCoordinator
+    from .deadlines import DeadlineReminders
     from .doorstep import Doorstep
     from .mail import MailClient, MessageMeta
     from .notices import ParcelNotices
@@ -626,6 +627,7 @@ class ParcelsEngine:
         self.notices: ParcelNotices | None = None
         self.buttons: NotificationButtons | None = None
         self.doorstep: Doorstep | None = None
+        self.deadlines: DeadlineReminders | None = None
         self.ai = AIWorker(self)
         self.workdays = WorkingDays(hass)
         self.mailboxes: dict[str, MailboxRuntime] = {}
@@ -1292,6 +1294,8 @@ class ParcelsEngine:
                 self.notices.async_parcels_changed()
             if self.doorstep is not None:
                 self.doorstep.async_parcels_changed()
+            if self.deadlines is not None:
+                self.deadlines.async_parcels_changed()
 
     def _events_due(self) -> bool:
         """Return whether events wait for mailboxes no longer being read."""

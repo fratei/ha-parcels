@@ -141,6 +141,23 @@ class Eta:
     window_end: time | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class CustomsDue:
+    """What a carrier's customs notice says is due (see :mod:`.customs`).
+
+    ``payment`` says it asks the recipient to pay. ``amount`` is the total
+    to pay as a decimal with a dot ("6.75") in ``currency`` (ISO 4217),
+    ``pay_by`` the last day to pay, and ``url`` the carrier's payment page
+    from its own e-mail, only on a host the carrier documents.
+    """
+
+    payment: bool = False
+    amount: str | None = None
+    currency: str | None = None
+    pay_by: date | None = None
+    url: str | None = None
+
+
 @dataclass(slots=True)
 class ParsedShipment:
     """One parcel found in an e-mail."""
@@ -178,6 +195,8 @@ class ParsedShipment:
     # return the order, or the days to return it in from its delivery.
     return_by: date | None = None
     return_days: int | None = None
+    # Read by a carrier's parser from its own customs notice.
+    customs: CustomsDue | None = None
 
 
 def shipment_key(shipment_id: str, package_index: int | None = None) -> str:

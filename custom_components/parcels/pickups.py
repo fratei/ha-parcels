@@ -1,0 +1,283 @@
+"""Pickup points: the last day to collect a parcel, what to bring and where.
+
+A parcel waits at a pickup point when it's ready for pickup, or after a
+missed delivery the carrier took it to a point (one it names, with no next
+attempt). Its last day to collect it is the date the carrier's e-mail gives
+(``ParcelState.collect_by``). Without one, it's the typical day: the
+carrier's documented holding time for that kind of point, counted from the
+day it became ready (the status time). Where the carrier's own pages give
+different times, the shortest counts, so that a reminder is never late; the
+page shows it as typical. A carrier without a documented time gets no day
+and no reminder, only "collect soon". Working days skip weekends and Home
+Assistant's country's public holidays (see :mod:`.workdays`). N working days
+end on the Nth working day after the notice, as CTT counts from the working
+day after it; N calendar days, N days after it.
+
+The holding times, and who asks for an ID, come from the carriers' own
+pages, read in December 2026 and keyed as in that research:
+
+- CTT1, CTT1b https://www.ctt.pt/ajuda/particulares/receber/levantar-correspondencia-ou-encomendas-/prazo-para-levantar
+  (read): at a Loja or Ponto CTT, by product, 6 working days for registered
+  mail up to 15 for international parcels, from the working day after the
+  notice; a Locky locker "5 dias", 5 working days on the business page.
+- CTT4 https://www.ctt.pt/ajuda/particulares/receber/problemas-na-entrega/entrega-nao-conseguida
+  (read): CTT Expresso, 5 or 10 working days by product.
+- CTT2 https://www.ctt.pt/ajuda/particulares/receber/levantar-correspondencia-ou-encomendas-/o-que-precisa-de-levar-consigo
+  (read): the notice and an ID at a Loja or Ponto CTT.
+- CTT5 https://www.ctt.pt/grupo-ctt/media/noticias/os-clientes-amazon-podem-agora-recolher-as-suas-encomendas-utilizando-toda-a-rede-dos-ctt-em-portugal
+  (read) and AMZ1, AMZ2 (amazon.es help, snippets): Amazon's own times, 3
+  days at a Hub Locker, 7 at a Hub Counter or a CTT counter, 5 at a CTT
+  locker and 14 at other points, after its e-mail; an ID at a counter.
+- GLS-PT1, GLS-PT2, GLS-PT3, GLS-ES1, GLS-ES2 (read): 10 working days, or
+  7 or 9 days, at a GLS point; a photo ID. GLS Portugal's lockers: none.
+- DPD1, DPD2 https://www.dpd.com/pt/pt/faq/por-quanto-tempo-a-minha-encomenda-ficara-armazenada-no-ponto-pickup/
+  (read): 7 or 10 working days at a Pickup point, 72 hours in a locker.
+- COR1 https://www.correos.es/es/es/atencion-al-cliente/recibir/aviso-de-llegada
+  (read): 15 days at an office, with a DNI; COR2 (read): 5 days in a
+  Citypaq locker.
+- CEX1 https://www.correosexpress.es/es/atencion-al-cliente/seguimiento-envio/recogida-en-punto-correos
+  (read): 7 days at a Punto Correos.
+- SEUR1 https://www.seur.com/es/puntos-pickup/lockers/ (read): up to 5 days
+  in a locker; its shops: none.
+- INP1 https://www.inpost.pt/recebe-a-tua-encomenda/como-recolher (read): 5
+  or 8 days, in a locker or at a Ponto Pack.
+- DHLEC1, DHLEC2 (dhl.com/pt-pt ecommerce help, snippets): 10 days at a DHL
+  eCommerce ServicePoint, with an ID; DHL Express: none.
+- UPS, FedEx, Paack, Vinted Go and the others: none documented for
+  Portugal or Spain; FedEx says each notice gives its own time.
+
+The map link searches the point's own words, and only when they hold an
+address, as the carrier's e-mail gave it: Google Maps' documented search
+URL (https://developers.google.com/maps/documentation/urls/get-started).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from enum import StrEnum
+import re
+from typing import Final, Protocol
+from urllib.parse import quote
+
+from .const import ParcelStatus
+from .models import ParcelState, local_date, merchant_key
+from .parsers.lang import fold
+
+S = ParcelStatus
+
+
+class WorkingDaysLike(Protocol):
+    """Tells working days apart (see :class:`.workdays.WorkingDays`)."""
+
+    def is_working_day(self, day: date) -> bool:
+        """Return True on a working day."""
+
+
+class PointKind(StrEnum):
+    """Where a parcel waits: a locker, or a counter of a shop or an office."""
+
+    LOCKER = "locker"
+    COUNTER = "counter"
+
+
+@dataclass(frozen=True, slots=True)
+class Holding:
+    """How long a point keeps a parcel: ``days``, working or calendar."""
+
+    days: int
+    working: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LastDay:
+    """The last day to collect a parcel; ``typical`` when no e-mail gave it."""
+
+    day: date
+    typical: bool = False
+
+
+# By carrier, the shortest documented time for each kind of point; a kind
+# that's missing has none (see above).
+HOLDING: Final[dict[str, dict[PointKind, Holding]]] = {
+    "ctt": {
+        PointKind.COUNTER: Holding(6, working=True),
+        PointKind.LOCKER: Holding(5),
+    },
+    "ctt_expresso": {
+        PointKind.COUNTER: Holding(5, working=True),
+        PointKind.LOCKER: Holding(5),
+    },
+    "gls": {PointKind.COUNTER: Holding(7)},
+    "dpd": {
+        PointKind.COUNTER: Holding(7, working=True),
+        PointKind.LOCKER: Holding(3),
+    },
+    "correos": {PointKind.COUNTER: Holding(15), PointKind.LOCKER: Holding(5)},
+    "correos_express": {PointKind.COUNTER: Holding(7)},
+    "seur": {PointKind.LOCKER: Holding(5)},
+    "inpost": {PointKind.COUNTER: Holding(5), PointKind.LOCKER: Holding(5)},
+    "dhl": {PointKind.COUNTER: Holding(10)},
+}
+# Amazon's own times for the points it ships to, as one picked at checkout.
+_AMAZON_HUB_LOCKER: Final = Holding(3)
+_AMAZON_COUNTER: Final = Holding(7)
+_AMAZON_CTT_LOCKER: Final = Holding(5)
+_AMAZON_OTHER: Final = Holding(14)
+
+# Words that make a point a locker, folded.
+_LOCKER_RE: Final = re.compile(
+    r"(?<![a-z])(?:locker|lockers|cacifo|cacifos|locky|citypaq|packstation"
+    r"|paczkomat|taquilla|casier|armadietto|pakketautomaat|parcel station)(?![a-z])"
+)
+_AMAZON_HUB_LOCKER_RE: Final = re.compile(r"(?<![a-z])hub locker(?![a-z])")
+_AMAZON_HUB_COUNTER_RE: Final = re.compile(r"(?<![a-z])hub counter(?![a-z])")
+_CTT_RE: Final = re.compile(r"(?<![a-z])ctt(?![a-z])")
+# Carriers that ask for an ID at their counters (see above).
+_ID_CARRIERS: Final = frozenset({"ctt", "ctt_expresso", "gls", "dhl", "correos"})
+# A DHL Express waybill: ten digits, the last the others modulo 7.
+_DHL_EXPRESS_RE: Final = re.compile(r"[0-9]{10}")
+# An address: a postcode of Portugal, Spain and its neighbours, the
+# Netherlands or the UK, or a street with a number.
+_POSTCODE_RE: Final = re.compile(
+    r"(?<![0-9])(?:[0-9]{4}-[0-9]{3}|[0-9]{5}|[0-9]{4} ?[A-Z]{2}"
+    r"|[A-Z]{1,2}[0-9][A-Z0-9]? ?[0-9][A-Z]{2})(?![0-9A-Za-z])"
+)
+_STREET_RE: Final = re.compile(
+    r"(?<![a-z])(?:rua|r\.|av\.|avenida|travessa|tv\.|largo|praca|estrada|alameda"
+    r"|calle|c/|avda\.?|plaza|paseo|carrer|strasse|str\.|weg|via|viale|piazza|rue"
+    r"|avenue|boulevard|road|street|straat|laan)\s[^,]*?[0-9]"
+)
+MAPS_SEARCH: Final = "https://www.google.com/maps/search/?api=1&query={query}"
+MAX_QUERY_CHARS = 200
+
+
+def waiting(state: ParcelState) -> bool:
+    """Return True while a parcel waits at a pickup point.
+
+    Ready for pickup; or after a missed delivery, taken to a point it names,
+    with no next attempt.
+    """
+    if state.status is S.READY_FOR_PICKUP:
+        return True
+    return (
+        state.status is S.ATTEMPTED
+        and bool(state.pickup_point)
+        and state.next_attempt is None
+    )
+
+
+def point_kind(point: str | None) -> PointKind | None:
+    """Return the kind of a pickup point from its name, or None without one."""
+    if not point:
+        return None
+    return PointKind.LOCKER if _LOCKER_RE.search(fold(point)) else PointKind.COUNTER
+
+
+def _amazon(state: ParcelState) -> bool:
+    return (
+        state.carrier == "amazon"
+        or bool(state.amazon_shipment_ids)
+        or merchant_key(state.merchant) == "amazon"
+    )
+
+
+def _amazon_holding(state: ParcelState) -> Holding:
+    """Return Amazon's time for a point its order was sent to.
+
+    Without the point's name, the shortest: a Hub Locker's.
+    """
+    if not state.pickup_point:
+        return _AMAZON_HUB_LOCKER
+    folded = fold(state.pickup_point)
+    if _AMAZON_HUB_LOCKER_RE.search(folded):
+        return _AMAZON_HUB_LOCKER
+    if _AMAZON_HUB_COUNTER_RE.search(folded):
+        return _AMAZON_COUNTER
+    if state.carrier in ("ctt", "ctt_expresso") or _CTT_RE.search(folded):
+        if point_kind(state.pickup_point) is PointKind.LOCKER:
+            return _AMAZON_CTT_LOCKER
+        return _AMAZON_COUNTER
+    return _AMAZON_OTHER
+
+
+def _dhl_express(state: ParcelState) -> bool:
+    return state.carrier == "dhl" and bool(
+        _DHL_EXPRESS_RE.fullmatch(state.tracking_number or "")
+    )
+
+
+def holdings(state: ParcelState) -> list[Holding]:
+    """Return how long a parcel's point may keep it; empty when not documented.
+
+    Amazon's time counts for a parcel Amazon sent to a point; a missed
+    delivery taken to a point follows the carrier's own. Without the point's
+    name, each of the carrier's times, which must all be known: the earliest
+    day they give counts.
+    """
+    if not waiting(state):
+        return []
+    if state.status is S.READY_FOR_PICKUP and _amazon(state):
+        return [_amazon_holding(state)]
+    if _dhl_express(state):
+        # DHL Express documents no time; only DHL eCommerce does.
+        return []
+    times = HOLDING.get(state.carrier or "", {})
+    kind = point_kind(state.pickup_point)
+    if kind is not None:
+        return [times[kind]] if kind in times else []
+    return list(times.values()) if len(times) == len(PointKind) else []
+
+
+def _add(start: date, hold: Holding, workdays: WorkingDaysLike) -> date:
+    if not hold.working:
+        return start + timedelta(days=hold.days)
+    day, left = start, hold.days
+    while left:
+        day += timedelta(days=1)
+        if workdays.is_working_day(day):
+            left -= 1
+    return day
+
+
+def last_day(state: ParcelState, workdays: WorkingDaysLike) -> LastDay | None:
+    """Return the last day to collect a waiting parcel, or None when not known.
+
+    The carrier's e-mail's date, else the typical day, from when the parcel
+    became ready (see :func:`holdings`).
+    """
+    if state.collect_by is not None:
+        return LastDay(state.collect_by)
+    times = holdings(state)
+    if not times or state.status_time is None:
+        return None
+    start = local_date(state.status_time)
+    return LastDay(min(_add(start, hold, workdays) for hold in times), typical=True)
+
+
+def bring_id(state: ParcelState) -> bool:
+    """Return True when the point asks for an ID: a counter of CTT, GLS,
+    DHL eCommerce or Correos (see above)."""
+    if not waiting(state) or state.carrier not in _ID_CARRIERS or _dhl_express(state):
+        return False
+    return point_kind(state.pickup_point) is not PointKind.LOCKER
+
+
+def has_address(point: str | None) -> bool:
+    """Return True when a point's words hold an address: a postcode or a street."""
+    if not point:
+        return False
+    return bool(_POSTCODE_RE.search(point) or _STREET_RE.search(fold(point)))
+
+
+def map_url(point: str | None) -> str | None:
+    """Return a map search for a pickup point with an address, else None."""
+    if not point or not has_address(point):
+        return None
+    query = " ".join(point.split())[:MAX_QUERY_CHARS]
+    return MAPS_SEARCH.format(query=quote(query, safe=""))
+
+
+def collect_soon(state: ParcelState, workdays: WorkingDaysLike) -> bool:
+    """Return True for a waiting parcel without a last day: collect it soon."""
+    return waiting(state) and last_day(state, workdays) is None

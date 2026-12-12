@@ -37,7 +37,7 @@ from .const import (
     MailKind,
     ParcelStatus,
 )
-from .parsers.base import Eta
+from .parsers.base import CustomsDue, Eta
 from .parsers.carriers import brand_carriers
 from .parsers.codes import strip_codes
 from .parsers.items import item_key, loose_same_key, same_key, unique_items
@@ -232,6 +232,62 @@ def eta_to_dict(eta: Eta | None) -> dict[str, str | None] | None:
         "window_start": time_to_str(eta.window_start),
         "window_end": time_to_str(eta.window_end),
     }
+
+
+def customs_to_dict(customs: CustomsDue | None) -> dict[str, Any] | None:
+    """Serialise what a customs notice says is due."""
+    if customs is None:
+        return None
+    return {
+        "payment": customs.payment,
+        "amount": customs.amount,
+        "currency": customs.currency,
+        "pay_by": date_to_str(customs.pay_by),
+        "url": customs.url,
+    }
+
+
+_AMOUNT_RE = re.compile(r"[0-9]{1,7}(?:\.[0-9]{1,2})?")
+_CURRENCY_RE = re.compile(r"[A-Z]{3}")
+
+
+def customs_from_dict(data: Any) -> CustomsDue | None:
+    """Parse what a customs notice said is due; damaged values are left out."""
+    if not isinstance(data, Mapping):
+        return None
+    amount = data.get("amount")
+    currency = data.get("currency")
+    url = data.get("url")
+    return CustomsDue(
+        payment=data.get("payment") is True,
+        amount=amount
+        if isinstance(amount, str) and _AMOUNT_RE.fullmatch(amount)
+        else None,
+        currency=currency
+        if isinstance(currency, str) and _CURRENCY_RE.fullmatch(currency)
+        else None,
+        pay_by=date_from_str(data.get("pay_by")),
+        url=url if isinstance(url, str) and url.startswith("https://") else None,
+    )
+
+
+def merge_customs(old: CustomsDue | None, new: CustomsDue) -> CustomsDue:
+    """Return a customs notice with what a later one of the same hold adds.
+
+    What the later one says wins; what it leaves out stays.
+    """
+    if old is None:
+        return new
+    amount, currency = (
+        (new.amount, new.currency) if new.amount else (old.amount, old.currency)
+    )
+    return CustomsDue(
+        payment=old.payment or new.payment,
+        amount=amount,
+        currency=currency,
+        pay_by=new.pay_by or old.pay_by,
+        url=new.url or old.url,
+    )
 
 
 def eta_from_dict(data: Any) -> Eta | None:
@@ -807,6 +863,8 @@ class ParcelEvent:
     collect_by: date | None = None
     next_attempt: date | None = None
     left_at: LeftAt | None = None
+    # What a carrier's customs notice says is due (kind "customs").
+    customs: CustomsDue | None = None
     id: str = field(default_factory=lambda: secrets.token_hex(6))
 
     def as_dict(self) -> dict[str, Any]:
@@ -831,6 +889,7 @@ class ParcelEvent:
                 "collect_by": date_to_str(self.collect_by),
                 "next_attempt": date_to_str(self.next_attempt),
                 "left_at": self.left_at.value if self.left_at else None,
+                "customs": customs_to_dict(self.customs),
             }
         )
 
@@ -856,6 +915,7 @@ class ParcelEvent:
             collect_by=date_from_str(data.get("collect_by")),
             next_attempt=date_from_str(data.get("next_attempt")),
             left_at=left_at_from_str(data.get("left_at")),
+            customs=customs_from_dict(data.get("customs")),
         )
 
 
@@ -1028,6 +1088,8 @@ class ParcelState:
     next_attempt: date | None = None
     # Where the parcel was left, once delivered.
     left_at: LeftAt | None = None
+    # What the carrier's customs notice says is due, while customs hold it.
+    customs: CustomsDue | None = None
     # The status's time is when an e-mail reported it, not when it happened:
     # the e-mail didn't say.
     status_reported: bool = False
@@ -1786,6 +1848,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     collect_by: date | None = None
     next_attempt: date | None = None
     left_at: LeftAt | None = None
+    customs: CustomsDue | None = None
     # While no carrier is known and none has sent news, a shop or platform
     # with its own delivery service is the carrier.
     shop_carrier = carrier is None and not any(
@@ -1854,10 +1917,11 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             status_by = event.by if event.undated else None
             status_origin = event.origin
             status_reported = _reported(parcel, event)
-            # Each status has its own details: a new attempt, pickup or
-            # delivery starts afresh.
+            # Each status has its own details: a new attempt, pickup,
+            # delivery or customs hold starts afresh.
             if new_status not in _COLLECT_STATUSES:
                 collect_by = None
+            customs = None
             next_attempt = (
                 event.next_attempt if new_status is ParcelStatus.ATTEMPTED else None
             )
@@ -1908,6 +1972,8 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             collect_by, next_attempt, left_at = _details(
                 status, event, collect_by, next_attempt, left_at
             )
+            if status is ParcelStatus.EXCEPTION and event.kind is MailKind.CUSTOMS:
+                customs = merge_customs(customs, event.customs or CustomsDue())
         # The expected date. The user's is exact and the carrier's replaces
         # any; a shop's fills in only for none, or for one that has passed,
         # by now (see below). News that couldn't take its step back doesn't
@@ -2219,6 +2285,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         collect_by=collect_by if status in _COLLECT_STATUSES else None,
         next_attempt=next_attempt if status is ParcelStatus.ATTEMPTED else None,
         left_at=left_at if status is ParcelStatus.DELIVERED else None,
+        customs=customs if status is ParcelStatus.EXCEPTION else None,
         status_reported=status_reported and status_time is not None,
         typed_number=typed_number,
         typed_order=typed_order,

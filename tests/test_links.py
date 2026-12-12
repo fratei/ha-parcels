@@ -6,16 +6,21 @@ from datetime import UTC, datetime
 
 import pytest
 
+from custom_components.parcels.const import MailKind, ParcelStatus
 from custom_components.parcels.links import (
     ALLOWED_HOSTS,
+    CTT_CUSTOMS_PORTAL,
     OrderLink,
     ParcelLinks,
     allowed,
     carrier_links,
+    customs_payment_url,
+    email_url,
     order_links,
     parcel_links,
 )
 from custom_components.parcels.models import Origin, Parcel, ParcelEvent, Source
+from custom_components.parcels.parsers.base import CustomsDue
 from custom_components.parcels.views import Viewer, parcel_json
 
 NOW = datetime(2026, 12, 11, 9, tzinfo=UTC)
@@ -363,3 +368,100 @@ def test_page_shows_links_to_who_may_see_them() -> None:
     assert hidden["tracking_url"] is hidden["manage_url"] is hidden["live_url"] is None
     assert hidden["order_links"] == []
     assert hidden["not_mine"] is False
+
+
+def _held(carrier: str, customs: CustomsDue) -> Parcel:
+    """Return a parcel that customs hold, from its carrier's notice."""
+    parcel = _parcel(Origin(id="o1", source=Source.PARSER, time=NOW, carrier=carrier))
+    parcel.events.append(
+        ParcelEvent(
+            time=NOW,
+            source=Source.PARSER,
+            origin="o1",
+            status=ParcelStatus.EXCEPTION,
+            kind=MailKind.CUSTOMS,
+            customs=customs,
+        )
+    )
+    return parcel
+
+
+DHL_PAY = "https://del.dhl.com/PT/p/5830271941?token=TEST0000"
+
+
+@pytest.mark.parametrize(
+    ("carrier", "customs", "expected"),
+    [
+        ("ctt", CustomsDue(payment=True), CTT_CUSTOMS_PORTAL),
+        ("ctt_expresso", CustomsDue(payment=True, url=DHL_PAY), CTT_CUSTOMS_PORTAL),
+        ("dhl", CustomsDue(payment=True, url=DHL_PAY), DHL_PAY),
+        # Only on a host the carrier documents, and only to pay.
+        (
+            "dhl",
+            CustomsDue(payment=True, url="https://del.dhl.com.example.net/p"),
+            None,
+        ),
+        ("ups", CustomsDue(payment=True, url=DHL_PAY), None),
+        ("ctt", CustomsDue(), None),
+    ],
+)
+def test_customs_payment_link(
+    carrier: str, customs: CustomsDue, expected: str | None
+) -> None:
+    """CTT's portal, or the carrier's documented page from its own notice."""
+    parcel = _held(carrier, customs)
+    assert customs_payment_url(parcel.state) == expected
+    assert parcel_links(parcel).pay == expected
+
+
+def test_page_shows_customs_to_who_may_see_them() -> None:
+    """What's due, and where to pay; someone who may not see the parcel gets neither."""
+    parcel = _held(
+        "ctt",
+        CustomsDue(payment=True, amount="6.75", currency="EUR"),
+    )
+    shown = parcel_json(parcel, Viewer(is_admin=True))
+    assert shown["status"] == "exception"
+    assert shown["customs"] == {
+        "payment": True,
+        "amount": "6.75",
+        "currency": "EUR",
+        # CTT's 20 days from its notice.
+        "pay_by": "2026-12-31",
+        "pay_by_typical": True,
+    }
+    assert shown["pay_url"] == CTT_CUSTOMS_PORTAL
+    parcel.private = True
+    parcel.origins["o1"].owners = ("person.sam_example",)
+    parcel.touch(NOW)
+    hidden = parcel_json(parcel, Viewer(is_admin=True))
+    assert hidden["customs"] is hidden["pay_url"] is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "address", "message_id", "expected"),
+    [
+        (
+            "google",
+            "alex@example.com",
+            "18c1f3a2b4d5e6f7",
+            "https://mail.google.com/mail/u/?authuser=alex@example.com#all/18c1f3a2b4d5e6f7",
+        ),
+        (
+            "microsoft",
+            "alex@example.com",
+            "AAMkAGI1AAAoZCfHAAA=",
+            "https://outlook.live.com/owa/?ItemID=AAMkAGI1AAAoZCfHAAA%3D"
+            "&exvsurl=1&viewmodel=ReadMessageItem",
+        ),
+        # Not an ID its provider gives, or no provider.
+        ("google", "alex@example.com", "ctt_in_transit_pt.eml", None),
+        ("microsoft", "alex@example.com", "short", None),
+        ("other", "alex@example.com", "18c1f3a2b4d5e6f7", None),
+    ],
+)
+def test_email_link(
+    provider: str, address: str, message_id: str, expected: str | None
+) -> None:
+    """The e-mail in Gmail, in its account, or in Outlook.com on the web."""
+    assert email_url(provider, address, message_id) == expected

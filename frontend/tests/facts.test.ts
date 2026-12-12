@@ -27,6 +27,14 @@ describe("facts of the details dialog", () => {
     assert.equal(statusFact({ ...missed, status_time: null }, GB), "Delivery attempted");
   });
 
+  test("a customs hold names its own state", () => {
+    const due = { payment: true, amount: "6.75", currency: "EUR", pay_by: null, pay_by_typical: false };
+    const held = makeParcel({ status: "exception", status_time: null, customs: due });
+    assert.equal(statusFact(held, GB), "Pay customs");
+    assert.equal(statusFact({ ...held, customs: { ...due, payment: false } }, GB), "Held at customs");
+    assert.equal(statusFact({ ...held, customs: null }, GB), "Problem with delivery");
+  });
+
   test("a delivery says where it was left when that's known", () => {
     const delivered = makeParcel({ status: "delivered", delivered_at: "2026-07-14T12:20:00Z" });
     const at = formatDateTime("2026-07-14T12:20:00Z", GB);

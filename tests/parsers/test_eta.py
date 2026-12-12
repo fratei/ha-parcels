@@ -15,6 +15,7 @@ from custom_components.parcels.parsers.eta import (
     find_delivery_eta,
     find_eta,
     find_next_attempt,
+    find_pay_by,
     parse_eta,
     parse_time_window,
 )
@@ -1245,3 +1246,44 @@ def test_no_next_attempt(text: str, lang: str, tz: ZoneInfo) -> None:
 def test_next_attempt_too_far_ahead(tz: ZoneInfo) -> None:
     """An attempt more than 14 days ahead isn't read."""
     assert find_next_attempt("Next attempt: 3 July.", REF_JUNE, tz, "en") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "lang", "expected"),
+    [
+        ("Pay by 4 December.", "en", date(2026, 12, 4)),
+        (
+            "Your package is available for pickup until 12 December. Pay the "
+            "duties by 10 December.",
+            "en",
+            date(2026, 12, 10),
+        ),
+        (
+            "A encomenda fica disponível para levantamento até 12 de dezembro. "
+            "Pague os direitos até 10 de dezembro.",
+            "pt",
+            date(2026, 12, 10),
+        ),
+        ("Collect by 9 December. Payment due by 5 December.", "en", date(2026, 12, 5)),
+        ("Payment due by 5 December. Collect by 9 December.", "en", date(2026, 12, 5)),
+        ("Collect by 9 December.\nPay by 5 December.", "en", date(2026, 12, 5)),
+        (
+            "Abholung bis 12.12. Zahlen Sie die Gebühren bis 10.12.",
+            "de",
+            date(2026, 12, 10),
+        ),
+        # A German noun after a date's own full stop is capitalised: the words
+        # after a date with none before it still say what it's for.
+        ("Bitte bis zum 12.12. Zollgebühren bezahlen.", "de", date(2026, 12, 12)),
+        ("Bitte bis 12.12. Paket abholen.", "de", None),
+        (
+            "Your parcel is held at our warehouse until 12 December to pay the "
+            "import duties.",
+            "en",
+            date(2026, 12, 12),
+        ),
+    ],
+)
+def test_find_pay_by(text: str, lang: str, expected: date | None, tz: ZoneInfo) -> None:
+    """A deadline to pay counts; one to collect, in its own sentence, doesn't."""
+    assert find_pay_by(text, REF, tz, lang) == expected

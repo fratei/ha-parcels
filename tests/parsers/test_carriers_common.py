@@ -20,6 +20,7 @@ import pytest
 from custom_components.parcels.const import CONFIDENCE_APPLY, MailKind
 from custom_components.parcels.parsers import carriers, senders
 from custom_components.parcels.parsers.base import (
+    CustomsDue,
     Eta,
     MailMessage,
     ParseResult,
@@ -88,6 +89,7 @@ class Case:
     pickup_code: str | None = None
     merchant: str | None = None
     notes: tuple[str, ...] = ()
+    customs: CustomsDue | None = None
 
 
 def _load(
@@ -138,6 +140,7 @@ def check_result(case: Case, message: MailMessage, verdict: SenderVerdict) -> No
     assert shipment.event_time == event
     assert shipment.pickup_point == case.pickup_point
     assert shipment.pickup_code == case.pickup_code
+    assert shipment.customs == case.customs
     assert shipment.tracking_url == tracking_url(carrier, case.number)
 
 
@@ -572,6 +575,10 @@ def test_every_fixture_has_expectations() -> None:
     )
     names = [case.name for module in modules for case in module.CASES]
     names += [name for module in modules for name in module.NEGATIVE]
+    # Fixtures that a test of their own checks.
+    names += [
+        name for module in modules for name in getattr(module, "CHECKED_ALONE", ())
+    ]
     assert len(names) == len(set(names))
     assert set(names) == {path.stem for path in FIXTURES.glob("*.eml")}
 

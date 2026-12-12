@@ -12,16 +12,16 @@ Which notifications
 The buttons
     Mark delivered (Picked up, for a parcel ready for pickup) marks it as
     the page does, with Undo there. Not mine archives a parcel that isn't
-    for the home: news doesn't bring it back, and the page's Undo does.
-    Mute this shop adds the parcel's shop, or its marketplace seller, to the
+    for the home: news doesn't bring it back, and the page's Undo does. Mute
+    this shop adds the parcel's shop, or its marketplace seller, to the
     hub's muted shops, on administrators' phones only and never for a
     private parcel; it's unmuted in the options. These three need the phone
-    unlocked. Manage delivery, Track live, Open tracking and Open order open
-    the carrier's or the shop's page (see :mod:`.links`); Open order goes to
-    the parcel's owners only, or to administrators when it has none. The
-    doorbell's question has Delivered, which marks the parcel delivered at
-    the time of the ring and needs the phone unlocked, and Not yet, which
-    changes nothing.
+    unlocked. Manage delivery, Track live, Open tracking, Open order and Pay
+    customs open the carrier's or the shop's page (see :mod:`.links`); Open
+    order goes to the parcel's owners only, or to administrators when it has
+    none. The doorbell's question has Delivered, which marks the parcel
+    delivered at the time of the ring and needs the phone unlocked, and Not
+    yet, which changes nothing.
 Taps
     mobile_app fires ``mobile_app_notification_action`` as the user the
     companion app signed in as; the iOS app also fires an older event, which
@@ -64,6 +64,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_MUTED_SHOPS, ParcelStatus
+from .customs import asks_payment
 from .links import ParcelLinks, parcel_links
 from .models import Parcel, dt_from_str, dt_to_str, merchant_key
 from .muting import Muting
@@ -102,6 +103,7 @@ class Button(StrEnum):
     TRACK_LIVE = "track_live"
     TRACKING = "tracking"
     ORDER = "order"
+    PAY = "pay"
 
 
 # Buttons that change something, through a token; the others open a page.
@@ -126,6 +128,7 @@ TITLES: Final[dict[Button, str]] = {
     Button.ORDER: "Open order",
     Button.ARRIVED: "Delivered",
     Button.NOT_YET: "Not yet",
+    Button.PAY: "Pay customs",
 }
 PICKED_UP_TITLE: Final = "Picked up"
 
@@ -170,6 +173,18 @@ BUTTON_SETS: Final[dict[str, tuple[tuple[Button, ...], ...]]] = {
         (Button.MUTE_SHOP,),
     ),
     "return": ((Button.ORDER,),),
+    # Customs hold the parcel until something is paid (see customs.py).
+    "customs": (
+        (Button.PAY, Button.TRACKING),
+        (Button.ORDER,),
+        (Button.NOT_MINE,),
+    ),
+    # Its last day to collect it nears (see deadlines.py).
+    "pickup": (
+        (Button.MARK_DELIVERED,),
+        (Button.TRACKING,),
+        (Button.NOT_MINE,),
+    ),
     "doorbell": ((Button.ARRIVED,), (Button.NOT_YET,)),
     "nobody_home": ((Button.MANAGE, Button.ORDER), (Button.MUTE_SHOP,)),
     "doorbell_away": (
@@ -356,7 +371,9 @@ class NotificationButtons:
         actions: list[dict[str, Any]] = []
         for button in buttons:
             title = TITLES[button]
-            if button is Button.MARK_DELIVERED and state.status is S.READY_FOR_PICKUP:
+            if button is Button.MARK_DELIVERED and (
+                state.status is S.READY_FOR_PICKUP or offer.key == "pickup"
+            ):
                 title = PICKED_UP_TITLE
             if button in ACTIONS:
                 token = secrets.token_hex(10)
@@ -446,6 +463,7 @@ class NotificationButtons:
             Button.TRACK_LIVE: links.live,
             Button.TRACKING: links.tracking,
             Button.ORDER: links.order,
+            Button.PAY: links.pay,
         }.get(button)
 
     def _forget(self, now: datetime, *, stored: bool = True) -> None:
@@ -615,9 +633,13 @@ def offers(
     ``at`` is when the doorbell rang, for the doorbell's question. Without
     ``stored``, its buttons are kept in memory only (see ``Offer.stored``).
     """
-    if len(parcels) != 1 or key not in BUTTON_SETS:
+    if len(parcels) != 1:
         return None
     parcel = parcels[0]
+    if key == S.EXCEPTION and asks_payment(parcel.state):
+        key = "customs"
+    if key not in BUTTON_SETS:
+        return None
     return Offer(
         key=key,
         parcel=parcel,

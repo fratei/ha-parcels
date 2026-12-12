@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.4.1"
+VERSION: Final = "0.5.0"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1
@@ -82,6 +82,8 @@ CONF_DOOR_SENSORS: Final = "door_sensors"
 CONF_PACKAGE_CAMERAS: Final = "package_cameras"
 CONF_NOBODY_HOME: Final = "nobody_home"
 CONF_NOBODY_HOME_PERSONS: Final = "nobody_home_persons"
+# Reminders of the last day to collect a parcel and to pay customs.
+CONF_DEADLINE_REMINDERS: Final = "deadline_reminders"
 
 DEFAULT_START_TIME: Final = "08:00:00"
 DEFAULT_CUTOFF_TIME: Final = "22:00:00"
@@ -96,6 +98,7 @@ DEFAULT_ATTENTION_ALERTS: Final = False
 DEFAULT_HEADS_UP: Final = False
 DEFAULT_HEADS_UP_TIME: Final = "19:00:00"
 DEFAULT_NOBODY_HOME: Final = False
+DEFAULT_DEADLINE_REMINDERS: Final = True
 DEFAULT_PARCEL_APP_ADD: Final = True
 DEFAULT_PARCEL_APP_EVERYONE: Final = False
 DEFAULT_PARCEL_APP_IMPORT: Final = True

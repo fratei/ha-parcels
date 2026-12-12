@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 import json
 import logging
 
@@ -36,7 +36,7 @@ from custom_components.parcels.models import (
     order_key,
     shown_items,
 )
-from custom_components.parcels.parsers.base import Eta
+from custom_components.parcels.parsers.base import CustomsDue, Eta
 
 from .factories import T0, at
 
@@ -2676,3 +2676,56 @@ def test_sender_preferences() -> None:
     data.sender("Example.COM").ignored = True
     assert data.is_ignored("example.com")
     assert not data.is_ignored("other.example")
+
+
+def test_a_customs_hold_keeps_what_its_notices_say() -> None:
+    """A hold's notices add up; news that moves the parcel on ends it.
+
+    Stored values that aren't what Parcels writes are left out.
+    """
+    start = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    parcel = Parcel(id="p_000000000001", created=start, updated=start)
+    parcel.origins["o1"] = Origin(
+        id="o1", source=Source.PARSER, time=start, carrier="dhl"
+    )
+
+    def add(
+        hours: int, status: ParcelStatus, customs: CustomsDue | None = None
+    ) -> None:
+        parcel.events.append(
+            ParcelEvent(
+                time=start + timedelta(hours=hours),
+                source=Source.PARSER,
+                origin="o1",
+                status=status,
+                kind=MailKind.CUSTOMS if customs else None,
+                customs=customs,
+            )
+        )
+        parcel.touch(start + timedelta(hours=hours))
+
+    add(0, ParcelStatus.IN_TRANSIT)
+    assert parcel.state.customs is None
+    add(
+        1,
+        ParcelStatus.EXCEPTION,
+        CustomsDue(payment=True, amount="6.75", currency="EUR"),
+    )
+    add(2, ParcelStatus.EXCEPTION, CustomsDue(payment=True, pay_by=date(2026, 12, 9)))
+    assert parcel.state.customs == CustomsDue(
+        payment=True, amount="6.75", currency="EUR", pay_by=date(2026, 12, 9)
+    )
+    event = parcel.events[1]
+    assert ParcelEvent.from_dict(event.as_dict()) == event
+    damaged = event.as_dict() | {
+        "customs": {
+            "payment": "yes",
+            "amount": "6,75 €",
+            "currency": "euro",
+            "pay_by": "soon",
+            "url": "http://del.dhl.com/pay",
+        }
+    }
+    assert ParcelEvent.from_dict(damaged).customs == CustomsDue()
+    add(3, ParcelStatus.IN_TRANSIT)
+    assert parcel.state.customs is None

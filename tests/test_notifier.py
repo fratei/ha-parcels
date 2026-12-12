@@ -80,7 +80,7 @@ from custom_components.parcels.notifier import (
     classify_device,
     sounds,
 )
-from custom_components.parcels.parsers.base import Eta
+from custom_components.parcels.parsers.base import CustomsDue, Eta
 
 from .common import (
     FakeMailClient,
@@ -8036,3 +8036,67 @@ async def test_no_deprecated_api(
     )
     messages = [record.getMessage() for record in caplog.records]
     assert [m for m in messages if any(mark in m for mark in marks)] == []
+
+
+async def test_a_customs_hold_says_what_to_pay(env: Env) -> None:
+    """Customs hold a parcel of today until €6.75 is paid: its news says so.
+
+    Its activity reads "Pay customs by …" with the amount; a hold without
+    anything to pay reads "Held at customs".
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    parcel = env.parcel(eta=on(), merchant="AliExpress", carrier="ctt")
+    await env.start()
+    await env.goto(at(9))
+    iphone.take()
+    ipad.take()
+    [origin] = parcel.origins
+
+    def hold(moment: datetime, customs: CustomsDue) -> None:
+        parcel.events.append(
+            ParcelEvent(
+                time=moment,
+                source=Source.PARSER,
+                origin=origin,
+                status=S.EXCEPTION,
+                kind=MailKind.CUSTOMS,
+                customs=customs,
+            )
+        )
+        parcel.touch(moment)
+        env.changed()
+
+    await env.goto(at(9, 10))
+    hold(
+        at(9, 10),
+        CustomsDue(
+            payment=True, amount="6.75", currency="EUR", pay_by=DAY + timedelta(days=3)
+        ),
+    )
+    await env.settle()
+    text = "Pay customs by Sun 21 \u00b7 \u20ac6.75 \u00b7 CTT"
+    [update] = iphone.take()
+    assert (update["message"], update["data"]["critical_text"]) == (text, "Customs")
+    assert summary(ipad.take()) == [(tag_of(parcel), text)]
+
+    other = env.parcel(eta=on(), merchant="Loja Exemplo", carrier="dhl")
+    await env.settle()
+    iphone.take()
+    ipad.take()
+    [origin] = other.origins
+    await env.goto(at(9, 20))
+    other.events.append(
+        ParcelEvent(
+            time=at(9, 20),
+            source=Source.PARSER,
+            origin=origin,
+            status=S.EXCEPTION,
+            kind=MailKind.CUSTOMS,
+            customs=CustomsDue(),
+        )
+    )
+    other.touch(at(9, 20))
+    env.changed()
+    await env.settle()
+    assert summary(ipad.take()) == [(tag_of(other), "Held at customs \u00b7 DHL")]

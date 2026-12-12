@@ -3000,6 +3000,90 @@ def find_collect_by(
     return None
 
 
+# Pay-by dates of customs notices (see find_pay_by): CTT gives 20 days from
+# the parcel's arrival in Portugal (CTT-C4 in the pickup and customs
+# sources).
+MAX_PAY_DAYS = 60
+_PAY_PURPOSE_RE = re.compile(
+    rf"{_alternation((*_PAY_STEMS, *_DUTY_STEMS))}|{_alternation(_PAY_WORDS)}"
+)
+
+
+_SENTENCE_GAP_RE = re.compile(r"\s+")
+
+
+def _ends_sentence(text: str, end: int) -> bool:
+    """Return True when a date's span took the full stop that ends its sentence.
+
+    "until 12 December. Pay the duties by …": a full stop, then a line
+    break, the end of the text, or a capital letter, as for clauses (see
+    _clause_start).
+    """
+    if end <= 0 or text[end - 1] != ".":
+        return False
+    gap = _SENTENCE_GAP_RE.match(text, end)
+    if end >= len(text) or (gap is not None and gap.end() >= len(text)):
+        return True
+    if gap is None:
+        return False
+    return "\n" in gap.group(0) or text[gap.end()].isupper()
+
+
+def _nearest_stem(tail: str, following: str) -> str | None:
+    """Return the deadline stem nearest a date; a tie goes to the one before."""
+    before = list(_PURPOSE_STEM_RE.finditer(tail))
+    after = list(_PURPOSE_STEM_RE.finditer(following))
+    if not before and not after:
+        return None
+    if not after:
+        match = before[-1]
+    elif not before:
+        match = after[0]
+    else:
+        before_gap = len(_WORD_RE.findall(tail[before[-1].end() :]))
+        after_gap = len(_WORD_RE.findall(following[: after[0].start()]))
+        match = before[-1] if before_gap <= after_gap else after[0]
+    return " ".join(match.group(0).split())
+
+
+def find_pay_by(
+    text: str, reference: datetime, tz: tzinfo, lang: str | None = None
+) -> date | None:
+    """Return the last day to pay what a carrier's customs notice says is due.
+
+    Reads a deadline to pay in any of the 7 languages ("Pague até
+    07/12/2026", "Pay by 7 December", "Fecha límite de pago: 07/12/2026",
+    "Zahlen Sie bis zum 07.12.2026", "à payer avant le 07/12/2026", "da
+    pagare entro il 07/12/2026", "betaal uiterlijk 7 december"); a bare
+    deadline of the notice ("Data limite: 07/12/2026") is its own. A
+    deadline to collect, return or cancel doesn't count, nor does a date
+    before the e-mail or more than 60 days after it. Of the words around a
+    date, the nearest say what it's for, but not those of the next sentence
+    when its own words say ("Collect by 9 December. Pay by 5 December.").
+    """
+    text = text[:MAX_FIND_CHARS]
+    ref = _reference_date(reference, tz)
+    for found in _located(text, reference, tz, lang):
+        if not ref <= found.end <= ref + timedelta(days=MAX_PAY_DAYS):
+            continue
+        if _is_other(found.before, found.after, found.atom):
+            continue
+        if not _is_deadline(found.before, found.after, found.atom):
+            continue
+        tail = _last_words(_after_anchor(found.before), DEADLINE_MAX_WORDS)
+        following = _first_words(found.after, AFTER_MAX_WORDS)
+        # A date written with its own full stop ("12 December.", "12.12.")
+        # takes the sentence's: what follows it is the next sentence's. A
+        # German noun after a date's dot is capitalised too, so the next
+        # words still count for a date with no words of its own.
+        if _PURPOSE_STEM_RE.search(tail) and _ends_sentence(text, found.span_end):
+            following = ""
+        stem = _nearest_stem(tail, following)
+        if stem is None or _PAY_PURPOSE_RE.fullmatch(stem):
+            return found.end
+    return None
+
+
 # Next delivery attempts (see find_next_attempt).
 _NEXT_ATTEMPT_PHRASES = (
     "nova tentativa",

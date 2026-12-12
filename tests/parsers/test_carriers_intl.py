@@ -7,8 +7,15 @@ from datetime import UTC, date, datetime
 import pytest
 
 from custom_components.parcels.const import CONFIDENCE_APPLY, MailKind
-from custom_components.parcels.parsers.base import Eta, MailMessage, SenderVerdict
+from custom_components.parcels.parsers.base import (
+    CustomsDue,
+    Eta,
+    Link,
+    MailMessage,
+    SenderVerdict,
+)
 from custom_components.parcels.parsers.carriers import parse_carrier
+from custom_components.parcels.parsers.customs import read_customs
 from custom_components.parcels.parsers.normalize import html_to_text
 
 from .test_carriers_common import (
@@ -290,6 +297,31 @@ CASES = (
         "CO402173968DE",
         eta=eta("2026-12-10", until="2026-12-11"),
     ),
+    # DHL's payment page is on del.dhl.com: its link is kept, not its help's.
+    Case(
+        "dhl_customs_en",
+        "dhl",
+        MailKind.CUSTOMS,
+        "5830271941",
+        merchant="Loja Exemplo",
+        customs=CustomsDue(
+            payment=True,
+            amount="23.85",
+            currency="EUR",
+            pay_by=date(2026, 12, 4),
+            url="https://del.dhl.com/PT/p/5830271941?token=TEST0000",
+        ),
+    ),
+    # No payment page is documented for UPS: its link isn't kept.
+    Case(
+        "ups_customs_pt",
+        "ups",
+        MailKind.CUSTOMS,
+        "1ZR7X4056829304612",
+        customs=CustomsDue(
+            payment=True, amount="18.40", currency="EUR", pay_by=date(2026, 12, 1)
+        ),
+    ),
 )
 NEGATIVE = (
     "dpd_marketing_en",
@@ -298,6 +330,8 @@ NEGATIVE = (
     "ups_changed_layout_en",
     "dhl_marketing_de",
 )
+# Checked by a test of its own (see test_a_gls_request_to_pay_is_no_customs_notice).
+CHECKED_ALONE = ("gls_customs_pt",)
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
@@ -312,6 +346,88 @@ def test_ignores_email_without_parcel_news(
 ) -> None:
     """Newsletters, promotions and layouts without a number give no result."""
     check_negative(name, load_eml, verdict_for)
+
+
+def test_a_gls_request_to_pay_is_no_customs_notice(
+    load_eml: Loader, verdict_for: VerdictFor
+) -> None:
+    """GLS never asks for payment online: its request waits in Needs review."""
+    message = load_eml("carriers/gls_customs_pt.eml")
+    result = parse_carrier(message, verdict_for(message), LISBON, "gls")
+    assert result is not None
+    assert result.kind is MailKind.CUSTOMS
+    assert "payment_request" in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+    assert [shipment.customs for shipment in result.shipments] == [None]
+
+
+SENT = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
+
+
+def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
+    return read_customs(text, "Customs", links, SENT, LISBON, None, carrier)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Held, with nothing to pay.
+        (
+            "O seu objeto está em processo de desalfandegamento. Não é "
+            "necessário qualquer pagamento.",
+            CustomsDue(),
+        ),
+        ("Your parcel is in customs clearance.", CustomsDue()),
+        # Asked to pay, without an amount.
+        ("Duties and taxes must be paid before delivery.", CustomsDue(payment=True)),
+        # Several amounts and no total: none is the one due.
+        (
+            "IVA: 4,60 €. Taxa de serviço: 2,15 €. Pague no portal.",
+            CustomsDue(payment=True),
+        ),
+        # The goods' value isn't what's due.
+        (
+            "Valor declarado: 45,00 €\nDireitos a pagar\n12,30 €",
+            CustomsDue(payment=True, amount="12.30", currency="EUR"),
+        ),
+    ],
+)
+def test_what_a_customs_notice_says_is_due(text: str, expected: CustomsDue) -> None:
+    """A notice asks to pay when it gives an amount or says so."""
+    assert _customs(text, "ups") == expected
+
+
+def test_only_a_documented_payment_host_links() -> None:
+    """Only a payment link on the carrier's own documented host is kept.
+
+    Not a look-alike or a longer host, not a help page, never for a carrier
+    without a documented host, and never a link from CTT's e-mail.
+    """
+    text = "Amount due: EUR 9.90. Please pay before delivery."
+    pay = Link("https://del.dhl.com/PT/p/5830271941?token=TEST0000", "Pay now")
+    for link in (
+        Link("https://del.dhl.com.example.net/pay", "Pay now"),
+        Link("https://xdel.dhl.com/pay", "Pay now"),
+        Link("http://del.dhl.com/pay", "Pay now"),
+        Link("https://dhlcctt.com/pay", "Pay now"),
+        Link("https://del.dhl.com/PT/help", "Help"),
+    ):
+        due = _customs(text, "dhl", link)
+        assert due is not None
+        assert due.url is None
+    due = _customs(text, "dhl", Link("https://del.dhl.com/PT/help", "Help"), pay)
+    assert due is not None
+    assert due.url == pay.url
+    fedex = Link("https://www.fedex.com/fedextrack/?trknbr=TESTTRACK000", "Track")
+    fedex_pay = Link("https://www.fedex.com/en-pt/billing/pay-duties.html", "Pagar")
+    due = _customs(text, "fedex", fedex, fedex_pay)
+    assert due is not None
+    assert due.url == fedex_pay.url
+    for carrier in ("ctt", "ups", "dpd"):
+        due = _customs(text, carrier, Link("https://p1.appserver.ctt.pt/x", "Pay"))
+        assert due is not None
+        assert due.url is None
+    assert _customs(text, "seur") is None
 
 
 def test_ups_changed_delivery_date_is_delayed() -> None:

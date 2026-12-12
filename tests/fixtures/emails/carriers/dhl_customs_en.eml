@@ -1,0 +1,66 @@
+Return-Path: <bounce-0b21ce53@bounces.dhl.com>
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@dhl.com header.s=sel1 header.b=5a1c0b21;
+       spf=pass (google.com: domain of bounce-0b21ce53@bounces.dhl.com
+ designates 192.0.2.41 as permitted sender) smtp.mailfrom=bounce-0b21ce53@bounces.dhl.com;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=dhl.com
+From: DHL Express <noreply@dhl.com>
+To: Alex Doe <alex@example.com>
+Subject: DHL Express: duties and taxes are due for shipment 5830271941
+Date: Tue, 17 Nov 2026 10:00:00 +0000
+Message-ID: <0b21ce53.customs@mail.example.com>
+MIME-Version: 1.0
+Content-Language: en-GB
+Content-Type: multipart/alternative; boundary="b1_d4c5a1e0f2b3"
+
+--b1_d4c5a1e0f2b3
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+DHL
+
+Your shipment is held at customs
+
+Hello Alex Doe,
+
+Your shipment 5830271941 from Loja Exemplo is held at customs. Duties and taxes are due before we can deliver it.
+
+Waybill number: 5830271941
+
+Shipper: Loja Exemplo
+
+Amount due: EUR 23.85
+
+Please pay by 4 December 2026, or the shipment will be returned to the shipper.
+
+Pay duties and taxes [https://del.dhl.com/PT/p/5830271941?token=TEST0000]
+
+Help [https://del.dhl.com/PT/help]
+
+Track your shipment [https://www.dhl.com/pt-en/home/tracking.html?tracking-id=5830271941&submit=1]
+
+DHL Express · 1 Example Road, London
+
+--b1_d4c5a1e0f2b3
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>DHL Express</title></head>
+<body>
+<p>DHL</p>
+<p>Your shipment is held at customs</p>
+<p>Hello Alex Doe,</p>
+<p>Your shipment 5830271941 from Loja Exemplo is held at customs. Duties and taxes are due before we can deliver it.</p>
+<p>Waybill number: 5830271941</p>
+<p>Shipper: Loja Exemplo</p>
+<p>Amount due: EUR 23.85</p>
+<p>Please pay by 4 December 2026, or the shipment will be returned to the shipper.</p>
+<p><a href="https://del.dhl.com/PT/p/5830271941?token=TEST0000">Pay duties and taxes</a></p>
+<p><a href="https://del.dhl.com/PT/help">Help</a></p>
+<p><a href="https://www.dhl.com/pt-en/home/tracking.html?tracking-id=5830271941&amp;submit=1">Track your shipment</a></p>
+<p>DHL Express · 1 Example Road, London</p>
+</body>
+</html>
+
+--b1_d4c5a1e0f2b3--

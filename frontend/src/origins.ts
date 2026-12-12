@@ -27,6 +27,8 @@ export interface OriginRow {
   /** "all" when the local AI read the e-mail, "part" when it filled some of it in. */
   ai: "all" | "part" | null;
   email: boolean;
+  /** The e-mail in its mailbox on the web, for the mailbox's owner; null otherwise. */
+  emailUrl: string | null;
   /** The user's edits of the parcel. */
   edits: boolean;
   /** Why it can't be moved to a new parcel (a code); null when it can. */
@@ -206,6 +208,7 @@ export function originRows(origins: readonly OriginInfo[], locale: LocaleOptions
       items: origin.items.filter((item) => item.trim()),
       ai,
       email: lead.email,
+      emailUrl: lead.email_url,
       edits: lead.edits,
       splitBlocked: lead.split_blocked,
       sender: `${lead.email ? "email" : lead.source}:${name}`,

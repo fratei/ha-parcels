@@ -139,6 +139,18 @@ export interface OrderLink {
   order: string | null;
 }
 
+/** What customs hold a parcel for, per its carrier's notice. */
+export interface CustomsHold {
+  /** The notice asks to pay. */
+  payment: boolean;
+  /** The total to pay, "6.75", in `currency` (ISO 4217). */
+  amount: string | null;
+  currency: string | null;
+  /** The last day to pay ("YYYY-MM-DD"); typical when the notice gave none. */
+  pay_by: string | null;
+  pay_by_typical: boolean;
+}
+
 export interface Parcel {
   id: string;
   merchant: string | null;
@@ -192,6 +204,18 @@ export interface Parcel {
    * waits there or after a missed attempt; null when not known or restricted.
    */
   collect_by: string | null;
+  /** `collect_by` is the carrier's usual time, not a day from its e-mail. */
+  collect_by_typical: boolean;
+  /** It waits at a pickup point, and its carrier documents no time: collect it soon. */
+  collect_soon: boolean;
+  /** A map search for its pickup point, when the e-mail gave its address. */
+  pickup_map_url: string | null;
+  /** Its pickup point asks for an ID. */
+  bring_id: boolean;
+  /** What customs hold it for; null when they don't, or when restricted. */
+  customs: CustomsHold | null;
+  /** Where to pay its customs: CTT's portal or the carrier's documented page. */
+  pay_url: string | null;
   /** Where it was left once delivered; null when not known or restricted. */
   left_at: LeftAt | null;
   /** Delivered only by inference, until the user keeps or undoes it. */
@@ -529,6 +553,8 @@ export interface OriginInfo {
   shipment: [number, number] | null;
   /** It's an e-mail, rather than 17TRACK, the Parcel app or the user's edits. */
   email: boolean;
+  /** The e-mail in Gmail or Outlook.com on the web; only for its mailbox's owner. */
+  email_url: string | null;
   /** The user's edits of the parcel. */
   edits: boolean;
   /** What the local AI read in an e-mail: the ID of that e-mail's row, which it belongs to. */

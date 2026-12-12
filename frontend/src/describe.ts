@@ -13,7 +13,7 @@ import {
   formatWindow,
   type LocaleOptions,
 } from "./format.ts";
-import { carrierLabel, statusLabel } from "./labels.ts";
+import { carrierLabel, parcelStatusLabel } from "./labels.ts";
 import { diffDays, localDateOf } from "./dates.ts";
 import { etaRange, isActiveParcel } from "./parcels.ts";
 import type { Placement } from "./placement.ts";
@@ -191,7 +191,7 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
     parts.push(carrier);
   }
   if (options.showStatus) {
-    const status = statusLabel(parcel.status);
+    const status = parcelStatusLabel(parcel);
     if (status) {
       parts.push(status);
     }
@@ -332,7 +332,7 @@ export function describeParcel(parcel: Parcel, context: ChipContext): string {
   } else if (carrierUnknown(parcel)) {
     parts.push(STRINGS.carrierNotKnownLabel);
   }
-  const status = statusLabel(parcel.status);
+  const status = parcelStatusLabel(parcel);
   const day = placement ? formatDate(placement.from, locale) : "";
   switch (placement?.kind) {
     case "delivered":
@@ -536,7 +536,7 @@ export function amazonTrackingLine(parcel: Parcel, locale: LocaleOptions): strin
 
 /** What tells one parcel from another in the merge picker and merge suggestions. */
 export function candidateLines(parcel: Parcel, locale: LocaleOptions): CandidateLines {
-  const when: (string | null)[] = [statusLabel(parcel.status)];
+  const when: (string | null)[] = [parcelStatusLabel(parcel)];
   if (isActiveParcel(parcel)) {
     const eta = etaRange(parcel);
     when.push(

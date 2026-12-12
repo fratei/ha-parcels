@@ -43,6 +43,18 @@ Open order
     Amazon's order details, in the store the order came from (the domain of
     its e-mails), and Leroy Merlin Portugal's orders page: both ask to sign
     in.
+Pay customs
+    CTT's clearance portal, for a parcel CTT holds at customs; for DHL and
+    FedEx, the payment page their own notice links, on the host their pages
+    document (see :mod:`.parsers.customs`). Other carriers have none: their
+    official site or app takes the payment.
+Open the e-mail
+    The e-mail in Gmail or Outlook.com on the web, from the ID its mailbox
+    gave it, which Parcels keeps: the Gmail API's message ID, which never
+    changes, in the account the mailbox is (``authuser``); for Outlook.com,
+    the form of Microsoft Graph's ``webLink`` for personal accounts, with
+    Graph's message ID, which changes when the message is moved to a folder
+    Parcels doesn't read. On an iPhone they open in the browser.
 """
 
 from __future__ import annotations
@@ -53,7 +65,9 @@ import re
 from typing import Final
 from urllib.parse import quote, urlsplit
 
+from .const import PROVIDER_GOOGLE, PROVIDER_MICROSOFT
 from .models import Parcel, ParcelState
+from .parsers.customs import PAYMENT_HOSTS
 from .parsers.senders import organizational_domain
 from .parsers.tracking import (
     FALLBACK_URL,
@@ -308,6 +322,23 @@ LEROY_MERLIN_ORDERS: Final = (
     "https://www.leroymerlin.pt/area-de-cliente/seguir-encomenda/"
 )
 LEROY_MERLIN_STORE: Final = "leroymerlin.pt"
+# TEXT (CTT-C1): CTT's clearance portal, where its customs charges are paid
+# (MB WAY, Multibanco or Payshop); CTT sends no payment data by e-mail.
+CTT_CUSTOMS_PORTAL: Final = "https://p1.appserver.ctt.pt/ProcessoAduaneiro/"
+_CTT_CARRIERS: Final = frozenset({"ctt", "ctt_expresso"})
+# The e-mail in Gmail on the web: the Gmail API's message ID (TEXT:
+# developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages,
+# "The immutable ID of the message"), in the account authuser names.
+GMAIL_MESSAGE: Final = "https://mail.google.com/mail/u/?authuser={account}#all/{id}"
+# The e-mail in Outlook.com on the web: Microsoft Graph's webLink (TEXT:
+# learn.microsoft.com/graph/api/resources/message, "The URL to open the
+# message in Outlook on the web"), as it reads for personal accounts.
+OUTLOOK_MESSAGE: Final = (
+    "https://outlook.live.com/owa/?ItemID={id}&exvsurl=1&viewmodel=ReadMessageItem"
+)
+_GMAIL_ID_RE: Final = re.compile(r"[0-9a-f]{8,32}")
+_GRAPH_ID_RE: Final = re.compile(r"[A-Za-z0-9+/=_-]{16,512}")
+_ADDRESS_RE: Final = re.compile(r"[^@\s/?#&=]+@[^@\s/?#&=]+\.[A-Za-z]{2,}")
 
 
 def _host(url: str) -> str | None:
@@ -375,6 +406,8 @@ class ParcelLinks:
     manage: str | None = None
     live: str | None = None
     orders: tuple[OrderLink, ...] = ()
+    # Where to pay what customs hold the parcel for (see customs_payment_url).
+    pay: str | None = None
 
     @property
     def order(self) -> str | None:
@@ -450,6 +483,39 @@ def order_links(parcel: Parcel) -> tuple[OrderLink, ...]:
     return tuple(links.values())
 
 
+def email_url(provider: str | None, address: str | None, message_id: str) -> str | None:
+    """Return a link to an e-mail in its mailbox on the web, or None.
+
+    ``message_id`` is the ID the mailbox's provider gave it; ``address`` is
+    the mailbox's, for Gmail to open the right account.
+    """
+    if provider == PROVIDER_GOOGLE:
+        if not _GMAIL_ID_RE.fullmatch(message_id):
+            return None
+        account = address if address and _ADDRESS_RE.fullmatch(address) else "0"
+        return GMAIL_MESSAGE.format(account=quote(account, safe="@"), id=message_id)
+    if provider == PROVIDER_MICROSOFT and _GRAPH_ID_RE.fullmatch(message_id):
+        return OUTLOOK_MESSAGE.format(id=quote(message_id, safe=""))
+    return None
+
+
+def customs_payment_url(state: ParcelState) -> str | None:
+    """Return where to pay what customs hold a parcel for, when Parcels knows.
+
+    CTT's portal; else the carrier's payment page from its own notice, on a
+    host its pages document. None for others.
+    """
+    customs = state.customs
+    if customs is None or not customs.payment:
+        return None
+    if state.carrier in _CTT_CARRIERS:
+        return CTT_CUSTOMS_PORTAL
+    hosts = PAYMENT_HOSTS.get(state.carrier or "", frozenset())
+    if customs.url and _host(customs.url) in hosts:
+        return customs.url
+    return None
+
+
 def parcel_links(parcel: Parcel, state: ParcelState | None = None) -> ParcelLinks:
     """Return a parcel's links (see the module's description)."""
     state = state or parcel.state
@@ -459,4 +525,5 @@ def parcel_links(parcel: Parcel, state: ParcelState | None = None) -> ParcelLink
         manage=links.manage,
         live=links.live,
         orders=order_links(parcel),
+        pay=customs_payment_url(state),
     )

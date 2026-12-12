@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from custom_components.parcels.const import MailKind
+from custom_components.parcels.parsers.base import CustomsDue
 from custom_components.parcels.parsers.carriers import parse_carrier
 
 from .test_carriers_common import (
@@ -58,7 +59,14 @@ CASES = (
         event="2026-11-17 10:05",
         pickup_point="Loja CTT Avenidas Novas, Rua Exemplo 1, 1050-001 Lisboa",
     ),
-    Case("ctt_customs_pt", "ctt", MailKind.CUSTOMS, "LZ731940285CN"),
+    # CTT asks to pay in its portal: the total is read, not the e-mail's link.
+    Case(
+        "ctt_customs_pt",
+        "ctt",
+        MailKind.CUSTOMS,
+        "LZ731940285CN",
+        customs=CustomsDue(payment=True, amount="6.75", currency="EUR"),
+    ),
     Case(
         "ctt_locker_ready_pt",
         "ctt",

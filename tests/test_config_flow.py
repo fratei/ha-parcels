@@ -80,6 +80,7 @@ HUB_INPUT: dict[str, Any] = {
     "attention_alerts": True,
     "heads_up": True,
     "heads_up_time": "19:30:00",
+    "deadline_reminders": False,
     "doorbells": ["event.front_door_doorbell"],
     "door_sensors": ["binary_sensor.mailbox_flap"],
     "package_cameras": [],
@@ -764,7 +765,7 @@ async def test_moving_the_start_time_moves_unset_quiet_hours(
 async def test_hub_options_heads_up_and_muting(
     hass: HomeAssistant, hub_entry: MockConfigEntry
 ) -> None:
-    """Muted names are cleaned up; the hidden heads-up time stays as it was.
+    """Muted names are cleaned up; the heads-up time is kept with the heads-up off.
 
     The shops offered are those of the parcels Parcels holds, not private
     ones, and those already muted.
@@ -790,7 +791,7 @@ async def test_hub_options_heads_up_and_muting(
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {key: value for key, value in HUB_INPUT.items() if key != "heads_up_time"}
+        HUB_INPUT
         | {
             "heads_up": False,
             "muted_shops": [" Zalando ", "zalando", ""],
@@ -802,10 +803,38 @@ async def test_hub_options_heads_up_and_muting(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert hub_entry.options["heads_up"] is False
-    assert hub_entry.options["heads_up_time"] == "19:00:00"
+    assert hub_entry.options["heads_up_time"] == "19:30:00"
     assert hub_entry.options["muted_shops"] == ["Zalando"]
     assert hub_entry.options["muted_carriers"] == ["gls"]
     assert hub_entry.options["muted_statuses"] == ["out_for_delivery", "delivered"]
+
+
+async def test_hub_options_heads_up_time_also_times_the_pickup_reminder(
+    hass: HomeAssistant, hub_entry: MockConfigEntry
+) -> None:
+    """The heads-up time shows with the heads-up off too.
+
+    The evening reminder to collect a parcel goes then, so it must be outside
+    quiet hours while either is on.
+    """
+    result = await hass.config_entries.options.async_init(hub_entry.entry_id)
+    keys = {str(key): key for key in result["data_schema"].schema}
+    assert getattr(keys["heads_up_time"], "visible", None) is None
+
+    late = HUB_INPUT | {"heads_up": False, "heads_up_time": "21:00:00"}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], late | {"deadline_reminders": True}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"heads_up_time": "heads_up_in_quiet_hours"}
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], late | {"deadline_reminders": False}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert hub_entry.options["heads_up_time"] == "21:00:00"
+    assert hub_entry.options["deadline_reminders"] is False
 
 
 @pytest.mark.parametrize("start", ["08:00:00", "00:00:00", "23:30:00"])

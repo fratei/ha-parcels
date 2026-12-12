@@ -1,0 +1,51 @@
+Return-Path: <bounce-1b856fc4@bounces.gls-portugal.pt>
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@gls-portugal.pt header.s=sel1 header.b=5a1c1b85;
+       spf=pass (google.com: domain of bounce-1b856fc4@bounces.gls-portugal.pt
+ designates 192.0.2.41 as permitted sender) smtp.mailfrom=bounce-1b856fc4@bounces.gls-portugal.pt;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=gls-portugal.pt
+From: GLS Portugal <noreply@gls-portugal.pt>
+To: Alex Doe <alex@example.com>
+Subject: =?utf-8?q?A_sua_encomenda_GLS_620853017469_aguarda_desalfandegamento?=
+Date: Tue, 17 Nov 2026 12:40:00 +0000
+Message-ID: <1b856fc4.customs@mail.example.com>
+MIME-Version: 1.0
+Content-Language: pt-PT
+Content-Type: multipart/alternative; boundary="b1_a3b9c2d8e1f7"
+
+--b1_a3b9c2d8e1f7
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+GLS
+
+Encomenda retida na alfândega
+
+Olá Alex Doe,
+
+A sua encomenda 620853017469 aguarda desalfandegamento. Para a recebermos, pague as taxas aduaneiras de 2,99 € no link abaixo.
+
+Número da encomenda: 620853017469
+
+Pagar taxas [https://gls-group.com/PT/pt/pagamento?parcel=620853017469]
+
+GLS Portugal · Rua Exemplo 1, 1000-001 Lisboa
+
+--b1_a3b9c2d8e1f7
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>GLS Portugal</title></head>
+<body>
+<p>GLS</p>
+<p>Encomenda retida na alfândega</p>
+<p>Olá Alex Doe,</p>
+<p>A sua encomenda 620853017469 aguarda desalfandegamento. Para a recebermos, pague as taxas aduaneiras de 2,99 € no link abaixo.</p>
+<p>Número da encomenda: 620853017469</p>
+<p><a href="https://gls-group.com/PT/pt/pagamento?parcel=620853017469">Pagar taxas</a></p>
+<p>GLS Portugal · Rua Exemplo 1, 1000-001 Lisboa</p>
+</body>
+</html>
+
+--b1_a3b9c2d8e1f7--

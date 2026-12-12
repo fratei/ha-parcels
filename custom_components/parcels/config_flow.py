@@ -55,6 +55,7 @@ from .const import (
     CONF_ATTENTION_ALERTS,
     CONF_COLLAPSE_THRESHOLD,
     CONF_CUTOFF_TIME,
+    CONF_DEADLINE_REMINDERS,
     CONF_DOOR_SENSORS,
     CONF_DOORBELLS,
     CONF_ENTRY_TYPE,
@@ -94,6 +95,7 @@ from .const import (
     DEFAULT_ATTENTION_ALERTS,
     DEFAULT_COLLAPSE_THRESHOLD,
     DEFAULT_CUTOFF_TIME,
+    DEFAULT_DEADLINE_REMINDERS,
     DEFAULT_HEADS_UP,
     DEFAULT_HEADS_UP_TIME,
     DEFAULT_INTERVAL_MINUTES,
@@ -161,6 +163,7 @@ HUB_DEFAULTS: dict[str, Any] = {
     CONF_ATTENTION_ALERTS: DEFAULT_ATTENTION_ALERTS,
     CONF_HEADS_UP: DEFAULT_HEADS_UP,
     CONF_HEADS_UP_TIME: DEFAULT_HEADS_UP_TIME,
+    CONF_DEADLINE_REMINDERS: DEFAULT_DEADLINE_REMINDERS,
     CONF_DOORBELLS: [],
     CONF_DOOR_SENSORS: [],
     CONF_PACKAGE_CAMERAS: [],
@@ -289,11 +292,15 @@ def _hub_fields(
             CONF_ATTENTION_ALERTS, default=DEFAULT_ATTENTION_ALERTS
         ): BooleanSelector(),
         probatio.Required(CONF_HEADS_UP, default=DEFAULT_HEADS_UP): BooleanSelector(),
-        data_entry_flow.Required(
-            CONF_HEADS_UP_TIME,
-            default=DEFAULT_HEADS_UP_TIME,
-            visible={"field": CONF_HEADS_UP, "value": True},
+        # Also when the evening reminder to collect a parcel goes, so it shows
+        # with the heads-up off too.
+        probatio.Required(
+            CONF_HEADS_UP_TIME, default=DEFAULT_HEADS_UP_TIME
         ): TimeSelector(),
+        # Reminders of the last day to collect and to pay customs (deadlines.py).
+        probatio.Required(
+            CONF_DEADLINE_REMINDERS, default=DEFAULT_DEADLINE_REMINDERS
+        ): BooleanSelector(),
         # What Home Assistant sees at the door, and who's home (doorstep.py).
         probatio.Optional(CONF_DOORBELLS): _entities(
             "event", "doorbell", exclude.get(CONF_DOORBELLS, ())
@@ -667,12 +674,14 @@ class HubOptionsFlow(OptionsFlow):
                 user_input.get(CONF_ATTENTION_ALERTS, DEFAULT_ATTENTION_ALERTS)
             ),
             CONF_HEADS_UP: bool(user_input.get(CONF_HEADS_UP, DEFAULT_HEADS_UP)),
-            # Hidden while the heads-up is off: the time set before stays.
             CONF_HEADS_UP_TIME: _time_value(
                 user_input.get(CONF_HEADS_UP_TIME)
                 or self.config_entry.options.get(CONF_HEADS_UP_TIME)
                 or DEFAULT_HEADS_UP_TIME
             ).strftime("%H:%M:%S"),
+            CONF_DEADLINE_REMINDERS: bool(
+                user_input.get(CONF_DEADLINE_REMINDERS, DEFAULT_DEADLINE_REMINDERS)
+            ),
             CONF_DOORBELLS: _names(user_input.get(CONF_DOORBELLS)),
             CONF_DOOR_SENSORS: _names(user_input.get(CONF_DOOR_SENSORS)),
             CONF_PACKAGE_CAMERAS: _names(user_input.get(CONF_PACKAGE_CAMERAS)),
@@ -779,7 +788,7 @@ class HubOptionsFlow(OptionsFlow):
         if quiet_set and not valid_quiet_hours(quiet.start, quiet.end):
             errors[quiet_set[0]] = "quiet_hours_midnight"
         if (
-            options[CONF_HEADS_UP]
+            (options[CONF_HEADS_UP] or options[CONF_DEADLINE_REMINDERS])
             and not errors.keys() & {CONF_CUTOFF_TIME, CONF_QUIET_START, CONF_QUIET_END}
             and not quiet.allows(_time_value(options[CONF_HEADS_UP_TIME]))
         ):

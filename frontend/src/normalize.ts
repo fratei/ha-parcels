@@ -12,6 +12,7 @@ import type {
   AutoMerged,
   Concern,
   CustomerReturn,
+  CustomsHold,
   Estimate,
   FilteredItem,
   IgnoredSender,
@@ -198,6 +199,24 @@ function sender(raw: unknown): ParcelSender | null {
   };
 }
 
+const AMOUNT = /^\d{1,7}(?:\.\d{1,2})?$/;
+const CURRENCY = /^[A-Z]{3}$/;
+
+function customsHold(raw: unknown): CustomsHold | null {
+  if (!isObj(raw)) {
+    return null;
+  }
+  const amount = typeof raw.amount === "string" && AMOUNT.test(raw.amount) ? raw.amount : null;
+  return {
+    payment: raw.payment === true,
+    amount,
+    currency:
+      amount && typeof raw.currency === "string" && CURRENCY.test(raw.currency) ? raw.currency : null,
+    pay_by: day(raw.pay_by),
+    pay_by_typical: raw.pay_by_typical === true,
+  };
+}
+
 export function normalizeParcel(raw: unknown): Parcel | null {
   if (!isObj(raw)) {
     return null;
@@ -234,6 +253,12 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     status_reported: raw.status_reported === true,
     next_attempt: day(raw.next_attempt),
     collect_by: day(raw.collect_by),
+    collect_by_typical: raw.collect_by_typical === true,
+    collect_soon: raw.collect_soon === true,
+    pickup_map_url: safeHttpsUrl(raw.pickup_map_url),
+    bring_id: raw.bring_id === true,
+    customs: customsHold(raw.customs),
+    pay_url: safeHttpsUrl(raw.pay_url),
     left_at: leftAt(raw.left_at),
     inferred: raw.inferred === true,
     inferred_reason: inferredReason(raw.inferred_reason),
@@ -599,6 +624,7 @@ function originInfo(raw: unknown): OriginInfo | null {
     pickup_point: id(raw.pickup_point),
     shipment: shipment(raw.shipment),
     email: raw.email === true,
+    email_url: safeHttpsUrl(raw.email_url),
     edits: raw.edits === true,
     part_of: id(raw.part_of),
     split_blocked: id(raw.split_blocked),

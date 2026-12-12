@@ -1,0 +1,57 @@
+Return-Path: <bounce-f78bb4b3@bounces.ups.com>
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@ups.com header.s=sel1 header.b=5a1cf78b;
+       spf=pass (google.com: domain of bounce-f78bb4b3@bounces.ups.com
+ designates 192.0.2.41 as permitted sender) smtp.mailfrom=bounce-f78bb4b3@bounces.ups.com;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=ups.com
+From: UPS <pkginfo@ups.com>
+To: Alex Doe <alex@example.com>
+Subject: =?utf-8?q?UPS=3A_pagamento_de_taxas_aduaneiras_para_a_encomenda_1ZR7X4056829304612?=
+Date: Tue, 17 Nov 2026 11:20:00 +0000
+Message-ID: <f78bb4b3.customs@mail.example.com>
+MIME-Version: 1.0
+Content-Language: pt-PT
+Content-Type: multipart/alternative; boundary="b1_e7f2a9c3d1b4"
+
+--b1_e7f2a9c3d1b4
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+UPS
+
+A sua encomenda está retida na alfândega
+
+Olá Alex Doe,
+
+A sua encomenda 1ZR7X4056829304612 chegou a Portugal e está retida na alfândega. Para a entregarmos, é necessário pagar os direitos aduaneiros e o IVA de importação.
+
+Número de seguimento: 1ZR7X4056829304612
+
+Valor a pagar: 18,40 €
+
+Data limite de pagamento: 01/12/2026
+
+Pagar agora [https://www.ups.com/pt/pt/payments/import-charges?tracknum=1ZR7X4056829304612]
+
+UPS Portugal · Rua Exemplo 1, 1000-001 Lisboa
+
+--b1_e7f2a9c3d1b4
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>UPS</title></head>
+<body>
+<p>UPS</p>
+<p>A sua encomenda está retida na alfândega</p>
+<p>Olá Alex Doe,</p>
+<p>A sua encomenda 1ZR7X4056829304612 chegou a Portugal e está retida na alfândega. Para a entregarmos, é necessário pagar os direitos aduaneiros e o IVA de importação.</p>
+<p>Número de seguimento: 1ZR7X4056829304612</p>
+<p>Valor a pagar: 18,40 €</p>
+<p>Data limite de pagamento: 01/12/2026</p>
+<p><a href="https://www.ups.com/pt/pt/payments/import-charges?tracknum=1ZR7X4056829304612">Pagar agora</a></p>
+<p>UPS Portugal · Rua Exemplo 1, 1000-001 Lisboa</p>
+</body>
+</html>
+
+--b1_e7f2a9c3d1b4--

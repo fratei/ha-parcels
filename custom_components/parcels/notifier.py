@@ -19,20 +19,22 @@ Routing
 
 Device kinds
     iPhones get Live Activities. iPads and Android phones get one normal
-    notification per parcel (same tag, each replacing the last) on key changes:
-    out for delivery, ready for pickup, delivered, attempted and exception,
-    and one per return pickup while it waits. An iPhone gets those
-    notifications too for the parcels of an activity the user dismissed (tag
-    ``parcel-<id>-news``; see Live Activities), also once they moved to a
-    later day, except news that iPhone's activities already showed that day.
-    When newer news takes a parcel from out for delivery, ready for pickup or
-    delivered back to transit, its notification is replaced with what holds
-    now, since the old one would no longer be true. News that brings back what
-    a parcel held less than ``FLIP_QUIET`` ago comes quietly (passive on iOS,
-    ``alert_once`` on Android), except a delivery and a device's first news of
-    the parcel that day; so does news taking back a delivery the device was
-    told of, as when the user undoes one marked by hand, and news it was told
-    of a parcel merged into this one (see Joined parcels).
+    notification per parcel (same tag, each replacing the last) on key
+    changes: out for delivery, ready for pickup, delivered, attempted and
+    exception (a customs hold reads "Pay customs by …" with what's due, or
+    "Held at customs"; see :mod:`.customs`), and one per return pickup while
+    it waits. An iPhone gets those notifications too for the parcels of an
+    activity the user dismissed (tag ``parcel-<id>-news``; see Live
+    Activities), also once they moved to a later day, except news that
+    iPhone's activities already showed that day. When newer news takes a
+    parcel from out for delivery, ready for pickup or delivered back to
+    transit, its notification is replaced with what holds now, since the old
+    one would no longer be true. News that brings back what a parcel held
+    less than ``FLIP_QUIET`` ago comes quietly (passive on iOS,
+    ``alert_once`` on Android), except a delivery and a device's first news
+    of the parcel that day; so does news taking back a delivery the device
+    was told of, as when the user undoes one marked by hand, and news it was
+    told of a parcel merged into this one (see Joined parcels).
     Macs, watches and unknown systems get nothing; they mirror the iPhone.
     The Live Activities switch covers these notifications too.
 
@@ -169,8 +171,9 @@ One alert at a time
     such as a parcel going out for delivery a minute later: they keep their
     level. The devices' own news goes first, before what other parts send
     then (see :meth:`Notifier._async_wait_released`): an iPhone's Live
-    Activities start, and their start, which can't be quiet, is its alert;
-    it still alerts after another. The doorstep's notifications come quietly
+    Activities start first, and each start is an alert, one for each
+    activity that starts, as none can be quiet; a start still alerts after
+    another alert. The doorstep's notifications come quietly
     to a device that heard an alert from Parcels in the last 2 minutes (see
     :mod:`.doorstep`). Whether a push alerts is decided one push at a time
     for each device, so that several parts sending at once alert it once.
@@ -269,6 +272,7 @@ from .const import (
     ParcelStatus,
 )
 from .customer_returns import linked_parcels, order_index, pickup_today
+from .customs import asks_payment, pay_by
 from .dedup import boxes_of_day
 from .interruptions import (
     NO_QUIET_HOURS,
@@ -1023,6 +1027,35 @@ _STATUS_TEXT: dict[ParcelStatus, str] = {
     S.CANCELLED: "Cancelled",
 }
 
+# A customs hold (see customs.py).
+CUSTOMS_HELD = "Held at customs"
+_CURRENCY_SIGNS = {"EUR": "\u20ac", "GBP": "\u00a3", "USD": "$"}
+
+
+def amount_text(amount: str | None, currency: str | None) -> str | None:
+    """Return an amount as notifications show it: "€6.75", or "6.75 CHF"."""
+    if not amount:
+        return None
+    if (sign := _CURRENCY_SIGNS.get(currency or "")) is not None:
+        return f"{sign}{amount}"
+    return f"{amount} {currency}" if currency else amount
+
+
+def _customs_text(
+    state: ParcelState, today: date, day_text: Callable[[date, date], str]
+) -> str:
+    """Return "Pay customs by Mon 7 Dec · €6.75" for a parcel held until paid."""
+    text = "Pay customs"
+    if (due := pay_by(state)) is not None:
+        text += f" by {day_text(due.day, today)}"
+    customs = state.customs
+    if customs is not None and (
+        amount := amount_text(customs.amount, customs.currency)
+    ):
+        text += f"{SEP}{amount}"
+    return text
+
+
 # Where a delivered parcel was left, after its delivery time.
 LEFT_AT_TEXT: dict[LeftAt, str] = {
     LeftAt.NEIGHBOUR: "with a neighbour",
@@ -1134,6 +1167,12 @@ def _status_texts(state: ParcelState, today: date) -> tuple[str, str]:
         if tail := _attempt_tail(state, today, _short_day, _place):
             text += SEP + SEP.join(tail)
         elif later is not None:
+            text += f"{SEP}Expected {_day_word(later, today)}"
+    elif status is S.EXCEPTION and asks_payment(state):
+        text, critical = _customs_text(state, today, _short_day), "Customs"
+    elif status is S.EXCEPTION and state.customs is not None:
+        text, critical = CUSTOMS_HELD, "Customs"
+        if later is not None:
             text += f"{SEP}Expected {_day_word(later, today)}"
     elif status is S.EXCEPTION:
         text, critical = _STATUS_TEXT[status], "Problem"
@@ -1709,8 +1748,10 @@ def _persistent_status(state: ParcelState, day: date, today: date) -> str:
             text += ", " + ", ".join(tail)
         elif eta is not None and eta.end > day:
             text += f", expected {_day_word(eta.end, today)}"
+    elif status is S.EXCEPTION and asks_payment(state):
+        text = _customs_text(state, today, _day_word)
     elif status is S.EXCEPTION:
-        text = _STATUS_TEXT[status]
+        text = CUSTOMS_HELD if state.customs is not None else _STATUS_TEXT[status]
         if eta is not None and eta.end > day:
             text += f", expected {_day_word(eta.end, today)}"
     elif expected:
@@ -2483,6 +2524,11 @@ class Notifier:
     def activity_window(self, day: date) -> tuple[datetime, datetime]:
         """Return a day's start time and cut-off of Live Activities, as UTC."""
         return _window(day, _Options.from_entry(self.entry))
+
+    def on_board(self, parcel_id: str) -> bool:
+        """Return True when today's activities and notifications show a parcel."""
+        day = self._data["days"].get(dt_util.now().date().isoformat())
+        return day is not None and parcel_id in day["board"]
 
     def item_names(self) -> bool:
         """Return True when notifications may name a parcel's items."""

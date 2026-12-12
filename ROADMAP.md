@@ -45,7 +45,7 @@ A delivery seen by the doorbell or a camera, and an alert when a parcel comes wi
 
 ## 0.5.0 – Pickups and deadlines
 
-Pickup reminders, customs fees, help when a parcel didn't arrive, the original e-mail and sharing a parcel. Planned next:
+Pickup reminders, customs fees, help when a parcel didn't arrive, the original e-mail and sharing a parcel. Shipped in [0.5.0](https://github.com/fratei/ha-parcels/releases/tag/v0.5.0):
 
 - [Pickup reminders and a counter view](https://github.com/fratei/ha-parcels/issues/1) (S–M)
 - [Customs and import fees](https://github.com/fratei/ha-parcels/issues/3) (M)

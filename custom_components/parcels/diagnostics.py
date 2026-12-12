@@ -78,6 +78,8 @@ async def async_get_config_entry_diagnostics(
         result["notification_buttons"] = buttons.diagnostics() if buttons else None
         doorstep = getattr(runtime, "doorstep", None)
         result["doorstep"] = doorstep.diagnostics() if doorstep else None
+        deadlines = getattr(runtime, "deadlines", None)
+        result["deadline_reminders"] = deadlines.diagnostics() if deadlines else None
         widgets = getattr(runtime, "widgets", None)
         result["widget_reloads"] = widgets.diagnostics() if widgets else None
         tracker = getattr(runtime, "tracker", None)

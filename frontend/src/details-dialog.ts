@@ -53,6 +53,7 @@ import {
   inferredNotice,
   mergeReasonLabel,
   parcelAppName,
+  parcelStatusLabel,
   parcelTitle,
   sourceLabel,
   statusLabel,
@@ -87,6 +88,7 @@ import { RETURN_ICON, returnState, returnsOfParcel } from "./returns.ts";
 import { isActiveStatus, statusColor } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, dialogStyles } from "./styles.ts";
+import { canShare, customsText, notReceivedText, payThroughText, shareText } from "./share.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type {
   CustomerReturn,
@@ -100,8 +102,28 @@ import type {
   TimelineEntry,
 } from "./types.ts";
 
-type Mode = "view" | "date" | "number" | "merge" | "split" | "archive";
+type Mode = "view" | "date" | "number" | "merge" | "split" | "archive" | "code" | "share" | "help";
 type CopyState = "idle" | "copied" | "failed";
+type ShareState = "idle" | "shared" | "copied" | "failed";
+
+/** Copies text; without the Clipboard API (plain http), selects the field and asks the browser. */
+async function copyText(text: string, field: HTMLTextAreaElement | null): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Not available: the selected text, below.
+  }
+  field?.focus();
+  field?.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  }
+}
 
 /** How `open` shows the parcel: `mode: "number"` starts on the form for its tracking number. */
 export interface DetailsOpenOptions {
@@ -191,6 +213,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _loadError: { state: true },
     _mode: { state: true },
     _copyState: { state: true },
+    _shareNumber: { state: true },
+    _shareCode: { state: true },
+    _shareState: { state: true },
     _dateForm: { state: true },
     _formError: { state: true },
     _numberForm: { state: true },
@@ -348,6 +373,30 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       .copy-status:empty {
         display: none;
       }
+      .counter {
+        text-align: center;
+        padding: 8px 0 16px;
+      }
+      .counter p {
+        margin: 4px 0;
+      }
+      .counter-code {
+        font-size: 3rem;
+        font-weight: 600;
+        letter-spacing: 0.15em;
+        font-variant-numeric: tabular-nums;
+        font-family: var(--code-font-family, monospace);
+        overflow-wrap: anywhere;
+        user-select: all;
+      }
+      .share-text {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        margin-top: 12px;
+        font: inherit;
+        resize: vertical;
+      }
       .copy-status {
         flex-basis: 100%;
       }
@@ -503,6 +552,11 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   declare private _loadError: string | null;
   declare private _mode: Mode;
   declare private _copyState: CopyState;
+  /** What a shared text includes: the tracking number, and the code only when chosen. */
+  declare private _shareNumber: boolean;
+  declare private _shareCode: boolean;
+  /** Whether the text was shared or copied, in the share and "not received" views. */
+  declare private _shareState: ShareState;
   declare private _dateForm: DateForm;
   /** The validation problem of the date form. */
   declare private _formError: FormProblem | null;
@@ -555,6 +609,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._loadError = null;
     this._mode = "view";
     this._copyState = "idle";
+    this._shareNumber = true;
+    this._shareCode = false;
+    this._shareState = "idle";
     this._dateForm = EMPTY_DATE_FORM;
     this._formError = null;
     this._numberForm = "";
@@ -811,7 +868,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const aiLabel = parcel.ai ? STRINGS.aiBadgeLabel : STRINGS.aiFilledLabel;
     return html`<div class="dialog-badges">
       <span class="badge" style=${styleMap({ "--badge-color": statusColor(parcel.status) })}>
-        ${statusLabel(parcel.status)}
+        ${parcelStatusLabel(parcel)}
       </span>
       ${(parcel.ai || parcel.ai_filled) && !parcel.restricted
         ? html`<span class="badge ai" title=${aiLabel}>
@@ -856,6 +913,12 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         return this._renderSplit();
       case "archive":
         return html`<p>${STRINGS.archiveQuestion}</p>`;
+      case "code":
+        return this._renderCounter(parcel);
+      case "share":
+        return this._renderShare(parcel);
+      case "help":
+        return this._renderHelp(parcel);
       default:
         return this._renderView(parcel);
     }
@@ -1035,6 +1098,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       </ul>`;
     }
     const ai = row.ai === "all" ? STRINGS.originAiAll : STRINGS.originAiPart;
+    const email = inLabel ? null : safeHttpsUrl(row.emailUrl);
     return html`<span class="origin-line">
         <strong>${row.header}</strong>${row.when
           ? html`<span class="muted"> · ${row.when}</span>`
@@ -1044,7 +1108,19 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       ${row.facts.length
         ? html`<span class="origin-line muted">${row.facts.join(" · ")}</span>`
         : nothing}
-      ${items}`;
+      ${items}${email
+        ? html`<span class="origin-line"
+            ><a
+              class="link"
+              href=${email}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-email-link
+            >
+              ${STRINGS.openEmail}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
+              <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon></a
+          ></span>`
+        : nothing}`;
   }
 
   /** Move to a new parcel (or why it can't), and Remove from Parcels for an administrator. */
@@ -1313,8 +1389,26 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const collectBy = collectByFact(parcel, locale);
     const etaSource = etaSourceLabel(parcel);
     const name = parcelAppName(parcel);
+    const map = parcel.restricted ? null : safeHttpsUrl(parcel.pickup_map_url);
+    const pay = parcel.restricted ? null : safeHttpsUrl(parcel.pay_url);
+    const idHint = parcel.bring_id
+      ? html`<p class="hint" data-bring-id>${STRINGS.bringId}</p>`
+      : nothing;
     return html`<dl class="facts">
       ${row(STRINGS.status, statusFact(parcel, locale))}
+      ${parcel.customs
+        ? row(
+            STRINGS.customs,
+            html`<span data-customs>${customsText(parcel.customs, locale)}</span>${pay
+              ? html`<a class="link" href=${pay} target="_blank" rel="noopener noreferrer" data-pay>
+                  ${STRINGS.payCustoms}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
+                  <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
+                </a>`
+              : parcel.customs.payment
+                ? html`<p class="hint" data-pay-through>${payThroughText(parcel)}</p>`
+                : nothing}`,
+          )
+        : nothing}
       ${delivered ? row(STRINGS.delivered, delivered) : nothing}
       ${returnWindow
         ? row(
@@ -1421,11 +1515,192 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
             </ul>`,
           )
         : nothing}
-      ${parcel.pickup_point ? row(STRINGS.pickupPoint, parcel.pickup_point) : nothing}
-      ${collectBy ? row(STRINGS.collectBy, collectBy) : nothing}
-      ${code ? row(STRINGS.pickupCode, code) : nothing}
+      ${parcel.pickup_point
+        ? row(
+            STRINGS.pickupPoint,
+            html`${parcel.pickup_point}${map
+              ? html`<a class="link" href=${map} target="_blank" rel="noopener noreferrer" data-map>
+                  ${STRINGS.pickupMap}<span class="sr-only"> ${STRINGS.opensInNewTab}</span>
+                  <ha-icon icon="mdi:open-in-new" aria-hidden="true"></ha-icon>
+                </a>`
+              : nothing}${idHint}`,
+          )
+        : nothing}
+      ${collectBy
+        ? row(
+            STRINGS.collectBy,
+            parcel.collect_by_typical
+              ? html`${collectBy} · ${STRINGS.typical}
+                  <p class="hint" data-typical>${STRINGS.collectTypicalHint}</p>
+                  ${parcel.pickup_point ? nothing : idHint}`
+              : html`${collectBy}${parcel.pickup_point ? nothing : idHint}`,
+          )
+        : parcel.collect_soon
+          ? row(
+              STRINGS.collectBy,
+              html`<span data-collect-soon>${STRINGS.collectSoon}</span>${parcel.pickup_point
+                ? nothing
+                : idHint}`,
+            )
+          : nothing}
+      ${code
+        ? row(
+            STRINGS.pickupCode,
+            html`${code}<button
+                type="button"
+                class="link-btn"
+                data-show-code
+                @click=${this._showCode}
+              >
+                ${STRINGS.showCode}
+              </button>`,
+          )
+        : nothing}
       ${parcel.restricted ? nothing : row(STRINGS.parcelId, parcel.id)}
     </dl>`;
+  }
+
+  /** The PIN or pickup code of this parcel, from its details; null before they load. */
+  private _code(parcel: Parcel): string | null {
+    const loaded = this._details?.parcel.id === parcel.id ? this._details.parcel : null;
+    return parcel.has_code ? (loaded?.pickup_code ?? null) : null;
+  }
+
+  /** The counter view: the code large, to show at the counter or type at the locker. */
+  private _renderCounter(parcel: Parcel): TemplateResult {
+    const code = this._code(parcel);
+    const place = parcel.pickup_point?.split(",")[0]?.trim() || null;
+    const collectBy = collectByFact(parcel, this.locale);
+    return html`<div class="counter">
+      <p class="hint">${STRINGS.pickupCode}</p>
+      <p class="counter-code" data-counter-code>${code ?? ""}</p>
+      ${place ? html`<p>${place}</p>` : nothing}
+      ${collectBy ? html`<p class="hint">${STRINGS.collectBy} ${collectBy}</p>` : nothing}
+      <p class="hint">${STRINGS.counterHint}${parcel.bring_id ? ` ${STRINGS.bringId}` : ""}</p>
+    </div>`;
+  }
+
+  /** What the share and "not received" views say of their text. */
+  private _shareStatus(): string {
+    switch (this._shareState) {
+      case "shared":
+        return STRINGS.shared;
+      case "copied":
+        return STRINGS.copied;
+      case "failed":
+        return STRINGS.shareFailed;
+      default:
+        return "";
+    }
+  }
+
+  /** The text to share, with the tracking number and the code only when chosen. */
+  private _renderShare(parcel: Parcel): TemplateResult {
+    const code = this._code(parcel);
+    const number = parcel.tracking_number?.trim();
+    const text = shareText(
+      parcel,
+      { number: this._shareNumber, code: this._shareCode ? code : null },
+      this.locale,
+    );
+    return html`<h3 class="section-title">${STRINGS.shareTitle}</h3>
+      ${number
+        ? html`<label class="check-row">
+            <input
+              type="checkbox"
+              data-share-number
+              .checked=${live(this._shareNumber)}
+              @change=${(event: Event) => {
+                this._shareNumber = (event.target as HTMLInputElement).checked;
+                this._shareState = "idle";
+              }}
+            />
+            <span>${STRINGS.shareNumber}</span>
+          </label>`
+        : nothing}
+      ${code
+        ? html`<label class="check-row">
+            <input
+              type="checkbox"
+              data-share-code
+              .checked=${live(this._shareCode)}
+              @change=${(event: Event) => {
+                this._shareCode = (event.target as HTMLInputElement).checked;
+                this._shareState = "idle";
+              }}
+            />
+            <span>${STRINGS.shareCode}</span>
+          </label>`
+        : nothing}
+      <textarea
+        id="share-text"
+        class="share-text"
+        readonly
+        rows="6"
+        aria-label=${STRINGS.shareTitle}
+        .value=${text}
+      ></textarea>
+      <p class="hint">${STRINGS.shareHint}</p>
+      <p class="copy-status hint" role="status">${this._shareStatus()}</p>`;
+  }
+
+  /** A message for the shop or the carrier about a parcel shown delivered, to copy. */
+  private _renderHelp(parcel: Parcel): TemplateResult {
+    const orders = parcel.order_links.filter((link) => link.order !== null);
+    return html`<h3 class="section-title">${STRINGS.notReceivedTitle}</h3>
+      <textarea
+        id="help-text"
+        class="share-text"
+        readonly
+        rows="9"
+        aria-label=${STRINGS.notReceivedTitle}
+        .value=${notReceivedText(parcel, this.locale)}
+      ></textarea>
+      <p class="hint">${STRINGS.notReceivedHint}</p>
+      ${orders.length
+        ? html`<p>${orders.map((link) => this._renderOrderLink(link, STRINGS.openOrder))}</p>`
+        : nothing}
+      <p class="copy-status hint" role="status">${this._shareStatus()}</p>`;
+  }
+
+  private _showCode(): void {
+    this._setMode("code");
+  }
+
+  private _startShare(): void {
+    this._shareNumber = true;
+    this._shareCode = false;
+    this._shareState = "idle";
+    this._setMode("share");
+  }
+
+  private _startHelp(): void {
+    this._shareState = "idle";
+    this._setMode("help");
+  }
+
+  /** Shares the text through the device's share sheet, else copies it. */
+  private async _shareNow(): Promise<void> {
+    const field = this.renderRoot.querySelector<HTMLTextAreaElement>("#share-text");
+    const text = field?.value ?? "";
+    this._shareState = "idle";
+    if (typeof navigator.share === "function") {
+      try {
+        await navigator.share({ text });
+        this._shareState = "shared";
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+      }
+    }
+    this._shareState = (await copyText(text, field)) ? "copied" : "failed";
+  }
+
+  private async _copyHelp(): Promise<void> {
+    const field = this.renderRoot.querySelector<HTMLTextAreaElement>("#help-text");
+    this._shareState = (await copyText(field?.value ?? "", field)) ? "copied" : "failed";
   }
 
   /**
@@ -1516,7 +1791,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         : eta
         ? formatDateRange(eta.start, eta.end, locale)
         : "";
-    const text = [statusLabel(item.status), when].filter(Boolean).join(" · ");
+    const text = [parcelStatusLabel(item), when].filter(Boolean).join(" · ");
     if (item.id === currentId) {
       return html`<li aria-current="true" tabindex="-1" data-current-package>
         <strong>${name}</strong>${text ? ` · ${text}` : ""}
@@ -1839,6 +2114,34 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
             ${STRINGS.archive}
           </button>
         </div>`;
+      case "code":
+        return html`<div class="dialog-actions">
+          <button type="button" class="btn primary" data-cancel @click=${this._backToView}>
+            ${STRINGS.done}
+          </button>
+        </div>`;
+      case "share":
+      case "help": {
+        const share = this._mode === "share";
+        const native = share && typeof navigator.share === "function";
+        return html`<div class="dialog-actions">
+          <button type="button" class="btn" data-cancel @click=${this._backToView}>
+            ${STRINGS.done}
+          </button>
+          <button
+            type="button"
+            class="btn primary"
+            data-first
+            @click=${share ? this._shareNow : this._copyHelp}
+          >
+            <ha-icon
+              icon=${native ? "mdi:share-variant" : "mdi:content-copy"}
+              aria-hidden="true"
+            ></ha-icon
+            >${native ? STRINGS.share : STRINGS.copy}
+          </button>
+        </div>`;
+      }
       default: {
         const canSplit = this._splitRows.length >= 2;
         return html`<div class="dialog-actions" role="group" aria-label=${STRINGS.actions}>
@@ -1863,6 +2166,16 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           ${canSplit
             ? html`<button type="button" class="btn" data-mode="split" @click=${this._startSplit}>
                 ${STRINGS.split}
+              </button>`
+            : nothing}
+          ${canShare(parcel)
+            ? html`<button type="button" class="btn" data-mode="share" @click=${this._startShare}>
+                ${STRINGS.share}
+              </button>`
+            : nothing}
+          ${parcel.status === "delivered" && !parcel.restricted
+            ? html`<button type="button" class="btn" data-mode="help" @click=${this._startHelp}>
+                ${STRINGS.notReceived}
               </button>`
             : nothing}
           ${parcel.archived

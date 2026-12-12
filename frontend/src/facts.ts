@@ -9,7 +9,7 @@ import {
   MEDIUM_DATE,
   type LocaleOptions,
 } from "./format.ts";
-import { leftAtLabel, statusLabel } from "./labels.ts";
+import { leftAtLabel, parcelStatusLabel } from "./labels.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { Parcel } from "./types.ts";
 
@@ -27,7 +27,7 @@ export const EXPECTED_FORMAT: Intl.DateTimeFormatOptions = {
  * isn't taken for the attempt's.
  */
 export function statusFact(parcel: Parcel, locale: LocaleOptions): string {
-  const label = statusLabel(parcel.status);
+  const label = parcelStatusLabel(parcel);
   const template =
     parcel.status === "attempted" && parcel.status_reported ? STRINGS.reportedDate : STRINGS.sinceDate;
   if (parcel.status_undated) {

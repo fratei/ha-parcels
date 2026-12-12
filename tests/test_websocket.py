@@ -969,6 +969,7 @@ async def test_get(
             "pickup_point": None,
             "shipment": None,
             "email": True,
+            "email_url": None,
             "edits": False,
             "part_of": None,
             # It's the parcel's only e-mail.
@@ -1003,6 +1004,7 @@ async def test_get(
             "pickup_point": "Locker 12",
             "shipment": None,
             "email": False,
+            "email_url": None,
             "edits": True,
             "part_of": None,
             "split_blocked": None,
@@ -2761,3 +2763,26 @@ async def test_list_says_which_parcels_need_attention(
     assert listed[parcel_id]["attention"][0]["expected"] == "2026-11-16"
     shown = await result(ws, "parcels/get", parcel_id=parcel_id)
     assert shown["parcel"]["attention"] == listed[parcel_id]["attention"]
+
+
+async def test_open_the_email_in_its_mailbox(
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    sam_ws: MockHAClientWebSocket,
+) -> None:
+    """The mailbox's owner gets a link to the e-mail in Gmail; others don't.
+
+    Sam may see the parcel, but the e-mail is in Alex's mailbox.
+    """
+    ((parcel_id, parcel),) = engine.data.parcels.items()
+    (origin,) = parcel.origins.values()
+    assert origin.message is not None
+    record = engine.data.messages[origin.message]
+    (mailbox,) = record.refs
+    record.refs[mailbox] = "18c1f3a2b4d5e6f7"
+    rows = (await result(ws, "parcels/get", parcel_id=parcel_id))["origins"]
+    assert [row["email_url"] for row in rows] == [
+        "https://mail.google.com/mail/u/?authuser=alex@example.com#all/18c1f3a2b4d5e6f7"
+    ]
+    rows = (await result(sam_ws, "parcels/get", parcel_id=parcel_id))["origins"]
+    assert [row["email_url"] for row in rows] == [None]
