@@ -315,7 +315,7 @@ from .models import (
 from .muting import Muting
 from .parsers.base import CustomsDue, Eta
 from .parsers.items import unique_items
-from .pickups import collectable_from
+from .pickups import collectable_from, waiting as waits_for_pickup
 from .views import shipment_groups
 
 _LOGGER = logging.getLogger(__name__)
@@ -1815,8 +1815,28 @@ def _delivered_time(state: ParcelState) -> datetime | None:
     return state.delivered_at or state.status_time
 
 
+def _waits_after_miss(state: ParcelState, day: date) -> bool:
+    """Return True for a missed delivery waiting at a point, after its day.
+
+    The persistent notification of such a day lists it as a pickup, as the
+    page shows it (see pickups.waiting); on the day of the miss, it's that
+    day's news, a problem.
+    """
+    return (
+        state.status is S.ATTEMPTED
+        and waits_for_pickup(state)
+        and state.status_time is not None
+        and local_date(state.status_time) < day
+    )
+
+
 def _shown_on(state: ParcelState, day: date) -> bool:
-    """Return True when the persistent notification of a day lists a parcel."""
+    """Return True when the persistent notification of a day lists a parcel.
+
+    One waiting at a pickup point, also after a missed delivery the carrier
+    took to a point (see pickups.waiting), for PICKUP_DAYS from the day it
+    became waiting; a missed delivery without a point, on its day.
+    """
     status = state.status
     if status is S.DELIVERED:
         delivered = state.delivered_at or state.status_time
@@ -1826,7 +1846,7 @@ def _shown_on(state: ParcelState, day: date) -> bool:
     changed = local_date(state.status_time) if state.status_time is not None else None
     if changed is None:
         return False
-    if status is S.READY_FOR_PICKUP:
+    if status is S.READY_FOR_PICKUP or waits_for_pickup(state):
         return day - timedelta(days=PICKUP_DAYS) < changed <= day
     return changed == day and (status is S.OUT_FOR_DELIVERY or status in PROBLEMS)
 
@@ -1852,6 +1872,14 @@ def _persistent_status(state: ParcelState, day: date, today: date) -> str:
         text = "Ready for pickup"
         if point := _clean(state.pickup_point):
             text += f" at {point}"
+        if state.collect_by is not None:
+            text += f", collect by {_day_word(state.collect_by, today)}"
+    elif _waits_after_miss(state, day):
+        text = "Waiting for pickup"
+        if point := _clean(state.pickup_point):
+            text += f" at {point}"
+        if (later := collectable_from(state, today)) is not None:
+            text += f", from {_day_word(later, today)}"
         if state.collect_by is not None:
             text += f", collect by {_day_word(state.collect_by, today)}"
     elif status is S.ATTEMPTED:
@@ -1884,8 +1912,11 @@ def _persistent_status(state: ParcelState, day: date, today: date) -> str:
     return text
 
 
-def _persistent_order(state: ParcelState) -> tuple[int, int, str]:
-    """Sort out for delivery first, then problems, pickups, expected, delivered."""
+def _persistent_order(state: ParcelState, day: date) -> tuple[int, int, str]:
+    """Sort out for delivery first, then problems, pickups, expected, delivered.
+
+    A missed delivery waiting at a point is a pickup after its day.
+    """
     status = state.status
     moment: time | None = None
     if status in EN_ROUTE and state.eta is not None:
@@ -1896,7 +1927,12 @@ def _persistent_order(state: ParcelState) -> tuple[int, int, str]:
     elif state.status_time is not None and not state.status_undated:
         moment = dt_util.as_local(state.status_time).time()
     minutes = moment.hour * 60 + moment.minute if moment is not None else 24 * 60
-    return _GROUPS.get(status, 3), minutes, _title(state).casefold()
+    group = (
+        _GROUPS[S.READY_FOR_PICKUP]
+        if _waits_after_miss(state, day)
+        else _GROUPS.get(status, 3)
+    )
+    return group, minutes, _title(state).casefold()
 
 
 def _persistent_message(
@@ -1927,7 +1963,7 @@ def _persistent_message(
         counts.append(f"{len(returns)} return pickup{'' if len(returns) == 1 else 's'}")
     lines = [f"**{' and '.join(counts)} {_day_word(day, today)}**", ""]
     rows: dict[tuple[str, str, int], list[ParcelState]] = {}
-    ordered = sorted(listed, key=lambda item: _persistent_order(item[1]))
+    ordered = sorted(listed, key=lambda item: _persistent_order(item[1], day))
     for index, (shipment, state) in enumerate(ordered):
         status = _persistent_status(state, day, today)
         alone = index if state.status is S.DELIVERED and not state.inferred else -1

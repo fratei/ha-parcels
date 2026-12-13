@@ -3974,6 +3974,86 @@ async def test_persistent_notification(env: Env, hass: HomeAssistant) -> None:
     ]
 
 
+async def test_persistent_notification_lists_a_missed_delivery_waiting_at_a_point(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """A missed delivery the carrier took to a point is that day's problem,
+    then a pickup as the page shows it, for a week from the miss, as a parcel
+    ready for pickup: "from" while it can't be collected yet, gone once
+    collected. One without a point is listed on its day only; a private one
+    is counted.
+    """
+    env.hub()
+    zalando = env.parcel(eta=on(), merchant="Zalando", carrier="ctt")
+    fnac = env.parcel(eta=on(), merchant="Fnac", carrier="ctt")
+    decathlon = env.parcel(eta=on(), merchant="Decathlon", carrier="ctt")
+    secret = env.parcel(eta=on(), merchant="Etsy", carrier="ctt", private=True)
+    env.parcel(eta=on(NEXT_DAY), merchant="IKEA", carrier="ctt")
+    await env.start()
+    for parcel, minute, point, later in (
+        (zalando, 9, "Loja CTT Avenidas Novas, Rua Exemplo 1", NEXT_DAY),
+        (fnac, 20, "Cacifo CTT Saldanha", DAY + timedelta(days=2)),
+        (decathlon, 30, None, None),
+        (secret, 40, "Loja CTT Saldanha", None),
+    ):
+        await env.goto(at(14, minute))
+        env.change(
+            parcel,
+            S.ATTEMPTED,
+            sent=at(14, minute),
+            pickup_point=point,
+            collect_by=DAY + timedelta(days=10) if parcel is zalando else None,
+            available_from=later,
+            label="ctt.pt",
+        )
+    await env.settle()
+    end_lines = ("- +1 private parcel", "", f"[Open Parcels]({PATH})")
+    assert persistent(hass) == lines(
+        "**4 parcels today**",
+        "",
+        f"- Zalando{SEP}CTT{SEP}Delivery attempted, reported 14:09, taken to Loja"
+        " CTT Avenidas Novas, Rua Exemplo 1, from tomorrow, collect by Sun 28 Jun",
+        f"- Fnac{SEP}CTT{SEP}Delivery attempted, reported 14:20, taken to Cacifo"
+        " CTT Saldanha, from Sat 20 Jun",
+        f"- Decathlon{SEP}CTT{SEP}Delivery attempted, reported 14:30",
+        *end_lines,
+    )
+
+    await env.goto(at(8, 0, NEXT_DAY))
+    waits = (
+        f"- Zalando{SEP}CTT{SEP}Waiting for pickup at Loja CTT Avenidas Novas, Rua"
+        " Exemplo 1, collect by Sun 28 Jun"
+    )
+    assert persistent(hass) == lines(
+        "**4 parcels today**",
+        "",
+        waits,
+        f"- Fnac{SEP}CTT{SEP}Waiting for pickup at Cacifo CTT Saldanha, from tomorrow",
+        f"- IKEA{SEP}CTT{SEP}Expected today",
+        *end_lines,
+    )
+
+    saturday = DAY + timedelta(days=2)
+    await env.goto(at(10, 0, saturday))
+    env.change(zalando, S.DELIVERED)
+    await env.settle()
+    fnac_waits = f"- Fnac{SEP}CTT{SEP}Waiting for pickup at Cacifo CTT Saldanha"
+    assert persistent(hass) == lines(
+        "**3 parcels today**",
+        "",
+        fnac_waits,
+        f"- Zalando{SEP}CTT{SEP}Delivered 10:00 {CHECK}",
+        *end_lines,
+    )
+
+    await env.goto(at(8, 0, saturday + timedelta(days=1)))
+    assert persistent(hass) == lines("**2 parcels today**", "", fnac_waits, *end_lines)
+    await env.goto(at(8, 0, DAY + timedelta(days=6)))
+    assert persistent(hass) == lines("**2 parcels today**", "", fnac_waits, *end_lines)
+    await env.goto(at(8, 0, DAY + timedelta(days=7)))
+    assert persistent(hass) is None
+
+
 async def test_persistent_notification_one_line_per_shipment(
     env: Env, hass: HomeAssistant
 ) -> None:
@@ -4801,7 +4881,8 @@ async def test_a_missed_delivery_that_is_first_news_joins_the_day(
     """A missed delivery that is a parcel's first news, as a registered
     letter's notice, reaches the phones once, as any missed delivery does,
     when it happened since the last cut-off. One that happened before, read
-    for the first time now, stays quiet, as old news does.
+    for the first time now, stays quiet, as old news does: the persistent
+    notification lists it as waiting at its point, not as today's news.
     """
     iphone = env.phone("Alex iPhone", ALEX)
     ipad = env.phone("Alex iPad", ALEX, "ipad")
@@ -4834,9 +4915,12 @@ async def test_a_missed_delivery_that_is_first_news_joins_the_day(
     assert told["message"] == (
         f"Missed{SEP}reported 11:20{SEP}taken to Loja CTT Avenidas Novas"
     )
-    listed = str(persistent(hass))
-    assert "Loja CTT Avenidas Novas" in listed
-    assert "Loja CTT Saldanha" not in listed
+    listed = str(persistent(hass)).splitlines()
+    assert f"- CTT{SEP}Waiting for pickup at Loja CTT Saldanha" in listed
+    assert [line for line in listed if "Loja CTT Avenidas Novas" in line] == [
+        f"- CTT{SEP}Delivery attempted, reported 11:20, taken to Loja CTT Avenidas"
+        " Novas, Rua Exemplo 1"
+    ]
 
     await env.goto(at(12))
     env.changed()

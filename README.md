@@ -1852,7 +1852,12 @@ along with a package aren't in the count: a shop's orders that the same
 packages may hold share a line, such as "Amazon · 2 orders · Possibly in a
 package from CTT Expresso". Private parcels are only counted, and private
 orders that ride along aren't mentioned. Parcels ready for pickup stay in it
-for up to a week. The day's return pickups follow the parcels (see
+for up to a week, and so does a missed delivery the carrier took to a point:
+on the day of the miss it's that day's news, "Delivery attempted 14:09, taken
+to Loja CTT Exemplo, collect by Mon 28 Dec"; the following days, while it
+waits there, a pickup as the Parcels page says it, "Waiting for pickup at
+Loja CTT Exemplo, collect by Mon 28 Dec", with "from tomorrow" while it can't
+be collected yet. The day's return pickups follow the parcels (see
 [Return pickups](#return-pickups)). The **Daily notification** switch turns
 it off and on.
 
