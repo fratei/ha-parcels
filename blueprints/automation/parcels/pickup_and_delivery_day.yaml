@@ -4,7 +4,10 @@ blueprint:
     Says on your speakers, and sends to your phones, when a parcel is ready
     for pickup (where, and until when) and when a parcel's delivery day
     changes. Speakers only speak within the hours you choose and, if you
-    like, only when someone is home; phones always get it.
+    like, only when someone is home; phones always get it, first, so a
+    speaker that fails never keeps it from them. A new day isn't said for a
+    parcel out for delivery or waiting at a pickup point, nor for a new
+    window on the same day.
 
 
     A parcel is named by its shop, else its carrier. It never says item
@@ -162,12 +165,25 @@ conditions:
   - condition: template
     value_template: >-
       {{ (ready_for_pickup if trigger.id == 'ready_for_pickup' else
-          delivery_day_changed and day != '')
+          delivery_day_changed and day != ''
+          and trigger.get('status') not in ['ready_for_pickup', 'out_for_delivery']
+          and [trigger.get('eta_start'), trigger.get('eta_end')]
+              != [trigger.get('previous_eta_start'), trigger.get('previous_eta_end')])
          and (private_parcels or not trigger.private) }}
 
 actions:
   - variables:
       text: "{{ ready_text if trigger.id == 'ready_for_pickup' else day_text }}"
+  - if:
+      - condition: template
+        value_template: "{{ (phones or []) | count > 0 }}"
+    then:
+      - action: notify.send_message
+        target:
+          entity_id: "{{ phones }}"
+        data:
+          title: Parcels
+          message: "{{ text }}"
   - if:
       - condition: template
         value_template: "{{ (speakers or []) | count > 0 and (tts_engine or '') | length > 0 }}"
@@ -178,18 +194,9 @@ actions:
         value_template: "{{ not only_home or states('zone.home') | int(0) > 0 }}"
     then:
       - action: tts.speak
+        continue_on_error: true
         target:
           entity_id: "{{ tts_engine }}"
         data:
           media_player_entity_id: "{{ speakers }}"
-          message: "{{ text }}"
-  - if:
-      - condition: template
-        value_template: "{{ (phones or []) | count > 0 }}"
-    then:
-      - action: notify.send_message
-        target:
-          entity_id: "{{ phones }}"
-        data:
-          title: Parcels
           message: "{{ text }}"

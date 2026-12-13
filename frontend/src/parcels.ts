@@ -28,6 +28,14 @@ export function isActiveParcel(parcel: Pick<Parcel, "status">): boolean {
   return isActiveStatus(parcel.status);
 }
 
+/**
+ * It waits at a pickup point: ready for pickup, or taken to one after a
+ * missed delivery (the server's `waiting`). It isn't expected anywhere.
+ */
+export function isWaiting(parcel: Pick<Parcel, "status" | "waiting">): boolean {
+  return parcel.status === "ready_for_pickup" || parcel.waiting;
+}
+
 function newestFirst(a: Parcel, b: Parcel): number {
   const timeA = parseInstant(a.status_time);
   const timeB = parseInstant(b.status_time);

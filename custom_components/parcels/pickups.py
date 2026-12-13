@@ -66,7 +66,7 @@ URL (https://developers.google.com/maps/documentation/urls/get-started).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 import re
 from typing import Final, Protocol
@@ -310,12 +310,16 @@ def last_day(state: ParcelState, workdays: WorkingDaysLike) -> LastDay | None:
 
     The carrier's e-mail's date, else the typical day, from when the parcel
     became ready, or from when that news was first read when it gave no day
-    (see :func:`holdings`).
+    (see :func:`holdings`). Undated news is counted from when it was read,
+    not from the earlier news it's placed after.
     """
     if state.collect_by is not None:
         return LastDay(state.collect_by)
     times = holdings(state)
-    ready = state.status_time or state.status_by
+    if state.status_undated and not state.status_timeless and state.status_by:
+        ready: datetime | None = state.status_by
+    else:
+        ready = state.status_time or state.status_by
     if not times or ready is None:
         return None
     start = local_date(ready)

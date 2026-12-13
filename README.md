@@ -537,8 +537,8 @@ api.parcel.app, which Parcels contacts itself with your API key.
   Calendar or Outlook subscribe to, for your deliveries next to your
   appointments (see [Calendar on your phone](#calendar-on-your-phone)).
 - **Automations and speakers**: Parcels' own triggers and conditions in the
-  automation editor, such as "A parcel is out for delivery" or "A parcel is
-  waiting for pickup", and blueprints that say the morning's deliveries on
+  automation editor, such as **Parcel out for delivery** or **Parcel waiting
+  for pickup**, and blueprints that say the morning's deliveries on
   your speakers, announce a delivery, or remind you of a pickup as you leave
   home (see [Automations](#automations) and [Blueprints](#blueprints)).
 - **Community parcel cards**, such as HA Parcel Card, can show Parcels'
@@ -2415,11 +2415,12 @@ a missed delivery, the carrier took it to a point it names, with no next
 attempt. Its last day to collect it is the day the carrier's e-mail gives.
 Without one, Parcels takes the carrier's typical time for that kind of
 point, counted from the day the parcel became ready, or, when its news gave
-no day, from when Parcels first read it, and shows the day as typical.
-Where a carrier's own pages give different times, the shortest counts, so
-a reminder is never late. Working days skip weekends and the public
-holidays of Home Assistant's country, and count from the day after the
-notice, as CTT counts them.
+no day or no date, from when Parcels first read it, and shows the day as
+typical. Where a carrier's own pages give different times, the shortest
+counts, so a reminder is never late. Working days skip weekends and the
+public holidays of Home Assistant's country, and count from the day after
+the notice, as CTT counts them; so do the working days an e-mail gives, as
+CTT's "durante 10 dias úteis", which never end on Christmas.
 
 | Carrier | Counter: shop, office or Pickup point | Locker |
 | --- | --- | --- |
@@ -2511,10 +2512,12 @@ CTT Expresso, DHL, UPS, FedEx and DPD:
   parts of a request, and duties not paid yet, or still due or open ("is
   still due", "sind noch offen", "moeten nog worden betaald"), ask for
   them; the seller paying them, said either way ("Los aranceles los paga
-  el vendedor"), asks for nothing. In doubt, Parcels keeps
-  asking: a payment missed can send the parcel back, while the carrier's
-  site shows one already made. Cash on delivery, paid to the driver, is no
-  customs charge.
+  el vendedor"), asks for nothing, but said with a negation, a condition
+  or a limit, or asked, it asks ("Die Einfuhrabgaben zahlt der Absender
+  nicht", "… solo si lo indicó en el pedido", "¿Los aranceles los paga el
+  vendedor?"). In doubt, Parcels keeps asking: a payment missed can send
+  the parcel back, while the carrier's site shows one already made. Cash
+  on delivery, paid to the driver, is no customs charge.
 - **Its own state**: the parcel says "Pay customs" on the Parcels page,
   also on the week's boxes, and "Pay customs by Mon 7 Dec · €6.75" in its
   Live Activity, its notifications and the persistent notification, with
@@ -2581,7 +2584,8 @@ of the days it's expected, on its next attempt after a missed delivery, or
 today once it's out for delivery. Packages of one shipment count once, as
 "Amazon (2 packages)". Estimates never count, and neither does the day a
 shop handed a parcel to its carrier. Asked about today, Assist also says
-what was delivered today and what waits for pickup.
+what was delivered today and what waits for pickup, a missed delivery the
+carrier took to a point included: it's no longer expected.
 
 Asked whether a parcel is on its way ("Is my package on its way?", "A minha
 encomenda está a caminho?", "¿Está mi paquete en camino?", "Ist mein Paket
@@ -2623,9 +2627,11 @@ the sentence Assist would say, in `language` (`en`, `pt`, `es`, `de`,
 `fr`, `it` or `nl`; Home Assistant's language by default, else English):
 it never says item names or tracking numbers, and only counts private
 parcels. `private_parcels` counts the private parcels, and
-`private_by_kind` counts them by kind. A parcel waiting for pickup has its
-`pickup_point` and its last day to collect it, `collect_by`, the e-mail's
-or with `collect_by_typical` the typical one (see [Pickups](#pickups)).
+`private_by_kind` counts them by kind. A parcel waiting for pickup, also
+after a missed delivery the carrier took to a point, is of kind
+`ready_for_pickup`, with its `pickup_point` and its last day to collect it,
+`collect_by`, the e-mail's or with `collect_by_typical` the typical one (see
+[Pickups](#pickups)).
 
 ```yaml
 action: parcels.get_deliveries
@@ -3143,31 +3149,36 @@ entities, so they have no target.
 
 | Trigger | When it fires |
 | --- | --- |
-| **A parcel is out for delivery** (`parcels.out_for_delivery`) | Its news says it's out for delivery. |
-| **A parcel was delivered** (`parcels.delivered`) | Once per delivery report; never for a delivery Parcels only inferred. |
-| **A parcel is ready for pickup** (`parcels.ready_for_pickup`) | It waits at a pickup point: with the point's name and its last day to collect it, the e-mail's or typical. |
-| **A parcel's delivery day changed** (`parcels.delivery_day_changed`) | Its expected day or time window changed, as `parcels_eta_changed`: at most once every 10 minutes per parcel, the newest change after that. |
-| **A parcel needs attention** (`parcels.needs_attention`) | It newly needs attention, for any reason or those you choose: late, delivery window missed, no news, delayed, or a problem (a missed delivery, or a problem other than customs). Once per situation, as the alerts. |
-| **Customs ask for payment** (`parcels.pay_customs`) | A customs hold starts asking for payment, once per request, with the amount and the last day to pay. |
+| **Parcel out for delivery** (`parcels.out_for_delivery`) | Its news says it's out for delivery. |
+| **Parcel delivered** (`parcels.delivered`) | Once per delivery report; never for a delivery Parcels only inferred. |
+| **Parcel ready for pickup** (`parcels.ready_for_pickup`) | It waits at a pickup point, also after a missed delivery the carrier took it to a point it names, without a next attempt: with the point's name and its last day to collect it, the e-mail's or typical. |
+| **Parcel delivery day changed** (`parcels.delivery_day_changed`) | Its expected day or time window changed, as `parcels_eta_changed`: at most once every 10 minutes per parcel, the newest change after that. Not while it's out for delivery, which its own news tells, nor while it waits at a pickup point, which has no delivery day; not for a new window on the day it was out for delivery, nor for a day you set. |
+| **Parcel needs attention** (`parcels.needs_attention`) | It newly needs attention, for any reason or those you choose: late, delivery window missed, no news, delayed, or a problem (a missed delivery, or a problem other than customs). Once per situation, when an alert would go, whether alerts are on or not: not a late parcel the phones were told of as a missed delivery, a window Parcels first saw once it had ended, or a parcel late on the day of a missed window that was told. |
+| **Customs to pay** (`parcels.pay_customs`) | A customs hold starts asking for payment, with the amount and the last day to pay: once per request, and again when a notice changes the amount or the last day to pay, not for one that repeats them. |
 
 They fire at the moments Parcels fires its [events](#events), by the same
 rules: once per news, never on a start, for an inferred delivery or for
-news more than a day old.
+news more than a day old. A missed delivery the carrier took to a point is
+both a problem (**Parcel needs attention**) and **Parcel ready for
+pickup**. A delivery day change held back by the 10 minutes is lost if the
+Parcels hub reloads meanwhile, as turning on a card sensor does: the next
+change is told.
 
 | Condition | True when |
 | --- | --- |
-| **A parcel is expected today** (`parcels.expected_today`) | A parcel counts today, as the **Arriving today** sensor counts it. |
-| **A parcel is waiting for pickup** (`parcels.waiting_for_pickup`) | A parcel waits at a pickup point. |
-| **Customs ask for payment** (`parcels.customs_to_pay`) | Customs hold a parcel until something is paid. |
+| **Parcel expected today** (`parcels.expected_today`) | A parcel counts today, as the **Arriving today** sensor counts it. |
+| **Parcel waiting for pickup** (`parcels.waiting_for_pickup`) | A parcel waits at a pickup point, as the **Ready for pickup** sensor counts it: ready for pickup, or after a missed delivery taken to a point without a next attempt. |
+| **Customs to pay** (`parcels.customs_to_pay`) | Customs hold a parcel until something is paid. |
 
 Each takes these options, all optional, and each takes several values:
 
 - **People**: their parcels and those of no one, as the Today card's person
   filter; a private parcel counts only for its owners.
-- **Shops**: a shop's name, whatever the case or accents; a private parcel
-  never matches one.
+- **Shops**: a shop's name or website ("amazon.es" is Amazon), whatever the
+  case or accents, as muting compares shops; on a marketplace, its seller
+  too. A private parcel never matches one.
 - **Carriers**: Parcels' carriers.
-- **Reasons**, for **A parcel needs attention** only.
+- **Reasons**, for **Parcel needs attention** only.
 
 ```yaml
 triggers:
@@ -3190,8 +3201,9 @@ a changed day, as `parcels_eta_changed`; `amount`, `currency`, `pay_by` and
 `pay_by_typical` for customs. Never item names, PINs or pickup codes, and a
 private parcel's neither its shop, its point nor its tracking number. Its
 description, which traces and the logbook show to everyone, names a parcel
-by its shop, else its carrier, as "Zalando parcel out for delivery", and a
-private one "A parcel out for delivery".
+by its shop, else its carrier, and a private one only "parcel", so that
+Home Assistant's "Triggered by the …" reads "Triggered by the Zalando parcel
+out for delivery" and "Triggered by the parcel out for delivery".
 
 Home Assistant's triggers and conditions for integrations are young: its
 documentation says they still change often, so a later Home Assistant may
@@ -3225,26 +3237,32 @@ numbers or codes.
 - **Ready for pickup and new delivery days**: "Ready for pickup: Zalando at
   Loja CTT Exemplo, until Friday 18 December (typical)." and "Now expected
   tomorrow: Zalando (14:00 to 18:00).", on your speakers within the hours
-  you choose and when someone is home, and always on your phones.
+  you choose and when someone is home, and always on your phones. A missed
+  delivery the carrier took to a point is ready for pickup there. A new day
+  isn't said for a parcel out for delivery or waiting at a point, nor for
+  a new window on the same day.
 
   [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Fpickup_and_delivery_day.yaml)
 
 - **Pickup reminder when leaving home**: when a person leaves home while
-  one of their parcels waits for pickup, their phones say where and until
-  when, as "Waiting for pickup: Zalando at Loja CTT Exemplo, until Fri 18
-  Dec (typical).", their private parcels counted. Their parcels are theirs
-  and those of no one.
+  one of their parcels waits for pickup, also after a missed delivery the
+  carrier took to a point, their phones say where and until when, as
+  "Waiting for pickup: Zalando at Loja CTT Exemplo, until Fri 18 Dec
+  (typical).", their private parcels counted. Their parcels are theirs and
+  those of no one.
 
   [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Faway_pickup_reminder.yaml)
 
 The speakers speak through `tts.speak`, with the text-to-speech engine you
 choose, on any media players: Sonos lowers what's playing and brings it
 back, Music Assistant's players announce, and Google Cast stops what's
-playing and doesn't resume it. Choose an engine and voice that speak the
-language of the message. Phones get it through their Home Assistant app's
-notifier (`notify.send_message`): plain text, which opens the app when
-tapped. The messages other than the digest's are English templates you can
-change.
+playing and doesn't resume it. With a language chosen, the digest asks the
+engine to speak it: choose an engine that has it, or it says nothing on the
+speakers. The other messages are English templates you can change, which
+the engine speaks in its own voice. Phones get it first, through their Home
+Assistant app's notifier (`notify.send_message`): plain text, which opens
+the app when tapped. A speaker that fails, as an unreachable Sonos, keeps
+nothing from the phones.
 
 ## Community parcel cards
 
@@ -3264,8 +3282,10 @@ each sensor, then its settings (the cog), and turn on **Enabled**.
 | **Awaiting pickup** (`sensor.parcels_awaiting_pickup`) | Waiting at a pickup point. |
 | **En route to pickup point** (`sensor.parcels_en_route_to_pickup_point`) | On its way to a pickup point. |
 
-Each state is how many parcels it lists, and its `parcels` attribute lists
-them in the contract's shape, which Home Assistant's recorder doesn't keep:
+Each state is how many parcels it counts, and its `parcels` attribute lists
+them in the contract's shape, which Home Assistant's recorder doesn't keep,
+at most 50, the soonest first, or the 30 newest delivered, as every open
+dashboard gets the whole attribute on each change:
 the carrier, the tracking number (else the order number), the shop as the
 sender, the status (`registered`, `in_transit`, `out_for_delivery`,
 `at_pickup_point`, `delivered`, `returning` or `problem`), Parcels' own
@@ -3287,9 +3307,16 @@ own has its name, and no contract events: Parcels' own
 type: custom:ha-parcel-card
 carriers:
   - type: custom
+    name: Parcels
     entity_incoming: sensor.parcels_incoming_parcels
     entity_delivered: sensor.parcels_delivered_parcels
 ```
+
+Paket Card and HKI 7 take the first sensor with a `parcels` list they
+find, which can be one of Parcels' own count sensors, such as **Arriving
+today**, whose `parcels` has another shape: choose **Incoming parcels**.
+Parcels' own sensors keep their `parcels` attribute, which its cards and
+your templates may read.
 
 ## Entities, actions and events
 
@@ -3299,8 +3326,8 @@ carriers:
 | --- | --- |
 | `binary_sensor.parcels_delivery_today` | On when a parcel is expected today. |
 | `sensor.parcels_arriving_today` | Parcels expected today. |
-| `sensor.parcels_in_transit` | Parcels on their way. |
-| `sensor.parcels_ready_for_pickup` | Parcels waiting at a pickup point or locker. |
+| `sensor.parcels_in_transit` | Parcels on their way, not those waiting at a pickup point. |
+| `sensor.parcels_ready_for_pickup` | Parcels waiting at a pickup point or locker, also after a missed delivery the carrier took to a point, without a next attempt. They're neither in transit nor expected. |
 | `sensor.parcels_delivered_today` | Parcels delivered today. |
 | `sensor.parcels_next_delivery` | When the next parcel is expected: its time window's start, or its day's. Its `text` attribute reads like "Example Shop, today 13:00–14:00". After a missed delivery, a parcel counts on its next attempt. Private and late parcels don't count, nor one whose time window today was missed or that a delay without a new day put off, and neither do estimates. |
 | `sensor.parcels_pickup_deadline` | The last day to collect the parcel whose day comes first, with `days_left`, `pickup_point` and `text`. Private parcels don't count. |
@@ -3361,7 +3388,11 @@ it had before as `previous_eta_start`, `previous_eta_end`,
 `previous_window_start` and `previous_window_end`. A parcel's changes fire it
 at most every 10 minutes: the first at once, then the newest. A new
 parcel's first date doesn't (`parcels_parcel_added` tells it), and neither
-do estimates or parcels delivered, returned, cancelled or archived. Returns fire no events, and
+do estimates or parcels delivered, returned, cancelled or archived. Since
+0.6.0, neither does a parcel out for delivery, whose own news tells its day
+and window, or one waiting at a pickup point, which has no delivery day; a
+new window on the day the parcel was out for delivery; or a day you set.
+Returns fire no events, and
 neither do deliveries that Parcels only inferred, taking them back, archived
 parcels, or news more than a day old, such as old e-mails read in a mailbox's
 first sync. Neither do the changes Parcels makes once as it starts after an
@@ -3770,24 +3801,31 @@ actions:
   nearby, as in "Delivered by DPD yesterday between 10:49 and 11:49", as
   long as the day is the delivery's own, not another event's, as in
   "(shipped yesterday)". So is one that says who took it in its own
-  sentence, as in "… and signed for by Alex", "… received by Alex", "…
-  left with your neighbour" or "Entregue pela DPD hoje ao seu vizinho",
-  when nothing in the e-mail says the parcel is still to come: not "to you
-  or your neighbour", "if you're out, …" or "bei Abwesenheit an einen
-  Nachbarn", not a rule or a choice, as "signed for by an adult only",
-  "upon delivery" or "the neighbour you chose", not in quotes, as an
-  instruction, and not with "on its way", a time window or a delivery
+  sentence, as in "… and signed for by Alex" or "… received by Alex", or
+  the user's neighbour on another day than today, as in "… on Monday, left
+  with your neighbour" or "Entregue pela DPD na segunda-feira ao seu
+  vizinho", when nothing in the e-mail says the parcel is still to come:
+  not "to you or your neighbour", "if you're out, …" or "bei Abwesenheit
+  an einen Nachbarn", not a rule or a choice, as "signed for by an adult
+  only", "upon delivery" or "the neighbour you chose", not in quotes, as
+  an instruction, and not with "on its way", a time window or a delivery
   tomorrow anywhere in the e-mail, unless that's about another parcel, as
   "Your other parcel is on its way". A safe place, a photo or a proof of
   delivery doesn't count, as forecasts name them too. Told for today
-  without a time, a delivery that names who took it, a safe place or a
-  photo, but reads as to come, waits in **Needs review** instead of
-  starting a Live Activity. A delivery without a day followed by a
-  service's hours, as in "Delivered by DPD. Customer service: 9:00 -
-  18:00.", reads as on its way. A delivery an e-mail tells only that way, as in "Delivered by our partner on
-  Sunday" sent the Friday after, now waits for the next news: if the
-  parcel came, select **Mark delivered** in its details. For a parcel read
-  before the update, run `parcels.reprocess` with its `parcel_id`.
+  without a time, a delivery that names who took it, a neighbour, a place
+  it was left at, a safe place or a photo, or whose next sentence says its
+  proof of delivery is attached, but reads as to come, waits in **Needs
+  review** instead of starting a Live Activity, as in "Delivered by DPD
+  today to your neighbour", "Entregue pela DPD hoje ao vizinho",
+  "Delivered by DPD today, left at the door" or "Delivered by DPD today.
+  Photo proof of delivery attached.". A proof only promised, as in "You'll
+  receive the delivery photo by e-mail", is a forecast's. A delivery
+  without a day followed by a service's hours, as in "Delivered by DPD.
+  Customer service: 9:00 - 18:00.", reads as on its way. A delivery an
+  e-mail tells only that way, as in "Delivered by our partner on Sunday"
+  sent the Friday after, now waits for the next news: if the parcel came,
+  select **Mark delivered** in its details. For a parcel read before the
+  update, run `parcels.reprocess` with its `parcel_id`.
 - **An e-mail about a parcel on its way marked it delivered.** Before
   0.1.31, Parcels read these as a delivery, and fired `parcels_delivered`:
   - the steps of a tracking bar laid out one per line, which list every

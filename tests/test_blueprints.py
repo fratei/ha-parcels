@@ -19,6 +19,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA
 from homeassistant.components.blueprint.models import Blueprint
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml
@@ -257,6 +258,7 @@ async def test_the_digest_says_todays_parcels(
         "entity_id": [ENGINE],
         "media_player_entity_id": SPEAKERS,
         "message": "Previstas para hoje: Loja Exemplo.",
+        "language": "pt",
     }
     [write] = written
     assert write.data == {
@@ -469,6 +471,121 @@ async def test_a_pickup_says_where_and_until_when(
     assert_nothing_private(spoken, written)
 
 
+async def test_a_new_day_is_said_only_for_a_parcel_on_its_way(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    spoken: list[ServiceCall],
+    written: list[ServiceCall],
+) -> None:
+    """A parcel that reaches a pickup point, also after a missed delivery, or
+    goes out for delivery with a window, has no new day to say: only that
+    it's ready for pickup, where and until when.
+    """
+    await use(
+        hass,
+        (
+            "pickup_and_delivery_day",
+            {"tts_engine": ENGINE, "speakers": SPEAKERS, "phones": [PHONE]},
+        ),
+    )
+    tomorrow = Eta(TODAY + timedelta(days=1), TODAY + timedelta(days=1))
+    read(engine, "msg:a#0", 5, eta=tomorrow)
+    read(
+        engine,
+        "msg:a-ready#0",
+        1,
+        MailKind.READY_FOR_PICKUP,
+        point="Cacifo CTT Saldanha",
+        eta=Eta(TODAY, date(2026, 12, 15)),
+        collect_by=date(2026, 12, 15),
+    )
+    read(
+        engine, "msg:b#0", 5, merchant="Loja Oito", number="RR555555555PT", eta=tomorrow
+    )
+    read(
+        engine,
+        "msg:b-out#0",
+        1,
+        MailKind.OUT_FOR_DELIVERY,
+        merchant="Loja Oito",
+        number="RR555555555PT",
+        eta=Eta(
+            TODAY,
+            TODAY,
+            window_start=dt_util.parse_time("18:00"),
+            window_end=dt_util.parse_time("19:00"),
+        ),
+    )
+    read(
+        engine,
+        "msg:c#0",
+        5,
+        merchant="Loja Aviso",
+        number="RR666666666PT",
+        eta=Eta(TODAY, TODAY),
+    )
+    read(
+        engine,
+        "msg:c-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        merchant="Loja Aviso",
+        number="RR666666666PT",
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    await hass.async_block_till_done()
+
+    expected = [
+        "Ready for pickup: Loja Exemplo at Cacifo CTT Saldanha, until Tuesday 15 December.",
+        "Ready for pickup: Loja Aviso at Loja CTT Avenidas Novas, until Friday 18 December (typical).",
+    ]
+    assert sorted(said(written)) == sorted(expected)
+    assert sorted(said(spoken)) == sorted(expected)
+
+
+async def test_a_speaker_that_fails_keeps_nothing_from_the_phones(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    written: list[ServiceCall],
+) -> None:
+    """The phones hear first: a speaker that can't be reached, as an
+    unreachable Sonos, stops nothing.
+    """
+    failed = async_mock_service(
+        hass, "tts", "speak", raise_exception=HomeAssistantError("unreachable")
+    )
+    inputs = {"tts_engine": ENGINE, "speakers": SPEAKERS, "phones": [PHONE]}
+    await use(
+        hass,
+        ("morning_digest", {**inputs, "time": "10:30:00"}),
+        ("pickup_and_delivery_day", inputs),
+    )
+    read(engine, "msg:a#0", 5, eta=Eta(TODAY, TODAY))
+    read(engine, "msg:c#0", 5, merchant="Other Shop", number="RR555555555PT")
+    read(
+        engine,
+        "msg:c-ready#0",
+        1,
+        MailKind.READY_FOR_PICKUP,
+        merchant="Other Shop",
+        number="RR555555555PT",
+        point=COUNTER,
+    )
+    await hass.async_block_till_done()
+    freezer.move_to("2026-12-10 10:30:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert len(failed) == 2
+    assert sorted(said(written)) == [
+        "Expected today: Loja Exemplo. Waiting for pickup: Other Shop at Loja CTT"
+        " Exemplo.",
+        "Ready for pickup: Other Shop at Loja CTT Exemplo, until Friday 18 December"
+        " (typical).",
+    ]
+
+
 async def test_a_pickup_out_of_hours_goes_to_phones_only(
     hass: HomeAssistant,
     engine: ParcelsEngine,
@@ -550,6 +667,34 @@ async def test_leaving_home_reminds_of_what_waits(
     await hass.async_block_till_done()
     assert len(written) == 1
     assert_nothing_private(written)
+
+
+async def test_leaving_home_reminds_of_a_missed_delivery_at_a_counter(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    written: list[ServiceCall],
+) -> None:
+    """A missed delivery the carrier took to a counter waits there too: the
+    commonest pickup in Portugal, CTT's notice of a missed delivery.
+    """
+    hass.states.async_set(ALEX, "home")
+    await use(hass, ("away_pickup_reminder", {"person": ALEX, "phones": [PHONE]}))
+    read(engine, "msg:a#0", 5, eta=Eta(TODAY, TODAY))
+    read(
+        engine,
+        "msg:a-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    await hass.async_block_till_done()
+
+    hass.states.async_set(ALEX, "not_home")
+    await hass.async_block_till_done()
+    assert said(written) == [
+        "Waiting for pickup: Loja Exemplo at Loja CTT Avenidas Novas, until Fri 18"
+        " Dec (typical)."
+    ]
 
 
 async def test_leaving_home_with_nothing_waiting_says_nothing(

@@ -73,6 +73,16 @@ describe("placeParcel", () => {
     assert.deepEqual(placeParcel(future, ctx), { kind: "pickup", from: "2026-07-16", to: "2026-07-16" });
   });
 
+  test("shows a missed delivery waiting at a point as a pickup, never late", () => {
+    const parcel = makeParcel({
+      status: "attempted",
+      waiting: true,
+      status_time: "2026-07-13T09:00:00Z",
+      eta_start: "2026-07-13",
+    });
+    assert.deepEqual(placeParcel(parcel, ctx), { kind: "pickup", from: "2026-07-13", to: "2026-07-15" });
+  });
+
   test("puts attempted and exception parcels without an ETA on their status day", () => {
     for (const status of ["attempted", "exception"] as const) {
       const parcel = makeParcel({ status, status_time: "2026-07-15T09:00:00Z" });

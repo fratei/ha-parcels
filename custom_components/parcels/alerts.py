@@ -453,7 +453,11 @@ class AttentionAlerts:
             return
         with one_day():
             news, changed = attention_news(
-                engine.data.engine, engine.data.parcels.values(), now, engine.workdays
+                engine.data.engine,
+                engine.data.parcels.values(),
+                now,
+                engine.workdays,
+                seen_late=self._seen_late,
             )
         if changed:
             engine.async_schedule_save()

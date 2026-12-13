@@ -9,6 +9,7 @@ from typing import Any
 from homeassistant.util import dt as dt_util
 import pytest
 
+from custom_components.parcels.assist import spoken_answer
 from custom_components.parcels.const import ParcelStatus
 from custom_components.parcels.deliveries import (
     DAY_TODAY,
@@ -389,3 +390,58 @@ def test_a_pickup_says_its_typical_last_day() -> None:
     assert data["private_by_kind"] == {"expected": 1, "ready_for_pickup": 1}
     [line] = answer_json(found, items=False)["parcels"]
     assert (line["collect_by"], line["collect_by_typical"]) == (None, False)
+
+
+def test_a_missed_delivery_waiting_at_a_point_is_a_pickup() -> None:
+    """CTT's notice of a missed delivery, taken to a counter without a next
+    attempt: the parcel waits there, today and upcoming, with its point and
+    typical last day, and Assist says so. It isn't expected today any more.
+    A missed delivery with a next attempt is still to come.
+    """
+    missed = parcel(
+        "missed",
+        S.ATTEMPTED,
+        when=nov(16),
+        carrier="ctt",
+        merchant="Loja Exemplo",
+        pickup_point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    missed.events.insert(
+        0,
+        ParcelEvent(
+            time=nov(15),
+            source=Source.PARSER,
+            origin="o1",
+            status=S.IN_TRANSIT,
+            eta=on(TODAY),
+        ),
+    )
+    retry = parcel(
+        "retry",
+        S.ATTEMPTED,
+        when=nov(16, 12),
+        next_attempt=TODAY,
+        pickup_point="Loja Exemplo",
+    )
+    today = answer([missed, retry], SYSTEM_VIEWER, DAY_TODAY, NOW)
+    assert kinds(today) == [("retry", KIND_ATTEMPT), ("missed", KIND_PICKUP)]
+    assert spoken_answer(answer([missed], SYSTEM_VIEWER, DAY_TODAY, NOW), "en") == (
+        "Nothing is expected today. Waiting for pickup: Loja Exemplo at Loja CTT"
+        " Avenidas Novas."
+    )
+
+    upcoming = answer([missed], SYSTEM_VIEWER, DAY_UPCOMING, NOW)
+    [line] = answer_json(upcoming, items=False, workdays=Weekdays())["parcels"]
+    assert (
+        line["kind"],
+        line["status"],
+        line["pickup_point"],
+        line["collect_by"],
+        line["collect_by_typical"],
+    ) == (
+        "ready_for_pickup",
+        "attempted",
+        "Loja CTT Avenidas Novas, Rua Exemplo 1",
+        "2026-11-24",
+        True,
+    )

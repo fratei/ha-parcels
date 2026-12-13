@@ -7,8 +7,10 @@ blueprint:
 
 
     It never says item names, tracking numbers or codes. Private parcels are
-    only counted, and only those of the people you choose. Choose a
-    text-to-speech engine that speaks the digest's language.
+    only counted, and only those of the people you choose. With a language
+    chosen, the engine is asked to speak it: choose a text-to-speech engine
+    that has it. The phones get it first, so a speaker that fails never
+    keeps it from them.
   domain: automation
   author: Parcels
   homeassistant:
@@ -102,6 +104,7 @@ actions:
       person: !input people
     response_variable: found
   - variables:
+      language: !input language
       tts_engine: !input tts_engine
       speakers: !input speakers
       only_home: !input only_home
@@ -118,18 +121,6 @@ actions:
     value_template: "{{ arriving > 0 }}"
   - if:
       - condition: template
-        value_template: "{{ (speakers or []) | count > 0 and (tts_engine or '') | length > 0 }}"
-      - condition: template
-        value_template: "{{ not only_home or states('zone.home') | int(0) > 0 }}"
-    then:
-      - action: tts.speak
-        target:
-          entity_id: "{{ tts_engine }}"
-        data:
-          media_player_entity_id: "{{ speakers }}"
-          message: "{{ text }}"
-  - if:
-      - condition: template
         value_template: "{{ (phones or []) | count > 0 }}"
     then:
       - action: notify.send_message
@@ -138,3 +129,29 @@ actions:
         data:
           title: Parcels
           message: "{{ text }}"
+  - if:
+      - condition: template
+        value_template: "{{ (speakers or []) | count > 0 and (tts_engine or '') | length > 0 }}"
+      - condition: template
+        value_template: "{{ not only_home or states('zone.home') | int(0) > 0 }}"
+    then:
+      - if:
+          - condition: template
+            value_template: "{{ (language or '') | length > 0 }}"
+        then:
+          - action: tts.speak
+            continue_on_error: true
+            target:
+              entity_id: "{{ tts_engine }}"
+            data:
+              media_player_entity_id: "{{ speakers }}"
+              message: "{{ text }}"
+              language: "{{ language }}"
+        else:
+          - action: tts.speak
+            continue_on_error: true
+            target:
+              entity_id: "{{ tts_engine }}"
+            data:
+              media_player_entity_id: "{{ speakers }}"
+              message: "{{ text }}"

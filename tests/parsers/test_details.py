@@ -27,6 +27,7 @@ from custom_components.parcels.parsers.details import (
     find_left_at,
     tracker_details,
 )
+from custom_components.parcels.parsers.eta import add_business_days
 
 from .conftest import EMAIL_FIXTURES
 
@@ -271,6 +272,28 @@ def test_fixture_pickups_and_attempts(
                 assert shipment.next_attempt is None, name
     assert pickups >= 10
     assert attempts >= 3
+
+
+def test_working_days_skip_the_holidays_given(
+    tz: ZoneInfo,
+    verdict_for: Callable[..., SenderVerdict],
+    load_eml: Callable[..., MailMessage],
+) -> None:
+    """CTT's "durante 10 dias úteis" counts working days. From Tuesday 17
+    November 2026, Tuesday 1 December, a public holiday in Portugal, is
+    skipped: the last day is Wednesday 2. Without holidays, Monday to
+    Friday, as outside a parse.
+    """
+    message = load_eml("carriers/ctt_attempted_pt.eml")
+    verdict = verdict_for(message)
+    holidays = frozenset({date(2026, 12, 1), date(2026, 12, 8)})
+
+    [plain] = parse_message(message, verdict, tz).shipments
+    [counted] = parse_message(message, verdict, tz, holidays).shipments
+
+    assert plain.collect_by == date(2026, 12, 1)
+    assert counted.collect_by == date(2026, 12, 2)
+    assert add_business_days(date(2026, 11, 17), 10) == date(2026, 12, 1)
 
 
 def test_add_details_by_kind(tz: ZoneInfo) -> None:

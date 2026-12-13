@@ -1433,6 +1433,27 @@ describe("a parcel opened by its link", () => {
     }
   });
 
+  test("says someone else's private parcel in the week is private, without asking for it", async () => {
+    let asked = 0;
+    const host = opened(
+      normalizeSnapshot({ parcels: [{ id: "p9", status: "in_transit", private: true, restricted: true }] }),
+      new Error("This parcel is private to someone else."),
+    );
+    host.hass = {
+      callWS: async () => {
+        asked += 1;
+        throw new Error("This parcel is private to someone else.");
+      },
+    };
+    await host._load();
+    assert.equal(asked, 0);
+    const parcel = host.snapshot?.parcels[0] ?? null;
+    assert.ok(parcel);
+    const text = renderText(host._renderBody(parcel));
+    assert.match(text, /This parcel is private\./);
+    assert.doesNotMatch(text, /Try again|Couldn't load/);
+  });
+
   test("offers to try again after another error", async () => {
     const host = opened(null, new Error("Connection lost"));
     await host._load();

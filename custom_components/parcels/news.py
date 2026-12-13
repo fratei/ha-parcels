@@ -25,7 +25,7 @@ private parcel's shop.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -45,7 +45,7 @@ from .attention import (
 from .const import ParcelStatus
 from .customs import asks_payment, pay_by
 from .models import Parcel, ParcelState
-from .pickups import last_day
+from .pickups import last_day, waiting
 
 S = ParcelStatus
 
@@ -98,12 +98,14 @@ ATTENTION_KEY: Final = "attention_news"
 MAX_NAME: Final = 40
 MAX_POINT: Final = 60
 
+# What traces and the logbook show, after "Triggered by the …": a parcel
+# and its news, as one phrase.
 _WHAT: Final[dict[str, str]] = {
     TRIGGER_OUT_FOR_DELIVERY: "{name} out for delivery",
     TRIGGER_DELIVERED: "{name} delivered",
     TRIGGER_READY_FOR_PICKUP: "{name} ready for pickup",
-    TRIGGER_DELIVERY_DAY_CHANGED: "{name}'s delivery day changed",
-    TRIGGER_NEEDS_ATTENTION: "{name} needs attention ({reason})",
+    TRIGGER_DELIVERY_DAY_CHANGED: "{name} with a new delivery day",
+    TRIGGER_NEEDS_ATTENTION: "{name} needing attention ({reason})",
     TRIGGER_PAY_CUSTOMS: "{name} held at customs: payment asked",
 }
 
@@ -140,16 +142,18 @@ def _clean(value: str | None) -> str:
 def described(parcel: Parcel) -> str:
     """Return a parcel as a description names it, as "Amazon parcel".
 
-    Its shop, else its carrier; a private parcel, "A parcel".
+    Its shop, else its carrier; a private parcel, or one without either,
+    "parcel": Home Assistant writes "Triggered by the parcel out for
+    delivery".
     """
     state = parcel.state
     if parcel.private:
-        return "A parcel"
+        return "parcel"
     if shop := _clean(state.merchant):
         return f"{shop} parcel"
     if (carrier := _clean(state.carrier_name)) and state.carrier != "other":
         return f"{carrier} parcel"
-    return "A parcel"
+    return "parcel"
 
 
 def event_payload(parcel: Parcel) -> dict[str, Any]:
@@ -218,9 +222,13 @@ def status_news(
 ) -> list[News]:
     """Return the news of a status a parcel reached, as its event fires.
 
-    ``delivered``: its delivery is told (as ``parcels_delivered``).
+    ``delivered``: its delivery is told (as ``parcels_delivered``). A missed
+    delivery is a problem, and when the carrier took the parcel to a point
+    it names, without a next attempt, the parcel is ready for pickup there
+    too (see :func:`.pickups.waiting`).
     """
-    status = parcel.state.status
+    state = parcel.state
+    status = state.status
     if status is S.OUT_FOR_DELIVERY:
         return [News(TRIGGER_OUT_FOR_DELIVERY, parcel, trigger_payload(parcel))]
     if status is S.READY_FOR_PICKUP:
@@ -228,16 +236,20 @@ def status_news(
         return [News(TRIGGER_READY_FOR_PICKUP, parcel, payload)]
     if status is S.DELIVERED and delivered:
         return [News(TRIGGER_DELIVERED, parcel, trigger_payload(parcel))]
-    if is_problem(parcel.state):
-        return [
+    news: list[News] = []
+    if is_problem(state):
+        news.append(
             News(
                 TRIGGER_NEEDS_ATTENTION,
                 parcel,
                 trigger_payload(parcel, reason=REASON_PROBLEM),
                 REASON_PROBLEM,
             )
-        ]
-    return []
+        )
+    if status is S.ATTEMPTED and waiting(state):
+        payload = trigger_payload(parcel, **pickup_payload(parcel, workdays))
+        news.append(News(TRIGGER_READY_FOR_PICKUP, parcel, payload))
+    return news
 
 
 def customs_news(parcel: Parcel) -> News:
@@ -256,8 +268,14 @@ def customs_news(parcel: Parcel) -> News:
 
 
 def asked_at(state: ParcelState) -> datetime | None:
-    """Return when a parcel's customs hold began asking for payment, if it does."""
-    return state.customs_asked if asks_payment(state) else None
+    """Return when a parcel's customs request began, or last really changed.
+
+    Another amount, currency or last day to pay is a new request; a notice
+    that repeats it isn't (see ``ParcelState.customs_changed``).
+    """
+    if not asks_payment(state):
+        return None
+    return state.customs_changed or state.customs_asked
 
 
 def eta_news(parcel: Parcel, payload: dict[str, Any]) -> News:
@@ -287,17 +305,36 @@ def _told_keys(raw: Any) -> dict[str, list[str]]:
     }
 
 
+def _window_told(concern: Concern, known: set[str]) -> bool:
+    """Return True for a late parcel whose missed window that day was told.
+
+    "Was expected today between 14:00 and 16:00" told it the evening
+    before, as the alerts count it (see :func:`.alerts._told`).
+    """
+    if concern.reason != REASON_LATE or concern.expected is None:
+        return False
+    prefix = f"window:{concern.expected.isoformat()}:"
+    return any(key.startswith(prefix) for key in known)
+
+
 def attention_news(
     engine_data: dict[str, Any],
     parcels: Iterable[Parcel],
     now: datetime,
     workdays: WorkingDaysLike,
+    *,
+    seen_late: Callable[[str, Concern], bool] | None = None,
 ) -> tuple[list[News], bool]:
     """Return the parcels that newly need attention, and whether that changed.
 
     A concern whose key wasn't told, while it's fresh; the keys of each
     parcel's concerns are kept in ``engine_data``. The first time, on an
-    update to this release, the concerns there are only noted.
+    update to this release, the concerns there are only noted. What's news
+    is what an alert would tell, whether alerts are on or not: not what the
+    phones were told of already (``Concern.alert``), as a missed delivery's
+    notification tells it's late; not a window ``seen_late``, first seen
+    once it had ended; and not a parcel late on the day of a missed window
+    that was told.
     """
     first = ATTENTION_KEY not in engine_data
     told = _told_keys(engine_data.get(ATTENTION_KEY))
@@ -306,15 +343,26 @@ def attention_news(
     for parcel in parcels:
         if parcel.archived is not None:
             continue
-        if found_concerns := concerns(parcel, now, workdays):
-            current[parcel.id] = found_concerns
+        worthy = [
+            concern
+            for concern in concerns(parcel, now, workdays)
+            if concern.alert
+            and not (seen_late is not None and seen_late(parcel.id, concern))
+        ]
+        if worthy:
+            current[parcel.id] = worthy
             found[parcel.id] = parcel
     news: list[News] = []
     for parcel_id, items in current.items():
         known = set(told.get(parcel_id, ()))
         parcel = found[parcel_id]
         for concern in items:
-            if first or concern.key in known or not concern.fresh:
+            if (
+                first
+                or concern.key in known
+                or not concern.fresh
+                or _window_told(concern, known)
+            ):
                 continue
             reason = _REASON_NAMES[concern.reason]
             news.append(

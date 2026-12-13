@@ -462,6 +462,7 @@ describe("normalizeParcel", () => {
   test("reads a pickup's last day and a customs hold, and drops what it can't trust", () => {
     const parcel = normalizeParcel({
       id: "p1",
+      waiting: true,
       collect_by_typical: true,
       collect_soon: true,
       bring_id: true,
@@ -470,6 +471,8 @@ describe("normalizeParcel", () => {
       pay_url: "https://p1.appserver.ctt.pt/ProcessoAduaneiro/",
     });
     assert.ok(parcel);
+    assert.equal(parcel.waiting, true);
+    assert.equal(normalizeParcel({ id: "p1", waiting: "yes" })?.waiting, false);
     assert.equal(parcel.collect_by_typical, true);
     assert.equal(parcel.collect_soon, true);
     assert.equal(parcel.bring_id, true);

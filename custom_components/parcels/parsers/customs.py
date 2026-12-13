@@ -579,6 +579,8 @@ _STILL_DUE_VALUE_RE: Final = re.compile(
     r"|ontvangen)(?![a-z])"
 )
 # The sender or the seller pays, not you ("O vendedor paga o IVA"), folded.
+# Verb first, a negation may come between: "Die Einfuhrabgaben zahlt nicht
+# der Absender".
 _SELLER_PAYS_RE: Final = re.compile(
     r"(?<![a-z])(?:sender|shipper|seller|merchant|retailer|vendor|store|shop"
     r"|remetente|expedidor|vendedor|loja|comerciante|remitente|tienda|absender"
@@ -589,10 +591,40 @@ _SELLER_PAYS_RE: Final = re.compile(
     r"|betaalde)(?![a-z])"
     r"|(?<![a-z])(?:(?:los|las|lo|la|os|as|o|a|li|le|les) )?(?:paga|pagan|pagou"
     r"|pagara|abona|abonan|asume|asumen|assume|assumem|zahlt|ubernimmt|paie|paient"
-    r"|betaalt) (?:el|la|o|a|der|die|das|le|il|de) (?:sender|shipper|seller|merchant"
+    r"|betaalt) (?:(?:nicht|niet|nooit|nie|no|non|nao|pas|mai|nunca|jamais) )?"
+    r"(?:el|la|o|a|der|die|das|le|il|de) (?:sender|shipper|seller|merchant"
     r"|remetente|expedidor|vendedor|loja|comerciante|remitente|tienda|absender"
     r"|versender|verkaufer|handler|expediteur|vendeur|marchand|mittente|venditore"
     r"|afzender|verkoper|verzender|webshop)(?![a-z])"
+)
+# A negation, after the sender paying too ("zahlt der Absender nicht",
+# "betaalt de afzender nooit"), folded.
+_SELLER_NOT_RE: Final = re.compile(
+    r"(?<![a-z])(?:not|nao|no|nicht|pas|non|niet|never|nunca|nie|jamais|nooit|mai)"
+    r"(?![a-z])"
+)
+# A condition or a limit after the sender paying, folded: "Los aranceles los
+# paga el vendedor solo si lo indicó en el pedido", "I dazi li paga il
+# venditore solo se previsto dall'ordine", "…, salvo en pedidos de fuera de
+# la UE".
+_SELLER_IF_RE: Final = re.compile(
+    r"(?<![a-z])(?:if|unless|only|except|provided"
+    r"|(?<!que )(?<!che )(?<!nao )se|apenas|somente|salvo|exceto|caso|desde que"
+    r"|a menos que"
+    r"|si|solo|solamente|unicamente|excepto|siempre que"
+    r"|wenn|falls|sofern|nur|ausser|es sei denn"
+    r"|seulement|uniquement|sauf|a moins|pourvu"
+    r"|soltanto|purche|tranne|qualora|a meno che"
+    r"|als (?:u|de|het|je|uw)|indien|tenzij|alleen|mits|behalve)(?![a-z])"
+)
+# Where what's said of the sender paying ends, folded: "and" for a
+# condition ("…, y si tiene dudas, llámenos"), and also its clause's
+# punctuation, "but" and "or" for a negation ("Der Absender zahlt die
+# Abgaben, nicht Sie", "…und nicht Sie").
+_SELLER_AND_RE: Final = re.compile(r"(?<![a-z])(?:and|y|e|und|et|ed)(?![a-z])")
+_SELLER_CUT_RE: Final = re.compile(
+    r"[,;:]|(?<![a-z])(?:but|or|ou|oder|ma|maar|mas|pero|aber|mais|sondern|sino)"
+    r"(?![a-z])"
 )
 # Another parcel or order than the one held, folded.
 _OTHER_PARCEL_RE: Final = re.compile(
@@ -1210,26 +1242,58 @@ def _nothing(part: str) -> bool:
     return duties_paid(folded)
 
 
+def _seller_pays_plainly(text: str, match: re.Match[str]) -> bool:
+    """Return True when the sender paying at ``match`` is said plainly.
+
+    Not negated, before it, in it or after it in its clause ("Los aranceles
+    no los paga el vendedor", "Die Einfuhrabgaben zahlt nicht der Absender",
+    "De invoerrechten betaalt de afzender niet"), not under a condition or
+    a limit before or after it ("Si no los paga el vendedor, …", "…solo si
+    lo indicó en el pedido") and not asked ("¿Los aranceles los paga el
+    vendedor?").
+    """
+    begin = max(
+        (m.end() for m in _CLAUSE_END_RE.finditer(text, 0, match.start())), default=0
+    )
+    end = _CLAUSE_END_RE.search(text, match.end())
+    stop = end.start() if end is not None else len(text)
+    if (and_ := _SELLER_AND_RE.search(text, match.end(), stop)) is not None:
+        stop = and_.start()
+    cut = _SELLER_CUT_RE.search(text, match.end(), stop)
+    return not (
+        _negated_before(text, match.start())
+        or _SELLER_NOT_RE.search(match.group(0))
+        or _SELLER_NOT_RE.search(text, match.end(), cut.start() if cut else stop)
+        or _LATER_RE.search(text, begin, match.start())
+        or _SELLER_IF_RE.search(text, match.end(), stop)
+        or (end is not None and end.group(0) == "?")
+        or "\u00bf" in text[begin : match.start()]
+    )
+
+
+def _seller_may_not_pay(folded: str) -> bool:
+    """Return True when a folded sentence says the sender may not pay.
+
+    The sender paying, said negated, under a condition or asked (see
+    ``_seller_pays_plainly``): it asks, whatever its verb ("zahlt", "betaalt").
+    """
+    text = _LABELS_RE.sub(" ", folded)
+    return any(
+        not _seller_pays_plainly(text, match)
+        for match in _SELLER_PAYS_RE.finditer(text)
+    )
+
+
 def _without_labels(folded: str) -> str:
     """Return a folded text without its labels of amounts, nor the sender paying.
 
-    Not when it says the sender doesn't pay, or may: "Los aranceles no los
-    paga el vendedor", "Si no los paga el vendedor, deberá abonarlos usted".
+    Only the sender paying said plainly goes (see ``_seller_pays_plainly``).
     """
     text = _LABELS_RE.sub(" ", folded)
-
-    def seller_pays(match: re.Match[str]) -> str:
-        begin = max(
-            (m.end() for m in _CLAUSE_END_RE.finditer(text, 0, match.start())),
-            default=0,
-        )
-        if _negated_before(text, match.start()) or _LATER_RE.search(
-            text, begin, match.start()
-        ):
-            return match.group(0)
-        return " "
-
-    return _SELLER_PAYS_RE.sub(seller_pays, text)
+    return _SELLER_PAYS_RE.sub(
+        lambda match: " " if _seller_pays_plainly(text, match) else match.group(0),
+        text,
+    )
 
 
 def _clause_asks(clause: str) -> bool:
@@ -1249,11 +1313,13 @@ def _asks(part: str) -> bool:
 
     One of its clauses asks: a receipt or nothing due in one doesn't keep
     another from asking ("…, but customs duties of EUR 3.00 must be paid",
-    "…, please pay the import VAT"). Duties not paid yet ask too. A label
-    of what's due with its amount isn't a request of its own, nor is a
-    label of how one pays, the sender paying, cash on delivery, or duties
-    that may apply ("We will contact you if duties are due"). In doubt, it
-    asks.
+    "…, please pay the import VAT"). Duties not paid yet ask too, and so
+    does the sender paying said negated, under a condition or asked ("Die
+    Einfuhrabgaben zahlt der Absender nicht", "…solo si lo indicó en el
+    pedido", "¿Los aranceles los paga el vendedor?"). A label of what's due
+    with its amount isn't a request of its own, nor is a label of how one
+    pays, the sender paying said plainly, cash on delivery, or duties that
+    may apply ("We will contact you if duties are due"). In doubt, it asks.
     """
     folded = fold(part)
     if _label_says(folded) is not None:
@@ -1263,7 +1329,11 @@ def _asks(part: str) -> bool:
         _MAY_APPLY_RE.search(plain) and not _DIGIT_RE.search(plain)
     ):
         return False
-    if _UNPAID_RE.search(folded) or _unpaid_after(folded, 0):
+    if (
+        _UNPAID_RE.search(folded)
+        or _unpaid_after(folded, 0)
+        or _seller_may_not_pay(folded)
+    ):
         return True
     if not _PAY_RE.search(plain) and not _duties_owed(folded):
         return False

@@ -71,7 +71,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import tzinfo
+from datetime import date, tzinfo
 import logging
 import re
 
@@ -93,6 +93,7 @@ from .base import MailMessage, ParseResult, SenderVerdict
 from .carriers._common import NOTE_KINDS_DIFFER, NOTE_PAYMENT_REQUEST
 from .codes import strip_codes
 from .details import add_details
+from .eta import days_off
 from .lang import fold
 from .return_window import add_return_window
 
@@ -143,7 +144,10 @@ _BARE_NUMBER_RE = re.compile(
 
 
 def parse_message(
-    message: MailMessage, verdict: SenderVerdict, tz: tzinfo
+    message: MailMessage,
+    verdict: SenderVerdict,
+    tz: tzinfo,
+    holidays: frozenset[date] = frozenset(),
 ) -> ParseResult:
     """Parse an e-mail with the best matching parser. Never raises.
 
@@ -151,18 +155,24 @@ def parse_message(
     ``NOT_PARCEL`` / ``UNKNOWN`` with the ``known_sender_unparsed`` note
     when it can't read the e-mail), the generic parser's result for other
     senders, and an empty ``UNKNOWN`` result when no parser applies.
+    Business days ("durante 10 dias úteis") skip ``holidays`` too.
     """
-    try:
-        result = _dispatch(message, verdict, tz)
-    except Exception as exc:
-        _LOGGER.debug("Parser dispatch failed: %s", type(exc).__name__)
-        return ParseResult(parser=PARSER_NONE, kind=MailKind.UNKNOWN, confidence=0.0)
-    result = _points_without_codes(
-        add_details(_gate(sort_returns(result, message, tz), message, tz), message, tz)
-    )
-    if result.parser in carriers.CARRIER_PARSERS:
-        return result
-    return add_return_window(result, message, tz)
+    with days_off(holidays):
+        try:
+            result = _dispatch(message, verdict, tz)
+        except Exception as exc:
+            _LOGGER.debug("Parser dispatch failed: %s", type(exc).__name__)
+            return ParseResult(
+                parser=PARSER_NONE, kind=MailKind.UNKNOWN, confidence=0.0
+            )
+        result = _points_without_codes(
+            add_details(
+                _gate(sort_returns(result, message, tz), message, tz), message, tz
+            )
+        )
+        if result.parser in carriers.CARRIER_PARSERS:
+            return result
+        return add_return_window(result, message, tz)
 
 
 def _points_without_codes(result: ParseResult) -> ParseResult:

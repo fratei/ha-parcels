@@ -1164,13 +1164,66 @@ def test_you_paying_them_asks() -> None:
         ("es", "Si no los paga el vendedor, deberá abonarlos usted."),
         ("it", "I dazi doganali non li paga il venditore."),
         ("pt", "Os direitos não os paga o vendedor."),
+        # Negated after the verb, in German and Dutch.
+        ("de", "Die Einfuhrabgaben zahlt der Absender nicht."),
+        ("de", "Die Einfuhrabgaben zahlt nicht der Absender, sondern Sie."),
+        (
+            "de",
+            "Zahlt der Absender die Abgaben nicht, werden sie Ihnen in Rechnung gestellt.",
+        ),
+        ("de", "Der Absender zahlt die anfallenden Einfuhrabgaben nicht."),
+        ("nl", "De invoerrechten betaalt de afzender niet."),
+        ("nl", "De invoerrechten betaalt de afzender nooit."),
+        # Under a condition or a limit, or asked.
+        ("es", "Los aranceles los paga el vendedor solo si lo indicó en el pedido."),
+        ("it", "I dazi li paga il venditore solo se previsto dall'ordine."),
+        ("it", "I dazi li paga il venditore, ma solo se previsto dall'ordine."),
+        (
+            "es",
+            "Los aranceles los paga el vendedor, salvo en pedidos de fuera de la UE.",
+        ),
+        ("en", "The seller pays the import duties only for orders within the EU."),
+        (
+            "de",
+            "Die Einfuhrabgaben zahlt der Absender nur, wenn Sie DDP gewählt haben.",
+        ),
+        (
+            "nl",
+            "De invoerrechten betaalt de afzender alleen als u dat bij de bestelling koos.",
+        ),
+        ("es", "¿Los aranceles los paga el vendedor?"),
+        ("de", "Zahlt der Absender die Einfuhrabgaben?"),
     ],
 )
 def test_the_seller_not_paying_them_asks(lang: str, text: str) -> None:
-    """The seller not paying them, said verb first, or only maybe: it asks."""
+    """The seller paying them, said negated before or after, under a
+    condition or a limit, or asked, isn't nothing due: it asks, whatever
+    its verb.
+    """
     customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl")
     assert customs is not None
     assert customs.payment
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("de", "Die Einfuhrabgaben zahlt der Absender, nicht Sie."),
+        ("de", "Die Einfuhrabgaben zahlt der Absender und nicht Sie."),
+        ("es", "Los aranceles los paga el vendedor, no usted."),
+        ("es", "Los aranceles los paga el vendedor, y si tiene dudas, llámenos."),
+        ("nl", "De invoerrechten betaalt de afzender, niet u."),
+        ("pt", "O vendedor paga os impostos que se apliquem à encomenda."),
+    ],
+)
+def test_the_seller_paying_them_not_you_asks_nothing(lang: str, text: str) -> None:
+    """ "Not you" after the seller paying them, a condition about something
+    else, or a reflexive "se", is still the seller paying them: nothing
+    asked.
+    """
+    customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl")
+    assert customs is not None
+    assert not customs.payment
 
 
 @pytest.mark.parametrize(
@@ -2685,27 +2738,20 @@ def test_a_past_day_beats_a_time_window(line: str, subject: str) -> None:
     "line",
     [
         "Parcel {n}\nDelivered by DPD today and signed for by Alex.",
-        "Parcel {n}\nDelivered by DPD today to your neighbour at no. 12.",
         "Parcel {n}\nDelivered by DPD on Monday and signed for by Alex.",
         "Parcel {n}\nDelivered by DPD on Monday, left with your neighbour at no. 12.",
         "Parcel {n}\nDelivered by DPD on Monday, received by Alex.",
-        "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.",
         "Encomenda {n}\nEntregue pela DPD hoje, assinado por Alex.",
         "Encomenda {n}\nEntregue pela DPD na segunda-feira ao seu vizinho do n.º 12.",
         "Encomenda {n}\nEntregue pela DPD na segunda-feira, recebida por Alex.",
-        "Envío {n}\nEntregado por SEUR hoy a tu vecino del n.º 12.",
         "Envío {n}\nEntregado por SEUR hoy, firmado por Alex.",
         "Envío {n}\nEntregado por SEUR el lunes a tu vecino del n.º 12.",
         "Envío {n}\nEntregado por SEUR el lunes, firmado por Alex.",
-        "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.",
         "Sendung {n}\nZugestellt von DPD am Montag bei Ihrem Nachbarn.",
         "Sendung {n}\nZugestellt von DPD am Montag, entgegengenommen von Alex.",
-        "Votre colis livré par DPD aujourd'hui chez votre voisin. Colis {n}.",
         "Votre colis livré par DPD lundi, signé par Alex. Colis {n}.",
-        "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.",
         "Spedizione {n}\nConsegnato da DPD lunedì al tuo vicino.",
         "Spedizione {n}\nConsegnato da DPD lunedì, firmato da Alex.",
-        "Pakket {n}\nBezorgd door DPD vandaag bij de buren.",
         "Pakket {n}\nBezorgd door DPD op maandag bij de buren.",
         "Pakket {n}\nBezorgd door DPD op maandag, ontvangen door Alex.",
         "Parcel {n}\nDelivered by DPD today and signed for by Alex.\n\nTrack all your"
@@ -2720,23 +2766,17 @@ def test_a_past_day_beats_a_time_window(line: str, subject: str) -> None:
         " 12.\n\nNext time, choose a safe place in the app.",
         "Parcel {n}\nDelivered by DPD on Monday, received by Alex.\n\nQuestions?"
         " We'll be happy to help.",
-        "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.\n\nAcompanhe"
-        " as suas próximas encomendas na app DPD.",
-        "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.\n\nWir werden Sie"
-        " über künftige Sendungen informieren.",
         "Envío {n}\nEntregado por SEUR hoy, firmado por Alex.\n\nTe avisaremos de tus"
         " próximos envíos.",
-        "Pakket {n}\nBezorgd door DPD vandaag bij de buren.\n\nJe volgende pakket"
-        " wordt ook door DPD bezorgd.",
-        "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.\n\nSegui le tue"
-        " spedizioni in arrivo nell'app DPD.",
     ],
 )
 @pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
 def test_who_took_it_keeps_a_bare_participle_delivered(line: str, subject: str) -> None:
-    """Someone who signed for it, received it or had it left with them, or the
-    user's neighbour, in the delivered sentence, tell it came, as a past
-    auxiliary does: today and a weekday without a time stay a delivery.
+    """Someone who signed for it, received it or had it left with them, in the
+    delivered sentence, tell it came, as a past auxiliary does, and so does
+    the user's neighbour on a weekday: today and a weekday without a time
+    stay a delivery. A neighbour today may be one to come (see
+    test_a_neighbour_today_waits_for_review).
 
     In every language, under a subject that says it's on its way too, and
     next to everyday lines about other parcels, the app or help. The e-mail
@@ -2746,27 +2786,6 @@ def test_who_took_it_keeps_a_bare_participle_delivered(line: str, subject: str) 
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.DELIVERED
-    assert all(shipment.eta is None for shipment in result.shipments)
-
-
-@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
-def test_a_french_delivery_to_a_neighbour_is_not_out_for_delivery(
-    subject: str,
-) -> None:
-    """ "Livré par DPD aujourd'hui chez votre voisin" left with the neighbour:
-    today isn't a delivery to come.
-
-    Without "colis" or "a été", "livré" alone tells no delivery, as before.
-    The e-mail is Thursday 10 December's.
-    """
-    message = _dhl_notice(
-        f"Colis {INTERNATIONAL}\nLivré par DPD aujourd'hui chez votre voisin.",
-        subject,
-        day=10,
-    )
-    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
-    assert result is not None
-    assert result.kind is not MailKind.OUT_FOR_DELIVERY
     assert all(shipment.eta is None for shipment in result.shipments)
 
 
@@ -3600,6 +3619,34 @@ _ON_ITS_WAY = "Your parcel is on its way"
             "Pakket {n}\nBezorgd door DPD vandaag, achtergelaten bij de voordeur.",
             _ON_ITS_WAY,
         ),
+        # A proof told as there already, in every language.
+        (
+            "Envío {n}\nEntregado por SEUR hoy. Adjuntamos la foto de la entrega.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute. Das Zustellfoto finden Sie im"
+            " Anhang.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Colis {n}\nLivré par DPD aujourd'hui. Photo de livraison jointe.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi. In allegato la foto della"
+            " consegna.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag. De bezorgfoto staat in de bijlage.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today. See the photo proof of delivery in the"
+            " app.",
+            _ON_ITS_WAY,
+        ),
         # Portuguese "o" is "the" and English "of" a preposition, not "or".
         (
             "Encomenda {n}\nEntregue pela DPD hoje com o comprovativo de entrega.",
@@ -3688,6 +3735,55 @@ def test_a_handover_today_read_as_to_come_waits_for_review(
             _ON_ITS_WAY,
             MailKind.OUT_FOR_DELIVERY,
         ),
+        # A proof promised, a forecast's, in every language.
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje. Receberá o comprovativo de entrega"
+            " por e-mail.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Envío {n}\nEntregado por SEUR hoy. Recibirás la foto de la entrega por"
+            " e-mail.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute. Sie erhalten ein Zustellfoto per"
+            " E-Mail.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Colis {n}\nLivré par DPD aujourd'hui. Vous recevrez la photo de livraison"
+            " par e-mail.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi. Riceverai la foto della consegna"
+            " via e-mail.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag. Je ontvangt een bezorgfoto per"
+            " e-mail.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today. Photo proof of delivery available in"
+            " the app after delivery.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        # A neighbour today under a delivered subject.
+        (
+            "Parcel {n}\nDelivered by DPD today to your neighbour.",
+            "Your parcel has been delivered",
+            MailKind.DELIVERED,
+        ),
     ],
 )
 def test_a_handover_today_waits_for_review_only_when_in_doubt(
@@ -3703,6 +3799,51 @@ def test_a_handover_today_waits_for_review_only_when_in_doubt(
     assert result is not None
     assert result.kind is kind
     assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Parcel {n}\nDelivered by DPD today to your neighbour.",
+        "Parcel {n}\nDelivered by DPD today to your neighbour at no. 12.",
+        "Parcel {n}\nDelivered by DPD today, left with your neighbour at no. 12.",
+        "Parcel {n}\nDelivered by DPD today and signed for by your neighbour.",
+        "Encomenda {n}\nEntregue pela DPD hoje ao vizinho.",
+        "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.",
+        "Encomenda {n}\nEntregue pela DPD hoje ao seu vizinho do n.º 12.\n\nAcompanhe"
+        " as suas próximas encomendas na app DPD.",
+        "Envío {n}\nEntregado por SEUR hoy a su vecino.",
+        "Envío {n}\nEntregado por SEUR hoy a tu vecino del n.º 12.",
+        "Sendung {n}\nZugestellt von DPD heute beim Nachbarn.",
+        "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.",
+        "Sendung {n}\nZugestellt von DPD heute bei Ihrem Nachbarn.\n\nWir werden Sie"
+        " über künftige Sendungen informieren.",
+        "Colis {n}\nLivré par DPD aujourd'hui chez votre voisin.",
+        "Votre colis livré par DPD aujourd'hui chez votre voisin. Colis {n}.",
+        "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.",
+        "Spedizione {n}\nConsegnato da DPD oggi al tuo vicino.\n\nSegui le tue"
+        " spedizioni in arrivo nell'app DPD.",
+        "Pakket {n}\nBezorgd door DPD vandaag bij de buren.",
+        "Pakket {n}\nBezorgd door DPD vandaag bij de buren.\n\nJe volgende pakket"
+        " wordt ook door DPD bezorgd.",
+    ],
+)
+@pytest.mark.parametrize("subject", ["Your parcel is on its way", "Update"])
+def test_a_neighbour_today_waits_for_review(line: str, subject: str) -> None:
+    """A delivery today to the user's neighbour, or left with them, without
+    a time, may be one to come: under a subject that doesn't say delivered,
+    it waits in Needs review, neither delivered nor out for delivery on its
+    own, in every language. A signer named, or a weekday, still tells a
+    delivery (see test_who_took_it_keeps_a_bare_participle_delivered), and
+    a delivered subject still decides.
+
+    The e-mail is Thursday 10 December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL), subject, day=10)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    assert result.confidence < CONFIDENCE_APPLY
 
 
 @pytest.mark.parametrize(

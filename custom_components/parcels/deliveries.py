@@ -32,7 +32,7 @@ from .models import (
     time_to_str,
 )
 from .parsers.base import Eta
-from .pickups import LastDay, WorkingDaysLike, last_day
+from .pickups import LastDay, WorkingDaysLike, last_day, waiting
 from .summary import carrier_label, parcel_title
 from .views import Viewer, shipment_groups
 
@@ -95,9 +95,11 @@ def arrival(state: ParcelState, day: date, today: date) -> Arrival | None:
 
     Out for delivery since today, it arrives today. After a missed
     delivery, on its next attempt, unless a source gave a later day since.
-    Else on the last day of its estimate.
+    Else on the last day of its estimate. A parcel waiting at a pickup
+    point doesn't arrive, also after a missed delivery (see
+    :func:`.pickups.waiting`).
     """
-    if state.status in TERMINAL_STATUSES or state.status is S.READY_FOR_PICKUP:
+    if state.status in TERMINAL_STATUSES or waiting(state):
         return None
     status_day = _status_day(state)
     eta = state.eta
@@ -186,7 +188,7 @@ def _line(parcel: Parcel, ask: str, today: date, now: datetime) -> Line | None:
             return Line(parcel, found.kind, day, start, end)
         if ask == DAY_TODAY and _delivered_on(state, today):
             return Line(parcel, KIND_DELIVERED, today)
-        if ask == DAY_TODAY and state.status is S.READY_FOR_PICKUP:
+        if ask == DAY_TODAY and waiting(state):
             return Line(parcel, KIND_PICKUP)
         return None
     if ask == OUT_NOW:
@@ -198,7 +200,7 @@ def _line(parcel: Parcel, ask: str, today: date, now: datetime) -> Line | None:
     # Upcoming: every parcel still to come, or waiting for pickup.
     if state.status not in ACTIVE_STATUSES:
         return None
-    if state.status is S.READY_FOR_PICKUP:
+    if waiting(state):
         return Line(parcel, KIND_PICKUP)
     for day in (today, today + timedelta(days=1)):
         if (found := arrival(state, day, today)) is not None:

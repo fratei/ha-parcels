@@ -13,7 +13,7 @@
 import { addDays, compareYmd, localDateOf } from "./dates.ts";
 import { shipmentBoxes, type ShipmentBox } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
-import { etaRange, isActiveParcel } from "./parcels.ts";
+import { etaRange, isActiveParcel, isWaiting } from "./parcels.ts";
 import { placeParcel, type Placement } from "./placement.ts";
 import { returnTitle } from "./returns.ts";
 import type { CustomerReturn, Parcel, Snapshot } from "./types.ts";
@@ -70,10 +70,10 @@ function compareBoxes(a: TodayBox, b: TodayBox): number {
 /**
  * When a parcel still to come is expected, by a day after today: its next
  * attempt after a missed delivery, unless a later day came since, else the
- * last of the days it's expected.
+ * last of the days it's expected. A parcel waiting at a pickup point isn't.
  */
 function expected(parcel: Parcel, today: string, timeZone: string): NextDelivery | null {
-  if (!isActiveParcel(parcel) || parcel.status === "ready_for_pickup") {
+  if (!isActiveParcel(parcel) || isWaiting(parcel)) {
     return null;
   }
   const eta = etaRange(parcel);

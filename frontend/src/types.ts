@@ -206,6 +206,11 @@ export interface Parcel {
   /** The day of the next attempt ("YYYY-MM-DD"), after a missed one. */
   next_attempt: string | null;
   /**
+   * It waits at a pickup point: ready for pickup, or taken to one after a
+   * missed delivery, without a next attempt.
+   */
+  waiting: boolean;
+  /**
    * The last day to collect it at its pickup point ("YYYY-MM-DD"), while it
    * waits there or after a missed attempt; null when not known or restricted.
    */

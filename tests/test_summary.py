@@ -37,6 +37,7 @@ from custom_components.parcels.summary import (
     parcel_title,
     pickup_deadline,
     placement,
+    ready_for_pickup,
     return_attributes,
     returns_waiting,
     window_bounds,
@@ -110,6 +111,41 @@ def test_finished_or_waiting_parcels_are_not_arriving(status: ParcelStatus) -> N
 
     assert parcel.state.eta == Eta(TODAY, TODAY)
     assert not arriving_today(parcel.state, TODAY)
+
+
+def test_a_missed_delivery_waiting_at_a_point_waits() -> None:
+    """Taken to a point after a missed delivery, without a next attempt, a
+    parcel waits for pickup there, as one ready for pickup does: not in
+    transit, arriving or expected, and in the calendar from its day to
+    today. With a next attempt, it's still on its way.
+    """
+    missed = build(
+        step(S.IN_TRANSIT, nov(15), Eta(TODAY, TODAY)),
+        step(S.ATTEMPTED, nov(17, 10)),
+        merchant="Loja Exemplo",
+        carrier="ctt",
+        pickup_point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    state = missed.state
+    assert ready_for_pickup(state)
+    assert not in_transit(state)
+    assert not arriving_today(state, TODAY)
+    assert next_delivery([missed], TODAY) is None
+    assert placement(missed, day(19)) == Placement(KIND_PICKUP, TODAY, day(19))
+
+    retry = build(
+        step(S.IN_TRANSIT, nov(15), Eta(TODAY, TODAY)),
+        ParcelEvent(
+            time=nov(17, 10),
+            source=Source.PARSER,
+            origin="o1",
+            status=S.ATTEMPTED,
+            next_attempt=day(18),
+        ),
+        pickup_point="Loja CTT Avenidas Novas",
+    )
+    assert in_transit(retry.state)
+    assert not ready_for_pickup(retry.state)
 
 
 def test_out_for_delivery_since_today_is_arriving() -> None:

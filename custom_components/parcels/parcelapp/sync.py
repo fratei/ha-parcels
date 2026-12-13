@@ -101,6 +101,7 @@ from ..models import (
 )
 from ..parsers.base import Eta, shipment_base
 from ..parsers.details import tracker_details
+from ..parsers.eta import days_off
 from ..parsers.tracking import normalize_tracking_number, validate_tracking_number
 from ..quiet import is_quiet
 from ..seventeentrack import add_order, clip_text, refine_status
@@ -1552,9 +1553,10 @@ class ParcelAppSync:
         base_state = base.state if base is not None else None
         expected = parse_expected(delivery, tz)
         history = self._history(record, delivery, now, tz)
-        events = _history_events(
-            history, _known_times(base, base_state, expected, tz), now, tz
-        )
+        with days_off(self.engine.workdays.holidays):
+            events = _history_events(
+                history, _known_times(base, base_state, expected, tz), now, tz
+            )
         if (eta := self._eta(record, expected, base, base_state, now)) is not None:
             events.append(eta)
         code = record.get("code")

@@ -72,6 +72,7 @@ from ..tracking import (
 from ._phrases import (
     ADDRESS_LABELS,
     ADVERB_ABBREVIATIONS_DOT,
+    AFTER_DELIVERY_PHRASES,
     AGENT_PARTICIPLES,
     ARRIVED_WORDS,
     AT_DELIVERY_PHRASES,
@@ -137,6 +138,7 @@ from ._phrases import (
     NEGATION_WORDS,
     NEIGHBOUR_OR_WORDS,
     NEIGHBOUR_PHRASES,
+    NEIGHBOUR_WORDS,
     NEXT_TIME_PHRASES,
     NOT_ETA_WORDS,
     NOT_EVENT_WORDS,
@@ -173,6 +175,7 @@ from ._phrases import (
     POINT_NAME_WORDS,
     POINT_UNIT_WORDS,
     PROMO_WORDS,
+    PROOF_THERE_PHRASES,
     QUESTION_OPENERS,
     REWARD_OWNERS,
     REWARD_PAIRS,
@@ -1630,7 +1633,14 @@ _QUOTED_RE = re.compile(
 
 
 def _handed_to_user(
-    s: str, text: str, start: int, end: int, lang: str | None, *, hints: bool = False
+    s: str,
+    text: str,
+    start: int,
+    end: int,
+    lang: str | None,
+    *,
+    hints: bool = False,
+    neighbours: bool = True,
 ) -> bool:
     """Return True when the rest of a delivery's sentence tells who took it.
 
@@ -1650,10 +1660,12 @@ def _handed_to_user(
     "signed for by an adult only". Nor in quoted words, a note's or an
     instruction's: 'with your note "leave with the neighbour at no. 5"'. A
     place it was left at may be a pickup point or a safe place to come, and
-    a service's name is no one: "Royal Mail Signed For". With ``hints``, a
-    signer who is a role, a safe place and a photo count too, as signs that
-    it may have come: "signed for by Alex, the recipient", "Delivered by DPD
-    today to your safe place" (see ``_handover_doubted``).
+    a service's name is no one: "Royal Mail Signed For". Without
+    ``neighbours``, a neighbour is no one either: "…, left with your
+    neighbour", "signed for by your neighbour". With ``hints``, a signer who
+    is a role, a safe place and a photo count too, as signs that it may have
+    come: "signed for by Alex, the recipient", "Delivered by DPD today to
+    your safe place" (see ``_handover_doubted``).
     """
     stop = end
     # "at no. 12 or …": a number after the full stop goes on with the sentence.
@@ -1697,6 +1709,10 @@ def _handed_to_user(
             and not _negated(before)
             and not handover.search(s, found.end(), stop)
             and not any(low <= found.start() < high for low, high in quoted)
+            and (
+                neighbours
+                or not phrase_regex(NEIGHBOUR_WORDS).search(s, found.end(), stop)
+            )
         ):
             return True
     part = _PART_END_RE.search(s, start, end)
@@ -1705,7 +1721,7 @@ def _handed_to_user(
     ):
         before = _tokens_before(s, start, found.start())
         after = _NEXT_WORD_RE.match(s, found.end())
-        if not (
+        if neighbours and not (
             _negated(before)
             or any(token in HANDOVER_OR_WORDS for token in before[-2:])
             or (after is not None and after.group(1) in HANDOVER_OR_WORDS)
@@ -1729,8 +1745,13 @@ def _handed_to_user(
 def _proof_next(s: str, text: str, end: int, lang: str | None) -> bool:
     """Return True when the sentence after ``end`` names a proof of delivery.
 
-    "Delivered by DPD today. Photo proof of delivery attached.": told as
-    one that came, not asked, under a condition, negated or to come.
+    One told as there already: "Delivered by DPD today. Photo proof of
+    delivery attached.", "… Adjuntamos la foto de la entrega.", "… Das
+    Zustellfoto finden Sie im Anhang." Not one asked, under a condition,
+    negated, to come or promised, a forecast's: "You'll receive photo proof
+    of delivery", "Receberá o comprovativo de entrega por e-mail", "Sie
+    erhalten ein Zustellfoto per E-Mail", "Photo proof of delivery available
+    in the app after delivery".
     """
     start = end + 1
     if start >= len(s) or s[end] == "?":
@@ -1743,6 +1764,8 @@ def _proof_next(s: str, text: str, end: int, lang: str | None) -> bool:
             token in FUTURE_WORDS or token.endswith("'ll")
             for token in _TOKEN_RE.findall(s, start, stop)
         )
+        or not phrase_regex(PROOF_THERE_PHRASES).search(s, start, stop)
+        or phrase_regex(AFTER_DELIVERY_PHRASES).search(s, start, stop)
     ):
         return False
     return any(
@@ -1761,9 +1784,10 @@ def _handover_doubted(doc: _Doc) -> bool:
     proof of delivery: "Delivered by DPD today and signed for by Alex" in an
     e-mail that gives a time window or a delivery tomorrow, "Delivered by
     DPD today to your safe place", "Delivered by DPD today, left at the
-    door", "Delivered by DPD today. Photo proof of delivery attached." It may
-    well have come: the reading waits for the user, neither a delivery nor
-    a delivery under way that applies on its own.
+    door", "Delivered by DPD today to your neighbour", "Delivered by DPD
+    today. Photo proof of delivery attached." It may well have come: the
+    reading waits for the user, neither a delivery nor a delivery under way
+    that applies on its own.
     """
     s, text, lang = doc.folded, doc.text, doc.language
     for match, clause_start, clause_end in _agent_participles(s, text, lang):
@@ -1856,7 +1880,9 @@ def _expected_delivery(
     a delivery to come, a time window anywhere or, with ``others``, another
     delivery to come included (see ``_handed_to_user`` and
     ``_coming_besides``): "Delivered by DPD today and signed for by Alex",
-    "Delivered by DPD on Monday, left with your neighbour".
+    "Delivered by DPD on Monday, left with your neighbour". A neighbour
+    doesn't, today: "Delivered by DPD today to your neighbour" may be one to
+    come, and waits for the user (see ``_handover_doubted``).
     """
     if _due_by(s, match.end, today):
         return True
@@ -1878,10 +1904,13 @@ def _expected_delivery(
     ):
         return True
     bare = not (done or timed)
+    told_today = phrase_regex(TODAY).search(s, match.end, clause_end) is not None
     handed = (
         bare
         and not (cue or above)
-        and _handed_to_user(s, text, match.end, clause_end, lang)
+        and _handed_to_user(
+            s, text, match.end, clause_end, lang, neighbours=not told_today
+        )
         and not _coming_besides(s, text, match, lang, today, others=others)
     )
     past = (

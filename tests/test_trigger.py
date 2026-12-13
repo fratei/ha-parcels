@@ -180,7 +180,7 @@ async def test_each_status_trigger_runs_on_its_news(
     assert run["status"] == status
     if trigger == "needs_attention":
         assert run["reason"] == "problem"
-        assert run["description"] == "Loja Exemplo parcel needs attention (problem)"
+        assert run["description"] == "Loja Exemplo parcel needing attention (problem)"
 
 
 async def test_ready_for_pickup_says_where_and_until_when(
@@ -294,6 +294,33 @@ async def test_a_customs_hold_asks_once_per_request(
     ] == []
 
 
+async def test_a_customs_request_asks_again_when_it_changes(
+    hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
+) -> None:
+    """Another amount or last day to pay is a new request: pay_customs runs
+    again. A notice that repeats it, or says less, runs nothing.
+    """
+    await automation(hass, "pay_customs")
+    read(engine, "msg:shipped#0", 9)
+    first = CustomsDue(
+        payment=True, amount="6.75", currency="EUR", pay_by=date(2026, 12, 18)
+    )
+    read(engine, "msg:ask#0", 8, MailKind.CUSTOMS, customs=first)
+    corrected = dataclasses.replace(first, amount="8.20")
+    read(engine, "msg:corrected#0", 7, MailKind.CUSTOMS, customs=corrected)
+    read(engine, "msg:same#0", 6, MailKind.CUSTOMS, customs=corrected)
+    read(engine, "msg:less#0", 5, MailKind.CUSTOMS, customs=CustomsDue(payment=True))
+    later = dataclasses.replace(corrected, pay_by=date(2026, 12, 21))
+    read(engine, "msg:later#0", 4, MailKind.CUSTOMS, customs=later)
+    await hass.async_block_till_done()
+
+    assert [(run["amount"], run["pay_by"]) for run in runs(service_calls)] == [
+        ("6.75", "2026-12-18"),
+        ("8.20", "2026-12-18"),
+        ("8.20", "2026-12-21"),
+    ]
+
+
 async def test_delivery_day_changed_runs_with_the_days(
     hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
 ) -> None:
@@ -306,9 +333,110 @@ async def test_delivery_day_changed_runs_with_the_days(
     await hass.async_block_till_done()
 
     [run] = runs(service_calls)
-    assert run["description"] == "Loja Exemplo parcel's delivery day changed"
+    assert run["description"] == "Loja Exemplo parcel with a new delivery day"
     assert (run["eta_end"], run["previous_eta_end"]) == ("2026-12-14", "2026-12-11")
     assert run["carrier_name"] == "CTT"
+
+
+async def test_no_new_delivery_day_for_its_own_news_or_the_users(
+    hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
+) -> None:
+    """A parcel out for delivery, ready for pickup or waiting at a point after
+    a missed delivery has no new delivery day to tell: its own news tells
+    it. Nor has a day the user set. A parcel still on its way does.
+    """
+    await automation(hass, "delivery_day_changed")
+    tomorrow = Eta(TODAY + timedelta(days=1), TODAY + timedelta(days=1))
+    read(engine, "msg:a#0", 5, eta=tomorrow)
+    read(
+        engine,
+        "msg:a-out#0",
+        1,
+        MailKind.OUT_FOR_DELIVERY,
+        eta=Eta(
+            TODAY,
+            TODAY,
+            window_start=dt_util.parse_time("18:00"),
+            window_end=dt_util.parse_time("19:00"),
+        ),
+    )
+    read(engine, "msg:b#0", 5, number=OTHER, eta=tomorrow)
+    read(
+        engine,
+        "msg:b-ready#0",
+        1,
+        MailKind.READY_FOR_PICKUP,
+        number=OTHER,
+        point="Cacifo CTT Saldanha",
+        eta=Eta(TODAY, date(2026, 12, 15)),
+        collect_by=date(2026, 12, 15),
+    )
+    read(engine, "msg:c#0", 5, number="RR555555555PT", eta=Eta(TODAY, TODAY))
+    read(
+        engine,
+        "msg:c-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        number="RR555555555PT",
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+        eta=tomorrow,
+    )
+    mine = read(engine, "msg:d#0", 5, number="RR666666666PT", eta=tomorrow)
+    await hass.async_block_till_done()
+    engine.update(mine.id, {"eta_start": date(2026, 12, 14)})
+    await hass.async_block_till_done()
+    assert runs(service_calls) == []
+
+    friday = read(
+        engine,
+        "msg:e#0",
+        5,
+        number="RR777777777PT",
+        eta=Eta(TODAY + timedelta(days=1), TODAY + timedelta(days=1)),
+    )
+    read(
+        engine,
+        "msg:e-moved#0",
+        1,
+        MailKind.IN_TRANSIT,
+        number="RR777777777PT",
+        eta=Eta(date(2026, 12, 14), date(2026, 12, 14)),
+    )
+    await hass.async_block_till_done()
+    assert [run["parcel_id"] for run in runs(service_calls)] == [friday.id]
+
+
+async def test_a_missed_delivery_taken_to_a_point_is_ready_for_pickup(
+    hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
+) -> None:
+    """CTT's notice of a missed delivery, taken to a counter: a problem, and
+    the parcel ready for pickup there, with its point and last day. It
+    waits for pickup, and isn't expected today any more.
+    """
+    await automation(hass, "ready_for_pickup", "needs_attention")
+    read(engine, "msg:a#0", 5, eta=Eta(TODAY, TODAY))
+    parcel = read(
+        engine,
+        "msg:a-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    await hass.async_block_till_done()
+
+    found = {run["platform"]: run for run in runs(service_calls)}
+    assert found.keys() == {"parcels.ready_for_pickup", "parcels.needs_attention"}
+    ready = found["parcels.ready_for_pickup"]
+    assert (ready["parcel_id"], ready["status"]) == (parcel.id, "attempted")
+    assert (
+        ready["pickup_point"],
+        ready["collect_by"],
+        ready["collect_by_typical"],
+    ) == ("Loja CTT Avenidas Novas", "2026-12-18", True)
+    assert found["parcels.needs_attention"]["reason"] == "problem"
+    assert await checked(hass, "waiting_for_pickup") is True
+    assert await checked(hass, "waiting_for_pickup", carrier=["ctt"]) is True
+    assert await checked(hass, "expected_today") is False
 
 
 async def test_a_parcel_late_at_midnight_needs_attention_once(
@@ -331,12 +459,86 @@ async def test_a_parcel_late_at_midnight_needs_attention_once(
     await settle(hass, freezer)
     [run] = runs(service_calls)
     assert (run["parcel_id"], run["reason"]) == (parcel.id, "late")
-    assert run["description"] == "Loja Exemplo parcel needs attention (late)"
+    assert run["description"] == "Loja Exemplo parcel needing attention (late)"
     assert engine.data.engine[ATTENTION_KEY] == {parcel.id: ["late:2026-12-10"]}
 
     engine.async_changed()
     await settle(hass, freezer)
     assert len(runs(service_calls)) == 1
+
+
+async def test_a_missed_delivery_isnt_late_news_after_midnight(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A delivery missed on its day is a problem, told at once. After
+    midnight it's late, as its own notification told the phones: the
+    alerts don't tell it again, and neither does the trigger.
+    """
+    await automation(hass, "needs_attention")
+    read(engine, "msg:a#0", 5, eta=Eta(TODAY, TODAY))
+    read(engine, "msg:a-missed#0", 1, MailKind.ATTEMPTED)
+    await settle(hass, freezer)
+    assert [run["reason"] for run in runs(service_calls)] == ["problem"]
+
+    freezer.move_to("2026-12-11 00:00:06+00:00")
+    async_fire_time_changed(hass)
+    await settle(hass, freezer)
+    assert [run["reason"] for run in runs(service_calls)] == ["problem"]
+
+
+async def test_a_window_is_news_only_when_seen_before_it_ended(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A window first seen once it had ended isn't news, as for the alerts:
+    that parcel is late news after midnight. One seen before is news, once;
+    after midnight its parcel isn't late news: the window told it.
+    """
+    await automation(hass, "needs_attention")
+    first = read(
+        engine,
+        "msg:a#0",
+        3,
+        eta=Eta(
+            TODAY,
+            TODAY,
+            window_start=dt_util.parse_time("08:00"),
+            window_end=dt_util.parse_time("09:00"),
+        ),
+    )
+    later = read(
+        engine,
+        "msg:b#0",
+        1,
+        number=OTHER,
+        eta=Eta(
+            TODAY,
+            TODAY,
+            window_start=dt_util.parse_time("12:00"),
+            window_end=dt_util.parse_time("13:00"),
+        ),
+    )
+    await settle(hass, freezer)
+    assert runs(service_calls) == []
+
+    freezer.move_to("2026-12-10 13:31:00+00:00")
+    async_fire_time_changed(hass)
+    await settle(hass, freezer)
+    told = [(run["parcel_id"], run["reason"]) for run in runs(service_calls)]
+    assert told == [(later.id, "window_missed")]
+
+    freezer.move_to("2026-12-11 00:00:06+00:00")
+    async_fire_time_changed(hass)
+    await settle(hass, freezer)
+    assert [(run["parcel_id"], run["reason"]) for run in runs(service_calls)] == [
+        *told,
+        (first.id, "late"),
+    ]
 
 
 async def test_an_update_tells_no_concern_that_was_there(
@@ -436,6 +638,41 @@ async def test_options_choose_the_parcels(
     )
 
 
+async def test_a_shop_is_its_domain_or_a_marketplace_seller(
+    hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
+) -> None:
+    """As muting compares shops: "amazon.es" is Amazon, and a marketplace
+    seller is the parcel's shop too.
+    """
+    await automation(
+        hass,
+        {"trigger": "delivered", "options": {"shop": ["amazon.es", "Loja Vendedora"]}},
+    )
+    amazon = read(engine, "msg:a#0", 1, MailKind.DELIVERED, merchant="Amazon")
+    sold = read(
+        engine,
+        "msg:b#0",
+        1,
+        MailKind.DELIVERED,
+        merchant="Marketplace Exemplo",
+        seller="Loja Vendedora",
+        number=OTHER,
+    )
+    read(
+        engine,
+        "msg:c#0",
+        1,
+        MailKind.DELIVERED,
+        merchant="Other Shop",
+        number="RR555555555PT",
+    )
+    await hass.async_block_till_done()
+
+    assert sorted(run["parcel_id"] for run in runs(service_calls)) == sorted(
+        [amazon.id, sold.id]
+    )
+
+
 async def test_a_private_parcel_says_neither_shop_nor_number(
     hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
 ) -> None:
@@ -460,8 +697,8 @@ async def test_a_private_parcel_says_neither_shop_nor_number(
         assert not {"merchant", "tracking_number", "amount"} & run.keys()
         assert SHOP not in json.dumps(run)
         assert NUMBER not in json.dumps(run)
-    assert out["description"] == "A parcel out for delivery"
-    assert asked["description"] == "A parcel held at customs: payment asked"
+    assert out["description"] == "parcel out for delivery"
+    assert asked["description"] == "parcel held at customs: payment asked"
 
 
 @pytest.mark.parametrize(

@@ -75,6 +75,7 @@ from .models import (
     new_id,
 )
 from .parsers import add_details, is_refund, sort_returns
+from .parsers.eta import days_off
 from .parsers.senders import organizational_domain
 
 if TYPE_CHECKING:
@@ -846,7 +847,8 @@ class AIWorker:
         engine = self.engine
         if result is not None:
             result = sort_returns(result, message, engine.tz, parser=parser)
-            result = add_details(result, message, engine.tz)
+            with days_off(engine.workdays.holidays):
+                result = add_details(result, message, engine.tz)
         if result is None or result.kind is MailKind.UNKNOWN:
             self._to_review(entry, now, reason=REASON_UNKNOWN_FORMAT)
             return

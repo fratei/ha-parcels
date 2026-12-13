@@ -299,21 +299,25 @@ class ContractSensor(_ComputedSensor):
         super().__init__(engine, description.key)
         self.entity_description = description
         self._parcels: list[dict[str, Any]] = []
+        self._count = 0
 
     @callback
     def _async_compute(self) -> None:
         engine = self.engine
-        self._parcels = contract.lists(
+        key = self.entity_description.key
+        found = contract.lists(
             engine.data.parcels.values(),
             items=bool(engine.options.get(CONF_ITEM_NAMES)),
             now=dt_util.now(),
             workdays=engine.workdays,
-        )[self.entity_description.key]
+        )[key]
+        self._count = len(found)
+        self._parcels = found[: contract.MAX_LISTED[key]]
 
     @property
     def native_value(self) -> int:
-        """Return the number of parcels."""
-        return len(self._parcels)
+        """Return the number of parcels, also those the attribute leaves out."""
+        return self._count
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

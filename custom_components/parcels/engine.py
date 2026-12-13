@@ -170,6 +170,7 @@ from .models import (
     dt_from_str,
     dt_to_str,
     is_carrier_mail,
+    local_date,
     new_id,
     one_day,
     time_to_str,
@@ -217,6 +218,7 @@ from .parsers.tracking import (
     normalize_tracking_number,
     strip_separators,
 )
+from .pickups import waiting
 from .quiet import infer_quiet_deliveries
 from .return_window import RETURN_REMINDER, set_return_reminder
 from .seventeentrack import (
@@ -1400,7 +1402,8 @@ class ParcelsEngine:
     def _customs_news(self, now: datetime) -> list[News]:
         """Return the customs holds that started asking for payment.
 
-        Once per request, as its notice is news: not on a start, nor for an
+        Once per request, as its notice is news, and again when a notice
+        changes what it asks (see ``asked_at``): not on a start, nor for an
         archived parcel or a notice older than EVENT_MAX_AGE.
         """
         news: list[News] = []
@@ -1424,9 +1427,12 @@ class ParcelsEngine:
         Only news counts: a parcel on its way, not archived, whose newest
         news is at most EVENT_MAX_AGE old; other changes are taken quietly,
         as a new parcel's first date is (``parcels_parcel_added`` tells it).
-        A parcel's changes are told at most once per ETA_EVENT_THROTTLE: the
-        first at once, then the newest when that time is up, from the date
-        last told.
+        So are the days of a parcel out for delivery, which its own news
+        tells, or waiting at a pickup point, which has no delivery day (see
+        pickups.waiting); a window that changed on the day the parcel was out
+        for delivery; and a day the user set. A parcel's changes are told at
+        most once per ETA_EVENT_THROTTLE: the first at once, then the newest
+        when that time is up, from the date last told.
         """
         etas: dict[str, _EtaKey] = {}
         wake: datetime | None = None
@@ -1439,6 +1445,10 @@ class ParcelsEngine:
             if (
                 parcel.archived is not None
                 or state.terminal
+                or waiting(state)
+                or state.status is ParcelStatus.OUT_FOR_DELIVERY
+                or state.eta_source is Source.MANUAL
+                or _window_on_its_day(state, told, key)
                 or state.last_event is None
                 or now - state.last_event > EVENT_MAX_AGE
             ):
@@ -2398,9 +2408,9 @@ class ParcelsEngine:
     async def async_parse(
         self, message: MailMessage, verdict: SenderVerdict
     ) -> ParseResult:
-        """Parse an e-mail in an executor thread."""
+        """Parse an e-mail in an executor thread, with the working days' holidays."""
         return await self.hass.async_add_executor_job(
-            parse_message, message, verdict, self.tz
+            parse_message, message, verdict, self.tz, self.workdays.holidays
         )
 
     async def async_read(
@@ -5116,6 +5126,22 @@ def _eta_key(eta: Eta | None) -> _EtaKey:
     if eta is None:
         return None
     return (eta.start, eta.end, eta.window_start, eta.window_end)
+
+
+def _window_on_its_day(state: ParcelState, told: _EtaKey, key: _EtaKey) -> bool:
+    """Return True when only the window changed, on a day the parcel was out
+    for delivery: that news told the day, and its window.
+    """
+    if told is None or key is None or told[:2] != key[:2]:
+        return False
+    day = key[1]
+    return any(
+        entry.accepted
+        and not entry.inferred
+        and entry.status is ParcelStatus.OUT_FOR_DELIVERY
+        and local_date(entry.time) == day
+        for entry in state.timeline
+    )
 
 
 def _eta_payload(parcel: Parcel, previous: _EtaKey) -> dict[str, Any]:

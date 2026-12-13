@@ -61,6 +61,7 @@ from .parsers.carriers._phrases import (
     TRACKER_OUT_FOR_DELIVERY,
 )
 from .parsers.details import tracker_details
+from .parsers.eta import days_off
 from .parsers.tracking import PAACK_ID_RE, detect_carrier, normalize_tracking_number
 from .quiet import is_quiet
 
@@ -985,26 +986,29 @@ class SeventeenTrackSync:
         now: datetime,
     ) -> None:
         events: list[ParcelEvent] = []
-        for entry in history:
-            try:
-                status = ParcelStatus(entry.get("status"))
-            except ValueError:
-                continue
-            at = dt_from_str(entry.get("at"))
-            time = dt_from_str(entry.get("time")) or now
-            events.append(
-                ParcelEvent(
-                    time=time,
-                    source=Source.SEVENTEENTRACK,
-                    status=status,
-                    label=entry.get("info"),
-                    # News without a time is placed when Parcels read it.
-                    undated=at is None,
-                    by=time if at is None else None,
-                    # Relative days count from the package's own time only.
-                    **tracker_details(entry.get("info"), status, at, self.engine.tz),
+        with days_off(self.engine.workdays.holidays):
+            for entry in history:
+                try:
+                    status = ParcelStatus(entry.get("status"))
+                except ValueError:
+                    continue
+                at = dt_from_str(entry.get("at"))
+                time = dt_from_str(entry.get("time")) or now
+                events.append(
+                    ParcelEvent(
+                        time=time,
+                        source=Source.SEVENTEENTRACK,
+                        status=status,
+                        label=entry.get("info"),
+                        # News without a time is placed when Parcels read it.
+                        undated=at is None,
+                        by=time if at is None else None,
+                        # Relative days count from the package's own time only.
+                        **tracker_details(
+                            entry.get("info"), status, at, self.engine.tz
+                        ),
+                    )
                 )
-            )
         first = min((event.time for event in events), default=now)
         origin = Origin(
             id=origin_id(number),

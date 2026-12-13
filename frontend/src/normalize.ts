@@ -255,6 +255,7 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     delivered_timeless: raw.delivered_timeless === true,
     status_reported: raw.status_reported === true,
     next_attempt: day(raw.next_attempt),
+    waiting: raw.waiting === true,
     collect_by: day(raw.collect_by),
     collect_by_typical: raw.collect_by_typical === true,
     collect_soon: raw.collect_soon === true,

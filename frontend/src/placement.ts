@@ -9,7 +9,7 @@ import {
 } from "./dates.ts";
 import { byId, groupItems, shipmentKey } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
-import { etaRange, isActiveParcel } from "./parcels.ts";
+import { etaRange, isActiveParcel, isWaiting } from "./parcels.ts";
 import { returnTitle } from "./returns.ts";
 import type { CustomerReturn, Parcel } from "./types.ts";
 
@@ -39,7 +39,8 @@ export interface PlacementContext {
  * - delivered: the local day of delivered_at (else status_time);
  * - returned: its status day;
  * - cancelled: hidden;
- * - ready_for_pickup: from its status day to today;
+ * - waiting at a pickup point, also after a missed delivery: from its
+ *   status day to today;
  * - anything else with an ETA: eta_start..eta_end;
  * - attempted or exception without an ETA: its status day;
  * - no ETA: not in the calendar (the list card shows those).
@@ -58,12 +59,12 @@ export function placeParcel(parcel: Parcel, context: PlacementContext): Placemen
     }
     case "returned":
       return statusDay ? { kind: "returned", from: statusDay, to: statusDay } : null;
-    case "ready_for_pickup": {
-      const from = statusDay ?? context.today;
-      return { kind: "pickup", from, to: maxYmd(from, context.today) };
-    }
     default:
       break;
+  }
+  if (isWaiting(parcel)) {
+    const from = statusDay ?? context.today;
+    return { kind: "pickup", from, to: maxYmd(from, context.today) };
   }
   const { today } = context;
   const eta = etaRange(parcel);

@@ -75,6 +75,11 @@ class WorkingDays:
         """Return True on a weekday that isn't a public holiday."""
         return day.weekday() not in _WEEKEND and day not in self._holidays
 
+    @property
+    def holidays(self) -> frozenset[date]:
+        """Return the public holidays loaded; none without the holidays package."""
+        return self._holidays
+
     def next_working_day(self, day: date) -> date:
         """Return the first working day after ``day``."""
         following = day + timedelta(days=1)

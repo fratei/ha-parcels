@@ -193,6 +193,25 @@ def test_news_without_a_day_counts_from_when_it_was_read() -> None:
     assert not collect_soon(state, WORKDAYS)
 
 
+def test_undated_news_counts_from_when_it_was_read_not_older_news() -> None:
+    """Undated news placed after older news, as a Parcel app event after a
+    shipped e-mail three weeks before, counts from when Parcels read it,
+    not from the older news: CTT's 6 working days from Friday, not a day
+    already past.
+    """
+    found = parcel("ctt", "Loja CTT Avenidas Novas")
+    found.events[0] = dataclasses.replace(
+        found.events[0],
+        time=FRIDAY - timedelta(days=21),
+        undated=True,
+        by=FRIDAY,
+    )
+    state = found.state
+    assert state.status_undated
+    assert not state.status_timeless
+    assert last_day(state, WORKDAYS) == typical(date(2026, 12, 15))
+
+
 def test_the_emails_day_wins() -> None:
     """A day the e-mail gives is the last day, not a typical one."""
     state = parcel("gls", "Cacifo GLS Exemplo", collect_by=date(2026, 12, 20)).state
@@ -368,6 +387,7 @@ def test_page_shows_the_pickup_to_who_may_see_it() -> None:
     point = "Loja CTT Avenidas Novas, Rua Exemplo 1, 1050-001 Lisboa"
     found = parcel("ctt", point, S.ATTEMPTED)
     shown = parcel_json(found, Viewer(is_admin=True), workdays=WORKDAYS)
+    assert shown["waiting"] is True
     assert (shown["collect_by"], shown["collect_by_typical"]) == ("2026-12-15", True)
     assert shown["collect_soon"] is False
     assert shown["pickup_map_url"] == map_url(point)

@@ -49,6 +49,7 @@ from homeassistant.util import dt as dt_util
 from .const import MailKind, ParcelStatus
 from .models import Parcel, ParcelState, Source, is_carrier_mail, local_date
 from .parsers.base import Eta
+from .pickups import waiting
 
 S = ParcelStatus
 
@@ -353,9 +354,13 @@ def _delayed(state: ParcelState, now: datetime) -> Concern | None:
 
 
 def concerns(parcel: Parcel, now: datetime, workdays: WorkingDaysLike) -> list[Concern]:
-    """Return why a parcel needs attention, most important first."""
+    """Return why a parcel needs attention, most important first.
+
+    None for a parcel waiting at a pickup point, also after a missed
+    delivery (see :func:`.pickups.waiting`).
+    """
     state = parcel.state
-    if parcel.archived is not None or state.status not in _ON_ITS_WAY:
+    if parcel.archived is not None or state.status not in _ON_ITS_WAY or waiting(state):
         return []
     today = local_date(now)
     found = (

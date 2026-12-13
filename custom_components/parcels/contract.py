@@ -15,6 +15,9 @@ The lists, by the sensors' translation keys:
 - ``awaiting_pickup``: waiting at a pickup point;
 - ``en_route_to_pickup_point``: on its way to a pickup point.
 
+Each sensor's state counts its parcels; its ``parcels`` attribute holds at
+most ``MAX_LISTED`` of them, the soonest first, or the newest delivered.
+
 Entity attributes are visible to every Home Assistant user, and can't follow
 the page's per-person visibility: private parcels, archived ones, those
 someone said weren't for the home and cancelled orders are left out. No PIN
@@ -98,6 +101,15 @@ DELIVERED_LIST: Final = "delivered_parcels"
 AWAITING_PICKUP: Final = "awaiting_pickup"
 EN_ROUTE: Final = "en_route_to_pickup_point"
 LISTS: Final = (INCOMING, DELIVERED_LIST, AWAITING_PICKUP, EN_ROUTE)
+# How many parcels each list's attribute holds, the soonest or the newest
+# first: every open dashboard gets the whole attribute on each change, and
+# 150 parcels made 66 KB. The sensor's state counts them all.
+MAX_LISTED: Final[dict[str, int]] = {
+    INCOMING: 50,
+    DELIVERED_LIST: 30,
+    AWAITING_PICKUP: 50,
+    EN_ROUTE: 50,
+}
 
 # The contract's default: a delivered parcel stays listed 7 days.
 KEPT_DAYS: Final = 7

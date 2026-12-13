@@ -2,10 +2,11 @@
 
 ``person``: the parcel is one of theirs or has no owner, as the Today card's
 person filter does; a private parcel matches only its owners. ``shop``: its
-shop, by name, whatever the case or accents; a private parcel never
-matches a shop, as no one but its owners may know it. ``carrier``: its
-carrier. Each takes several values, any of which matches; none means any
-parcel.
+shop, by name, whatever the case or accents, or its shop's domain
+("amazon.es" for Amazon), as muting compares shops: its merchant, or on a
+marketplace its seller; a private parcel never matches a shop, as no one
+but its owners may know it. ``carrier``: its carrier. Each takes several
+values, any of which matches; none means any parcel.
 """
 
 from __future__ import annotations
@@ -18,9 +19,8 @@ from homeassistant.helpers import config_validation as cv
 import probatio as p
 
 from .const import CARRIER_NAMES
-from .models import Parcel
+from .models import Parcel, merchant_key
 from .news import ATTENTION_REASONS
-from .parsers.lang import fold
 
 CONF_PERSON: Final = "person"
 CONF_SHOP: Final = "shop"
@@ -29,11 +29,6 @@ CONF_REASON: Final = "reason"
 
 MAX_VALUES: Final = 50
 MAX_SHOP: Final = 100
-
-
-def _key(text: str | None) -> str:
-    """Return a shop's name as compared: folded, with single spaces."""
-    return " ".join(fold(text or "").split())
 
 
 def filter_options_schema(extra: Mapping[Any, Any] | None = None) -> p.Schema:
@@ -81,7 +76,9 @@ class ParcelFilter:
         return cls(
             persons=frozenset(options.get(CONF_PERSON) or ()),
             shops=frozenset(
-                key for shop in options.get(CONF_SHOP) or () if (key := _key(shop))
+                key
+                for shop in options.get(CONF_SHOP) or ()
+                if (key := merchant_key(shop))
             ),
             carriers=frozenset(options.get(CONF_CARRIER) or ()),
         )
@@ -93,6 +90,12 @@ class ParcelFilter:
             owners = state.owners
             if (parcel.private or owners) and self.persons.isdisjoint(owners):
                 return False
-        if self.shops and (parcel.private or _key(state.merchant) not in self.shops):
+        if self.shops and (
+            parcel.private
+            or not any(
+                (key := merchant_key(name)) and key in self.shops
+                for name in (state.merchant, state.seller)
+            )
+        ):
             return False
         return not self.carriers or state.carrier in self.carriers

@@ -2012,13 +2012,9 @@ HANDOVER_ROLE_WORDS: Final[frozenset[str]] = frozenset(
         "iemand",
     }
 )
-# A safe place, a photo, any neighbour or a place it was left at in a
-# delivery's sentence: a sign that it may have come, which never confirms
-# it, as forecasts name them too: "Delivered by DPD today to your safe
-# place", "Zugestellt von DPD heute an Ihrem Ablageort", "Entregue pela DPD
-# hoje, com foto da entrega", "Delivered by DPD today to a neighbour",
-# "Delivered by DPD today, left at the door".
-HANDOVER_HINT_PHRASES: Final[tuple[str, ...]] = (
+# Any neighbour, of any kind: "a neighbour", "your neighbour", "einen
+# Nachbarn", "un vicino", "de buren".
+NEIGHBOUR_WORDS: Final[tuple[str, ...]] = (
     "neighbour",
     "neighbor",
     "neighbours",
@@ -2041,6 +2037,15 @@ HANDOVER_HINT_PHRASES: Final[tuple[str, ...]] = (
     "buren",
     "buurman",
     "buurvrouw",
+)
+# A safe place, a photo, any neighbour or a place it was left at in a
+# delivery's sentence: a sign that it may have come, which never confirms
+# it, as forecasts name them too: "Delivered by DPD today to your safe
+# place", "Zugestellt von DPD heute an Ihrem Ablageort", "Entregue pela DPD
+# hoje, com foto da entrega", "Delivered by DPD today to a neighbour",
+# "Delivered by DPD today, left at the door".
+HANDOVER_HINT_PHRASES: Final[tuple[str, ...]] = (
+    *NEIGHBOUR_WORDS,
     "left at",
     "left in",
     "left on",
@@ -2108,6 +2113,83 @@ DELIVERY_PROOF_PHRASES: Final[tuple[str, ...]] = (
     "bewijs van bezorging",
     "bezorgfoto",
     "foto van de bezorging",
+)
+# A proof of delivery told as there already, in its sentence: "Photo proof
+# of delivery attached.", "Comprovativo de entrega em anexo.", "Adjuntamos
+# la foto de la entrega.", "Das Zustellfoto finden Sie im Anhang.", "Photo
+# de livraison jointe.", "In allegato la foto della consegna.", "De
+# bezorgfoto staat in de bijlage.", "See the photo proof of delivery". One
+# promised is a forecast's: "Receberá o comprovativo de entrega por
+# e-mail", "Sie erhalten ein Zustellfoto per E-Mail".
+PROOF_THERE_PHRASES: Final[tuple[str, ...]] = (
+    "attached",
+    "enclosed",
+    "below",
+    "see",
+    "view",
+    "here is",
+    "anexo",
+    "anexado",
+    "anexada",
+    "anexamos",
+    "abaixo",
+    "veja",
+    "adjunto",
+    "adjunta",
+    "adjuntamos",
+    "adjuntado",
+    "adjuntada",
+    "abajo",
+    "vea",
+    "mira",
+    "anhang",
+    "anbei",
+    "beigefugt",
+    "angehangt",
+    "unten",
+    "joint",
+    "jointe",
+    "joints",
+    "jointes",
+    "ci-dessous",
+    "voici",
+    "voir",
+    "voyez",
+    "allegato",
+    "allegata",
+    "allegati",
+    "allegate",
+    "alleghiamo",
+    "qui sotto",
+    "ecco",
+    "vedi",
+    "veda",
+    "bijlage",
+    "bijgevoegd",
+    "hieronder",
+    "hierbij",
+    "zie",
+    "bekijk",
+)
+# A proof of delivery once it's come, a forecast's: "Photo proof of delivery
+# available in the app after delivery".
+AFTER_DELIVERY_PHRASES: Final[tuple[str, ...]] = (
+    "after delivery",
+    "after the delivery",
+    "once delivered",
+    "apos a entrega",
+    "depois da entrega",
+    "tras la entrega",
+    "despues de la entrega",
+    "nach der zustellung",
+    "nach zustellung",
+    "nach der lieferung",
+    "apres la livraison",
+    "dopo la consegna",
+    "na de bezorging",
+    "na bezorging",
+    "na de levering",
+    "na levering",
 )
 # When a signature or a hand-over is to happen, told as how a delivery goes:
 # "signed for by the recipient upon delivery", "bei Zustellung

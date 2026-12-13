@@ -6,7 +6,7 @@
 import { EXPECTED_FORMAT } from "./facts.ts";
 import { formatDate, formatDateRange, formatDateTime, formatWindow, type LocaleOptions } from "./format.ts";
 import { carrierLabel, customsSettledLabel, leftAtLabel, parcelTitle, statusLabel } from "./labels.ts";
-import { etaRange } from "./parcels.ts";
+import { etaRange, isWaiting } from "./parcels.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { CustomsHold, Parcel } from "./types.ts";
 
@@ -90,7 +90,7 @@ function newsLine(parcel: Parcel, locale: LocaleOptions): string {
     return `${statusLabel(parcel.status)} · ${formatDateTime(parcel.delivered_at, locale)}`;
   }
   const eta = etaRange(parcel);
-  if (parcel.status === "out_for_delivery" || parcel.status === "ready_for_pickup" || !eta) {
+  if (parcel.status === "out_for_delivery" || isWaiting(parcel) || !eta) {
     return window ? `${statusLabel(parcel.status)} · ${window}` : statusLabel(parcel.status);
   }
   const expected = fmt(STRINGS.shareExpected, {

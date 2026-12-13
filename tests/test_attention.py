@@ -265,13 +265,18 @@ def test_a_customs_hold_is_never_late() -> None:
 
 
 def test_archived_or_waiting_parcels_need_nothing() -> None:
-    """An archived parcel, and one at a pickup point, are never late."""
+    """An archived parcel, and one at a pickup point, are never late: also
+    after a missed delivery, taken to a point without a next attempt.
+    """
     late = Eta(day(10), day(10))
     archived = build(step(S.IN_TRANSIT, nov(9), late), archived=nov(16))
     waiting = build(step(S.IN_TRANSIT, nov(9), late), step(S.READY_FOR_PICKUP, nov(10)))
+    missed = build(step(S.IN_TRANSIT, nov(9), late), step(S.ATTEMPTED, nov(10)))
+    missed.origins["shop"].pickup_point = "Loja CTT Avenidas Novas"
 
     assert concerns(archived, nov(17), WEEKDAYS) == []
     assert concerns(waiting, nov(17), WEEKDAYS) == []
+    assert concerns(missed, nov(17), WEEKDAYS) == []
 
 
 def test_stuck_after_four_working_days_without_news() -> None:

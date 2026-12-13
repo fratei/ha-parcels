@@ -25,6 +25,7 @@ from .models import (
     time_to_str,
 )
 from .parsers.base import Eta
+from .pickups import waiting
 from .return_window import ReturnWindow, open_return_window
 
 S = ParcelStatus
@@ -64,9 +65,10 @@ def arriving_today(state: ParcelState, today: date) -> bool:
 
     Like the notifier, a parcel is expected on the last day of its estimate;
     parcels out for delivery since today count too. Parcels waiting at a
-    pickup point don't arrive anywhere.
+    pickup point don't arrive anywhere, also after a missed delivery (see
+    :func:`.pickups.waiting`).
     """
-    if state.status in TERMINAL_STATUSES or state.status is S.READY_FOR_PICKUP:
+    if state.status in TERMINAL_STATUSES or waiting(state):
         return False
     if state.eta is not None and state.eta.end == today:
         return True
@@ -74,13 +76,17 @@ def arriving_today(state: ParcelState, today: date) -> bool:
 
 
 def in_transit(state: ParcelState) -> bool:
-    """Return True for a parcel on its way."""
-    return state.status in IN_TRANSIT_STATUSES
+    """Return True for a parcel on its way: not one waiting at a pickup point."""
+    return state.status in IN_TRANSIT_STATUSES and not waiting(state)
 
 
 def ready_for_pickup(state: ParcelState) -> bool:
-    """Return True for a parcel waiting at a pickup point."""
-    return state.status is S.READY_FOR_PICKUP
+    """Return True for a parcel waiting at a pickup point.
+
+    Ready for pickup, or taken to a point after a missed delivery (see
+    :func:`.pickups.waiting`).
+    """
+    return waiting(state)
 
 
 def delivered_today(state: ParcelState, today: date) -> bool:
@@ -168,7 +174,8 @@ def placement(parcel: Parcel, today: date) -> Placement | None:
     - delivered: the local day of the delivery;
     - returned: its status day;
     - cancelled: hidden;
-    - ready for pickup: from its status day to today;
+    - waiting at a pickup point, also after a missed delivery: from its
+      status day to today;
     - anything else with an estimate: the estimate;
     - attempted or exception without an estimate: its status day;
     - no estimate: not in the calendar.
@@ -184,7 +191,7 @@ def placement(parcel: Parcel, today: date) -> Placement | None:
         return Placement(KIND_DELIVERED, day, day) if day else None
     if status is S.RETURNED:
         return Placement(KIND_RETURNED, status_day, status_day) if status_day else None
-    if status is S.READY_FOR_PICKUP:
+    if waiting(state):
         first = status_day or today
         return Placement(KIND_PICKUP, first, max(first, today))
     if state.eta is not None:
@@ -250,7 +257,6 @@ _DASH = "\u2013"
 _COMING = frozenset(
     {S.ORDERED, S.SHIPPED, S.IN_TRANSIT, S.OUT_FOR_DELIVERY, S.ATTEMPTED, S.EXCEPTION}
 )
-_HOLDING = frozenset({S.READY_FOR_PICKUP, S.ATTEMPTED})
 
 
 def day_text(day: date, today: date) -> str:
@@ -291,9 +297,10 @@ def expected_day(state: ParcelState, today: date) -> tuple[date, Eta | None] | N
     As for "Arriving today", the last day of its estimate; out for delivery
     since today, today; after a missed attempt, the next one, unless the
     parcel was given a later day since: out for delivery keeps that day as
-    its estimate. The estimate is None when the day isn't its.
+    its estimate. The estimate is None when the day isn't its. A parcel
+    waiting at a pickup point isn't expected.
     """
-    if state.status not in _COMING:
+    if state.status not in _COMING or waiting(state):
         return None
     eta = state.eta
     attempt = state.next_attempt if state.status is S.ATTEMPTED else None
@@ -393,7 +400,7 @@ def pickup_deadline(parcels: Iterable[Parcel], today: date) -> PickupDeadline | 
             (state.collect_by, parcel_title(parcel).casefold(), parcel.id, parcel)
             for parcel in parcels
             if not parcel.private
-            and (state := parcel.state).status in _HOLDING
+            and waiting(state := parcel.state)
             and state.collect_by is not None
             and state.collect_by >= today
         ),

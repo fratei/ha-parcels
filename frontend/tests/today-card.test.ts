@@ -169,6 +169,23 @@ describe("todayView", () => {
     assert.equal(ahead.next, null);
   });
 
+  test("a missed delivery waiting at a point is no next delivery", () => {
+    const waiting = makeParcel({
+      id: "waiting",
+      status: "attempted",
+      waiting: true,
+      status_time: "2030-03-05T15:00:00+00:00",
+      eta_start: TOMORROW,
+      eta_end: TOMORROW,
+    });
+    const view = todayView(snapshot([waiting]), null);
+    assert.equal(view.next, null);
+    assert.deepEqual(
+      view.boxes.map((box) => box.placement.kind),
+      ["pickup"],
+    );
+  });
+
   test("one person's parcels, and those of no one in particular", () => {
     const parcels = [
       on("alex", TODAY, { owners: [ALEX] }),

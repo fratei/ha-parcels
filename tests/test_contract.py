@@ -10,7 +10,7 @@ other than an allowlisted tracking page.
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 import json
 from typing import Any
 
@@ -490,3 +490,40 @@ async def test_the_sensors_count_and_list(
         for entity in er.async_get(hass).entities.values()
         if entity.platform == DOMAIN and entity.domain == "sensor"
     } >= set(SENSORS.values())
+
+
+@pytest.mark.usefixtures("entity_registry_enabled_by_default")
+async def test_the_lists_are_capped_and_counted(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """Each list's attribute keeps the soonest 50 parcels, or the newest 30
+    delivered, as every open dashboard gets it on each change; the state
+    counts them all.
+    """
+    for number in range(55):
+        read(
+            engine,
+            f"msg:in{number}#0",
+            MailKind.SHIPPED,
+            number=f"TESTIN{number:06d}",
+            merchant=f"Loja {number}",
+            eta=on(TODAY + timedelta(days=1 + number % 5)),
+        )
+    for number in range(33):
+        read(
+            engine,
+            f"msg:out{number}#0",
+            MailKind.DELIVERED,
+            number=f"TESTDE{number:06d}",
+            merchant=f"Entregue {number}",
+        )
+    await hass.async_block_till_done()
+
+    incoming = hass.states.get(SENSORS["incoming_parcels"])
+    assert incoming is not None
+    assert (int(incoming.state), len(incoming.attributes["parcels"])) == (55, 50)
+    days = [data["planned_from"] for data in incoming.attributes["parcels"]]
+    assert days == sorted(days)
+    delivered = hass.states.get(SENSORS["delivered_parcels"])
+    assert delivered is not None
+    assert (int(delivered.state), len(delivered.attributes["parcels"])) == (33, 30)

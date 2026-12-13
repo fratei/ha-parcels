@@ -756,6 +756,14 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const request = ++this._request;
     const current = this.snapshot?.parcels.find((parcel) => parcel.id === parcelId);
     this._loadedKey = current ? JSON.stringify(current) : "";
+    if (current?.restricted) {
+      // Someone else's private parcel, as the week's "Private parcel" box:
+      // its details aren't this user's to load, and there's nothing to retry.
+      this._loading = false;
+      this._loadError = null;
+      this._loadPrivate = true;
+      return;
+    }
     this._loading = true;
     this._loadError = null;
     this._loadPrivate = false;
@@ -937,6 +945,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   }
 
   private _renderLoadState(): TemplateResult {
+    if (this._loadPrivate) {
+      return html`<p class="empty" role="status">${STRINGS.parcelPrivate}</p>`;
+    }
     if (this._loadError) {
       return html`<div class="alert error" role="alert">
         <ha-icon icon="mdi:alert-circle-outline" aria-hidden="true"></ha-icon>

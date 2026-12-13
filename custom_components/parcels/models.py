@@ -1104,6 +1104,9 @@ class ParcelState:
     # When the hold began asking for payment: the time of the notice that
     # asked, also when the parcel already had a problem before it.
     customs_asked: datetime | None = None
+    # When what the hold asks last changed: the time of the notice that
+    # began asking, or that gave another amount, currency or last day to pay.
+    customs_changed: datetime | None = None
     # When the hold was settled: the time of the notice that said it was
     # paid, or that nothing was due.
     customs_settled: datetime | None = None
@@ -1867,6 +1870,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     left_at: LeftAt | None = None
     customs: CustomsDue | None = None
     customs_asked: datetime | None = None
+    customs_changed: datetime | None = None
     customs_settled: datetime | None = None
     # While no carrier is known and none has sent news, a shop or platform
     # with its own delivery service is the carrier.
@@ -1940,7 +1944,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             # delivery or customs hold starts afresh.
             if new_status not in _COLLECT_STATUSES:
                 collect_by = None
-            customs = customs_asked = customs_settled = None
+            customs = customs_asked = customs_changed = customs_settled = None
             next_attempt = (
                 event.next_attempt if new_status is ParcelStatus.ATTEMPTED else None
             )
@@ -1994,13 +1998,22 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             if status is ParcelStatus.EXCEPTION and event.kind is MailKind.CUSTOMS:
                 asked = customs is not None and customs.payment
                 was_settled = customs is not None and customs.settled
+                before = customs
                 customs = merge_customs(customs, event.customs or CustomsDue())
+                when = None if event.dayless else event.time
                 if customs.payment and not asked:
-                    customs_asked = None if event.dayless else event.time
+                    customs_asked = customs_changed = when
+                elif (
+                    customs.payment
+                    and before is not None
+                    and (customs.amount, customs.currency, customs.pay_by)
+                    != (before.amount, before.currency, before.pay_by)
+                ):
+                    customs_changed = when
                 if not customs.settled:
                     customs_settled = None
                 elif not was_settled:
-                    customs_settled = None if event.dayless else event.time
+                    customs_settled = when
         # The expected date. The user's is exact and the carrier's replaces
         # any; a shop's fills in only for none, or for one that has passed,
         # by now (see below). News that couldn't take its step back doesn't
@@ -2316,6 +2329,13 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         customs=customs if status is ParcelStatus.EXCEPTION else None,
         customs_asked=(
             customs_asked
+            if status is ParcelStatus.EXCEPTION
+            and customs is not None
+            and customs.payment
+            else None
+        ),
+        customs_changed=(
+            customs_changed
             if status is ParcelStatus.EXCEPTION
             and customs is not None
             and customs.payment

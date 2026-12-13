@@ -750,7 +750,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -768,7 +768,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -778,7 +778,7 @@
     },
     "ready_for_pickup": {
       "name": "Parcel ready for pickup",
-      "description": "Triggers when a parcel is ready for pickup at a point or a locker.",
+      "description": "Triggers when a parcel is ready for pickup at a point or a locker, also when the carrier took it to one after a missed delivery.",
       "fields": {
         "person": {
           "name": "People",
@@ -786,7 +786,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -796,7 +796,7 @@
     },
     "delivery_day_changed": {
       "name": "Parcel delivery day changed",
-      "description": "Triggers when the day or the time window a parcel is expected changes, at most once every 10 minutes per parcel.",
+      "description": "Triggers when the day or the time window a parcel is expected changes, at most once every 10 minutes per parcel: not while it's out for delivery or waits at a pickup point, nor for a day you set.",
       "fields": {
         "person": {
           "name": "People",
@@ -804,7 +804,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -826,7 +826,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -836,7 +836,7 @@
     },
     "pay_customs": {
       "name": "Customs to pay",
-      "description": "Triggers when customs hold a parcel and its carrier asks for payment, once per request.",
+      "description": "Triggers when customs hold a parcel and its carrier asks for payment: once per request, and again when the amount or the last day to pay changes.",
       "fields": {
         "person": {
           "name": "People",
@@ -844,7 +844,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -864,7 +864,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -874,7 +874,7 @@
     },
     "waiting_for_pickup": {
       "name": "Parcel waiting for pickup",
-      "description": "Tests if a parcel waits at a pickup point or a locker.",
+      "description": "Tests if a parcel waits at a pickup point or a locker, also after a missed delivery.",
       "fields": {
         "person": {
           "name": "People",
@@ -882,7 +882,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",
@@ -900,7 +900,7 @@
         },
         "shop": {
           "name": "Shops",
-          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+          "description": "Only the parcels from these shops, by name or website (amazon.es is Amazon), whatever the case or accents; on a marketplace, its seller too. A private parcel never matches a shop."
         },
         "carrier": {
           "name": "Carriers",

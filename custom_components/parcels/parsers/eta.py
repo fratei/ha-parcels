@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 import re
@@ -946,12 +947,38 @@ def _next_weekday(start: date, weekday: int) -> date:
     return start + timedelta(days=(weekday - start.weekday()) % 7)
 
 
+# Public holidays that business days skip besides weekends: those of Home
+# Assistant's country, as Parcels counts working days (see workdays.py),
+# while days_off() holds them. Without them, Monday to Friday.
+_DAYS_OFF: ContextVar[frozenset[date]] = ContextVar(
+    "parcels_days_off", default=frozenset()
+)
+
+
+@contextlib.contextmanager
+def days_off(days: frozenset[date]) -> Iterator[None]:
+    """Count business days without these public holidays, within the block.
+
+    "Durante 10 dias úteis" from an e-mail of 11 December 2026 ends on Monday
+    28 December in Portugal, not on Christmas.
+    """
+    token = _DAYS_OFF.set(days)
+    try:
+        yield
+    finally:
+        _DAYS_OFF.reset(token)
+
+
 def add_business_days(start: date, days: int) -> date:
-    """Return the date ``days`` business days (Monday to Friday) after start."""
+    """Return the date ``days`` business days after start.
+
+    Monday to Friday, without the public holidays of :func:`days_off`.
+    """
+    off = _DAYS_OFF.get()
     current = start
     while days > 0:
         current += timedelta(days=1)
-        if current.weekday() < 5:
+        if current.weekday() < 5 and current not in off:
             days -= 1
     return current
 
