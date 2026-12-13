@@ -352,10 +352,10 @@ def parcel_json(
     ``shipment`` is the parcel's group from :func:`shipment_groups`. The PIN
     or pickup code is only included with ``code``, and never for a viewer who
     may not see the parcel. Such a viewer sees when it comes, including the
-    next attempt, but not where it waits or was left, nor until when; of
-    what it needs (``attention``, see :mod:`.attention`), only that it's
-    late or missed its window, and no estimate (see :mod:`.estimates`), nor
-    what customs hold it for. With ``workdays``, a parcel waiting at a point
+    next attempt, but not where it waits or was left, nor from or until
+    when it can be collected; of what it needs (``attention``, see
+    :mod:`.attention`), only that it's late or missed its window, and no
+    estimate (see :mod:`.estimates`), nor what customs hold it for. With ``workdays``, a parcel waiting at a point
     has its typical last day when no e-mail gave one (see :mod:`.pickups`).
     """
     state = parcel.state
@@ -514,6 +514,7 @@ def parcel_json(
             pickup_point=None,
             pickup_code=None,
             has_code=False,
+            available_from=None,
             collect_by=None,
             collect_by_typical=False,
             collect_soon=False,

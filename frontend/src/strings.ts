@@ -470,6 +470,7 @@ export const STRINGS = {
   shareHint: "Only what's shown here is shared.",
   shared: "Shared.",
   shareFailed: "Couldn't share or copy automatically. The text is selected, so you can copy it yourself.",
+  shareCollectFrom: "Collect from {date}",
   shareCollectBy: "Collect by {date}",
   shareAt: "At {place}",
   shareExpected: "Expected {date}",

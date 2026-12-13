@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 
 import pytest
 
@@ -4406,3 +4406,167 @@ def test_from_tomorrow_dates_only_its_own_sentence(
     assert result.kind is MailKind.IN_TRANSIT
     [shipment] = result.shipments
     assert (shipment.eta.end if shipment.eta else None) == expected
+
+
+# What doesn't say the parcel is out for delivery today, by language.
+NOT_OUT_YET_IN = {
+    "pt": "A sua encomenda ainda não saiu para entrega.",
+    "es": "Tu envío todavía no ha salido para su entrega.",
+    "de": "Ihre Sendung ist noch nicht in Zustellung.",
+    "fr": "Votre colis n'est pas encore en cours de livraison.",
+    "it": "La spedizione non è ancora in consegna.",
+    "nl": "Je pakket is nog niet in bezorging.",
+    "en": "Your parcel is not out for delivery yet.",
+}
+OUT_IF_IN = {
+    "pt": "A sua encomenda pode sair para entrega hoje se confirmar a morada.",
+    "es": "Tu envío puede estar en reparto hoy si confirmas tu dirección.",
+    "de": "Ihre Sendung kann heute in Zustellung gehen, wenn Sie die Adresse "
+    "bestätigen.",
+    "fr": "Votre colis peut être en cours de livraison aujourd'hui si vous "
+    "confirmez votre adresse.",
+    "it": "La spedizione può essere in consegna oggi se confermi l'indirizzo.",
+    "nl": "Je pakket kan vandaag in bezorging gaan als je je adres bevestigt.",
+    "en": "Your parcel can be out for delivery today if you confirm your address.",
+}
+OUT_TOMORROW_IN = {
+    "pt": "A sua encomenda estará em distribuição amanhã.",
+    "es": "Tu envío estará en reparto mañana.",
+    "de": "Ihre Sendung ist morgen in Zustellung.",
+    "fr": "Votre colis sera en cours de livraison demain.",
+    "it": "La spedizione sarà in consegna domani.",
+    "nl": "Je pakket is morgen in bezorging.",
+    "en": "Your parcel will be out for delivery tomorrow.",
+}
+OFFER_TODAY_IN = {
+    "pt": "Novo serviço: entrega hoje para encomendas feitas até às 12:00.",
+    "es": "Nuevo: entrega hoy para pedidos realizados antes de las 12:00.",
+    "de": "Neu: Lieferung heute für Bestellungen bis 12 Uhr.",
+    "fr": "Nouveau : livraison aujourd'hui pour les commandes passées avant 12h.",
+    "it": "Novità: consegna oggi per gli ordini effettuati entro le 12:00.",
+    "nl": "Nieuw: bezorging vandaag voor bestellingen vóór 12:00.",
+    "en": "New: same-day delivery today for orders placed before 12:00.",
+}
+DELIVERY_HOURS_IN = {
+    "pt": "As nossas entregas decorrem entre as 9:00 e as 19:00.",
+    "es": "Nuestros repartos se realizan entre las 9:00 y las 19:00.",
+    "de": "Wir stellen werktags zwischen 8:00 und 20:00 Uhr zu.",
+    "fr": "Nos livraisons ont lieu entre 8h et 18h.",
+    "it": "Le consegne avvengono tra le 9:00 e le 18:00.",
+    "nl": "We bezorgen tussen 9:00 en 18:00 uur.",
+    "en": "Our drivers deliver between 8:00 and 20:00, Monday to Saturday.",
+}
+DRIVER_WINDOW_IN = {
+    "pt": "O estafeta passa entre as 13:00 e as 14:00.",
+    "es": "El repartidor pasará entre las 13:00 y las 14:00.",
+    "de": "Ihr Zusteller kommt zwischen 13:00 und 14:00 Uhr.",
+    "fr": "Votre livreur passera entre 13h00 et 14h00.",
+    "it": "Il corriere passerà tra le 13:00 e le 14:00.",
+    "nl": "De bezorger komt tussen 13:00 en 14:00.",
+    "en": "Your driver, Sam, will be with you between 13:00 and 14:00.",
+}
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize(
+    "said",
+    [NOT_OUT_YET_IN, OUT_IF_IN, OUT_TOMORROW_IN, OFFER_TODAY_IN, DELIVERY_HOURS_IN],
+    ids=["not yet", "if", "tomorrow", "offer", "delivery hours"],
+)
+def test_a_weak_status_label_holds_against_what_doesnt_say_its_out(
+    lang: str, said: dict[str, str]
+) -> None:
+    """Out for delivery not yet, only if, or tomorrow, a delivery today for
+    orders in general, or general delivery hours don't say this parcel is
+    out: the label's on its way, expected today, holds.
+    """
+    result = _today(
+        lang, f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}\n\n{said[lang]}"
+    )
+    assert result.kind is MailKind.IN_TRANSIT
+    assert _expected_today(result)
+
+
+def test_a_weak_status_label_holds_against_a_pickup_points_hours() -> None:
+    """A pickup point open today in a window isn't a delivery today."""
+    result = _today(
+        "pt",
+        f"{WEAK_LABEL_IN['pt']}\n\n{EXPECTED_TODAY_IN['pt']}\n\nO seu ponto de "
+        "recolha está aberto hoje entre as 9:00 e as 19:00.",
+    )
+    assert result.kind is MailKind.IN_TRANSIT
+    assert _expected_today(result)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_the_drivers_window_today_wins_over_a_weak_status_label(lang: str) -> None:
+    """The driver's window is the parcel's: out for delivery."""
+    result = _today(
+        lang,
+        f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}\n\n"
+        f"{DRIVER_WINDOW_IN[lang]}",
+    )
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    [shipment] = result.shipments
+    assert shipment.eta is not None
+    assert shipment.eta.window_start == time(13)
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        (
+            "es",
+            "Tu envío está en camino. A partir de mañana lo recibirás en tu domicilio.",
+        ),
+        ("de", "Ihre Sendung ist unterwegs. Ab morgen 10 Uhr wird sie zugestellt."),
+        (
+            "fr",
+            "Votre colis est en route. Dès demain, il sera livré à votre domicile.",
+        ),
+        (
+            "it",
+            "La tua spedizione è in viaggio. Da domani sarà consegnata al tuo "
+            "indirizzo.",
+        ),
+        ("nl", "Je pakket is onderweg. Vanaf morgen wordt het bezorgd."),
+        (
+            "en",
+            "Your parcel is on its way. From tomorrow, it will be delivered to your "
+            "address.",
+        ),
+    ],
+)
+def test_a_from_sentence_that_tells_the_delivery_dates_it(lang: str, text: str) -> None:
+    """ "From tomorrow, it will be delivered": that sentence's day is the
+    delivery's, though it opens with "from".
+    """
+    result = _today(lang, text)
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.eta is not None
+    assert shipment.eta.start == date(2026, 12, 11)
+
+
+SERVICE_FROM_TOMORROW_IN = {
+    "pt": "A sua encomenda está a caminho. A partir de amanhã, o nosso horário "
+    "de atendimento muda.",
+    "es": "Tu envío está en camino. A partir de mañana, nuestro horario de "
+    "atención cambia.",
+    "de": "Ihre Sendung ist unterwegs. Ab morgen ändern sich unsere Servicezeiten.",
+    "fr": "Votre colis est en route. Dès demain, nos horaires de service changent.",
+    "it": "La tua spedizione è in viaggio. Da domani cambiano gli orari del "
+    "servizio clienti.",
+    "nl": "Je pakket is onderweg. Vanaf morgen veranderen onze openingstijden.",
+    "en": "Your parcel is on its way. From tomorrow, our customer service hours "
+    "change.",
+}
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_from_sentence_of_something_else_dates_nothing(lang: str) -> None:
+    """Service hours that change from tomorrow give the parcel no day."""
+    result = _today(lang, SERVICE_FROM_TOMORROW_IN[lang])
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.eta is None

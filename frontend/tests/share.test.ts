@@ -57,6 +57,28 @@ describe("sharing a parcel", () => {
     );
   });
 
+  test("a missed delivery to collect from a later day says from which day", () => {
+    const later = {
+      ...READY,
+      carrier: "ctt",
+      carrier_name: "CTT",
+      status: "attempted" as const,
+      waiting: true,
+      pickup_point: "Loja CTT Avenidas Novas",
+      available_from: "2026-12-16",
+      collect_by: "2026-12-28",
+      collect_by_typical: false,
+    };
+    assert.deepEqual(shareText(later, { number: false, code: null }, GB, "2026-12-13").split("\n").slice(2), [
+      "At Loja CTT Avenidas Novas",
+      "Collect from Wed, 16 Dec 2026",
+      "Collect by Mon, 28 Dec 2026",
+    ]);
+    for (const today of ["2026-12-16", "2026-12-17", ""]) {
+      assert.doesNotMatch(shareText(later, { number: false, code: null }, GB, today), /Collect from/);
+    }
+  });
+
   test("gives the code only when it's chosen", () => {
     assert.doesNotMatch(
       shareText(READY, { number: false, code: null }, GB),

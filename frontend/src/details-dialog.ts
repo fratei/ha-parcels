@@ -1634,6 +1634,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       parcel,
       { number: this._shareNumber, code: this._shareCode ? code : null },
       this.locale,
+      this.snapshot?.settings.today ?? "",
     );
     return html`<h3 class="section-title">${STRINGS.shareTitle}</h3>
       ${number

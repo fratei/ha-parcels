@@ -1309,7 +1309,8 @@ A parcel's details also help with what its news asks of you:
   2026", with **Pay customs**, or which site to pay through without it (see
   [Customs and import fees](#customs-and-import-fees)).
 - **Share**, for a parcel you may see: its shop and carrier, its news, its
-  pickup point and last day to collect it, as text, through your device's
+  pickup point, from which day it can be collected when that's later than
+  today, and its last day to collect it, as text, through your device's
   share sheet, or copied where it has none. The tracking number goes unless
   you untick it, and the PIN or pickup code only when you tick it, each
   time. Someone else's private parcel can't be shared, nor one marked
@@ -2446,7 +2447,8 @@ a pickup, in the pickup colour: "Waiting for pickup at Loja CTT Exemplo",
 and its details add "after a missed delivery". When its notice says it can
 be collected only from a later day, as CTT's "a partir de amanhã", the
 details also say "from tomorrow" until then, and so do its notifications,
-Assist and `parcels.get_deliveries`; **Parcel ready for pickup** fires that
+**Share** ("Collect from Tue, 15 Dec 2026"), Assist and
+`parcels.get_deliveries`; **Parcel ready for pickup** fires that
 day, and the **Parcel waiting for pickup** condition holds from then (see
 [Automations](#automations)). The sensors, the calendar, the week and the
 cards count it as waiting at once. Its last day to collect it is the day the
@@ -3226,7 +3228,7 @@ for it.
 | Condition | True when |
 | --- | --- |
 | **Parcel expected today** (`parcels.expected_today`) | A parcel counts today, as the **Arriving today** sensor counts it. |
-| **Parcel waiting for pickup** (`parcels.waiting_for_pickup`) | A parcel waits at a pickup point, as the **Ready for pickup** sensor counts it: ready for pickup, or after a missed delivery taken to a point without a next attempt, from the day it can be collected: a missed delivery whose notice says "a partir de amanhã" waits from tomorrow, the day **Parcel ready for pickup** fires. |
+| **Parcel waiting for pickup** (`parcels.waiting_for_pickup`) | A parcel waits at a pickup point, as the **Ready for pickup** sensor counts it, but only from the day it can be collected: ready for pickup, or after a missed delivery taken to a point without a next attempt. A missed delivery whose notice says "a partir de amanhã" holds it from tomorrow, the day **Parcel ready for pickup** fires, while the sensor counts it at once. |
 | **Customs to pay** (`parcels.customs_to_pay`) | Customs hold a parcel until something is paid. |
 
 Each takes these options, all optional, and each takes several values:

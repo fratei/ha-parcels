@@ -126,7 +126,12 @@ HIDDEN = {
     "pickup_point": None,
     "pickup_code": None,
     "has_code": False,
+    "available_from": None,
     "collect_by": None,
+    "collect_by_typical": False,
+    "collect_soon": False,
+    "pickup_map_url": None,
+    "bring_id": False,
     "left_at": None,
     "order_numbers": [],
     "references": [],
@@ -363,6 +368,61 @@ async def test_list(engine: ParcelsEngine, ws: MockHAClientWebSocket) -> None:
         "time_zone": "Europe/Lisbon",
         "today": "2026-11-17",
     }
+
+
+async def test_a_private_pickup_hides_from_when_to_others(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    sam_ws: MockHAClientWebSocket,
+    sam: User,
+    hass_admin_user: MockUser,
+    client: FakeMailClient,
+) -> None:
+    """CTT's missed delivery, to collect from tomorrow, private to Alex.
+
+    Alex sees from when, in the list, the details and get_deliveries, which
+    counts it. Sam sees it as any other private parcel, without from when or
+    any other detail of its pickup, and get_deliveries neither names nor
+    counts it for him.
+    """
+    freezer.move_to("2026-11-17 10:30:00+00:00")
+    client.add("carriers/ctt_attempted_pt.eml")
+    (mailbox,) = engine.mailboxes.values()
+    assert mailbox.coordinator is not None
+    await mailbox.coordinator.async_refresh()
+    await hass.async_block_till_done()
+    [missed] = [
+        parcel
+        for parcel in engine.data.parcels.values()
+        if parcel.state.status is ParcelStatus.ATTEMPTED
+    ]
+    assert missed.state.available_from == date(2026, 11, 18)
+    await call(hass, "update", {"parcel_id": missed.id, "private": True})
+
+    alex = {p["id"]: p for p in (await result(ws, "parcels/list"))["parcels"]}
+    seen = {p["id"]: p for p in (await result(sam_ws, "parcels/list"))["parcels"]}
+    assert alex[missed.id]["available_from"] == "2026-11-18"
+    assert alex[missed.id]["waiting"]
+    assert seen[missed.id] == {**alex[missed.id], **HIDDEN}
+    shown = await result(ws, "parcels/get", parcel_id=missed.id)
+    assert shown["parcel"]["available_from"] == "2026-11-18"
+    await refused(sam_ws, "parcels/get", "not_allowed", parcel_id=missed.id)
+
+    for user, counted in ((hass_admin_user, 1), (sam, 0)):
+        answer = await hass.services.async_call(
+            DOMAIN,
+            "get_deliveries",
+            {},
+            blocking=True,
+            context=Context(user_id=user.id),
+            return_response=True,
+        )
+        assert answer is not None
+        assert missed.id not in str(answer["parcels"])
+        assert answer["private_pickups_later"] == counted
+        assert answer["private_by_kind"].get("ready_for_pickup", 0) == counted
 
 
 async def test_private_parcels(

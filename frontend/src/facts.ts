@@ -24,12 +24,18 @@ export const EXPECTED_FORMAT: Intl.DateTimeFormatOptions = {
 };
 
 /**
- * From when a parcel waiting after a missed delivery can be collected, while
- * that's later than `today`: "from tomorrow", or the day.
+ * The day ("YYYY-MM-DD") a parcel waiting after a missed delivery can be
+ * collected from, while that's later than `today`; else null.
  */
-function availableFrom(parcel: Parcel, today: string, locale: LocaleOptions): string | null {
+export function laterCollectDay(parcel: Parcel, today: string): string | null {
   const day = parcel.available_from;
-  if (!day || !today || day <= today || !waitsAfterMiss(parcel)) {
+  return day && today && day > today && waitsAfterMiss(parcel) ? day : null;
+}
+
+/** From when it can be collected, while later than `today`: "from tomorrow", or the day. */
+function availableFrom(parcel: Parcel, today: string, locale: LocaleOptions): string | null {
+  const day = laterCollectDay(parcel, today);
+  if (!day) {
     return null;
   }
   return day === addDays(today, 1)

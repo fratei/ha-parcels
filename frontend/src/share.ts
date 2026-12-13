@@ -3,7 +3,7 @@
  * shop or the carrier about one shown delivered, and what customs hold it
  * for. Nothing here sends anything.
  */
-import { EXPECTED_FORMAT } from "./facts.ts";
+import { EXPECTED_FORMAT, laterCollectDay } from "./facts.ts";
 import { formatDate, formatDateRange, formatDateTime, formatWindow, type LocaleOptions } from "./format.ts";
 import { carrierLabel, customsSettledLabel, leftAtLabel, parcelTitle, statusLabel } from "./labels.ts";
 import { etaRange, isWaiting } from "./parcels.ts";
@@ -106,15 +106,25 @@ function newsLine(parcel: Parcel, locale: LocaleOptions): string {
 
 /**
  * A parcel as text to share: its name and carrier, its news, its pickup
- * point and last day to collect, and the tracking number and code when
- * chosen.
+ * point, from which day it can be collected while that's later than `today`
+ * and its last day to collect, and the tracking number and code when
+ * chosen. Days are written in full, as the text may be read another day.
  */
-export function shareText(parcel: Parcel, choice: ShareChoice, locale: LocaleOptions): string {
+export function shareText(
+  parcel: Parcel,
+  choice: ShareChoice,
+  locale: LocaleOptions,
+  today = "",
+): string {
   const name = parcelTitle(parcel);
   const carrier = carrierLabel(parcel);
   const lines = [carrier && carrier !== name ? `${name} · ${carrier}` : name, newsLine(parcel, locale)];
   if (parcel.pickup_point) {
     lines.push(fmt(STRINGS.shareAt, { place: parcel.pickup_point }));
+  }
+  const from = laterCollectDay(parcel, today);
+  if (from) {
+    lines.push(fmt(STRINGS.shareCollectFrom, { date: formatDate(from, locale, EXPECTED_FORMAT) }));
   }
   if (parcel.collect_by) {
     const date = formatDate(parcel.collect_by, locale, EXPECTED_FORMAT);
