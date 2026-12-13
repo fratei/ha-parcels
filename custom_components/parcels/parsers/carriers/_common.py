@@ -88,13 +88,13 @@ from ._phrases import (
     COMPARISON_ARTICLES,
     COMPARISON_WORDS,
     CONDITIONAL_PHRASES,
+    CONFIRM_WORDS,
     DEADLINE_WORDS,
     DEFINITE_ARTICLES,
     DELIVERED_THERE_PHRASES,
     DELIVERY_AGENT_WORDS,
     DELIVERY_DAY_LABELS,
     DELIVERY_PROOF_PHRASES,
-    DRIVER_WORDS,
     ELIDED_ARTICLES,
     ETA_LABELS,
     EVENT_LABELS,
@@ -149,11 +149,9 @@ from ._phrases import (
     NUMBER_GAP_WORDS,
     NUMBER_LABELS,
     ONWARD_PHRASES,
-    OPEN_PLACE_WORDS,
     OPENING_HOURS_WORDS,
     OPTION_WORDS,
     ORDER_LABELS,
-    ORDERS_OFFER_PHRASES,
     OTHER_NEWS_WORDS,
     OTHER_ORDER_PHRASES,
     OTHER_PARCEL_AFTER,
@@ -206,7 +204,6 @@ from ._phrases import (
     WAITS_WORDS,
     WEEKDAY_ABBREVIATIONS_DOT,
     WINDOW_AFTER_WORDS,
-    WINDOW_CONNECTORS,
     WINDOW_LABELS,
     WINDOW_NEXT_WORDS,
     WINDOW_WORDS,
@@ -2625,6 +2622,58 @@ def _sentence_settled(sentence: str, lang: str | None) -> bool:
     return settled and not _DUTIES_PENDING_RE.search(sentence)
 
 
+# "Delivered" said of parcels in general, folded: an adjective on a plural
+# noun, then a modal or a general verb ("Delivered parcels can be rated in
+# the app", "As encomendas entregues podem ser avaliadas", "Zugestellte
+# Pakete können …", "Les colis livrés peuvent …"). No parcel's delivery.
+_GENERAL_DELIVERED_RE = re.compile(
+    r"(?<![a-z0-9])(?:(?:delivered|zugestellten?|gelieferten?|ausgelieferten?"
+    r"|bezorgde|afgeleverde|geleverde)\s+(?:parcels|packages|orders|shipments"
+    r"|items|deliveries|pakete|packchen|sendungen|bestellungen|lieferungen"
+    r"|pakketten|pakjes|zendingen|bestellingen)"
+    r"|(?:encomendas|envios|pedidos|paquetes|objetos|colis|commandes|envois"
+    r"|pacchi|spedizioni|ordini)\s+(?:entregues|entregad[oa]s|livree?s"
+    r"|consegnat[ei]))\s+(?:(?:se|si)\s+)?(?:can|cannot|could|may|might|must"
+    r"|should|will|are|podem|poderao|devem|sao|ficam|pueden|podran|deben|son"
+    r"|quedan|konnen|lassen|werden|sind|peuvent|pourront|doivent|sont|restent"
+    r"|possono|potranno|devono|sono|restano|kunnen|kun|kan|worden|zijn|blijven"
+    r"|mogen)(?![a-z0-9])"
+)
+
+
+# Idioms that open with a condition's word, folded: "Anders dan verwacht
+# is je pakket vandaag al in bezorging", "En cuanto a tu pedido, …",
+# "Once again, …".
+_NOT_CONDITION_RE = re.compile(r"(?:anders dan|en cuanto al?|once (?:again|more))\b")
+
+
+def _condition_before(
+    s: str, clause_start: int, clause_end: int, start: int, *, lead_ins: bool = False
+) -> bool:
+    """Return True when a condition before ``start`` in its clause holds it.
+
+    A condition may share its last word with the match: "si vous" in "si
+    vous avez retiré", "if you" in "if you picked up". With ``lead_ins``,
+    only one in the match's own part counts: one before a comma, a colon, a
+    bracket or a dash opens an earlier part ("In case you missed it: your
+    parcel is out for delivery today", "Caso ainda não saiba, a sua
+    encomenda saiu hoje para entrega"), and an idiom is none ("Anders dan
+    verwacht …"), unlike one in its part ("We'll let you know when it's out
+    for delivery").
+    """
+    regex = _conditional_regex()
+    if not lead_ins:
+        found = regex.search(s, clause_start, clause_end)
+        return found is not None and found.start() < start
+    part_start = clause_start
+    for end in _PART_END_RE.finditer(s, clause_start, start):
+        part_start = end.end()
+    return any(
+        found.start() < start and not _NOT_CONDITION_RE.match(s, found.start())
+        for found in regex.finditer(s, part_start, clause_end)
+    )
+
+
 def _match_ok(
     s: str,
     text: str,
@@ -2634,7 +2683,14 @@ def _match_ok(
     *,
     subject: bool = False,
     today: date | None = None,
+    lead_ins: bool = False,
 ) -> bool:
+    """Return True when ``match`` tells its status, as the e-mail's news.
+
+    Not inside an exclusion, asked, under a condition before it in its
+    clause (with ``lead_ins``, in its own part: see ``_condition_before``)
+    or otherwise hypothetical.
+    """
     if any(a <= match.start and match.end <= b for a, b in exclusions):
         return False
     if match.kind is MailKind.CUSTOMS and _duties_settled(
@@ -2652,10 +2708,7 @@ def _match_ok(
         opener=subject and match.kind is MailKind.DELIVERED,
     ):
         return False
-    # A condition may share its last word with the match: "si vous" in "si
-    # vous avez retiré", "if you" in "if you picked up".
-    condition = _conditional_regex().search(s, clause_start, clause_end)
-    if condition is not None and condition.start() < match.start:
+    if _condition_before(s, clause_start, clause_end, match.start, lead_ins=lead_ins):
         return False
     tokens = _tokens_before(s, clause_start, match.start)
     if match.kind is MailKind.SHIPPED and phrase_regex(MESSAGE_WORDS).search(
@@ -2691,6 +2744,7 @@ def _kind_matches(
     subject: bool = False,
     aside: list[_KindMatch] | None = None,
     today: date | None = None,
+    lead_ins: bool = False,
 ) -> list[_KindMatch]:
     """Find the status phrases in folded text, minus hypothetical ones.
 
@@ -2698,7 +2752,9 @@ def _kind_matches(
     language. ``subject`` tells an e-mail's subject from its body. A given
     ``aside`` list receives the guarded wordings left out because they name
     neither this parcel nor a point, or because they share a delivery's
-    line, when they're statements.
+    line, when they're statements. With ``lead_ins``, a condition that
+    opens an earlier part of a phrase's sentence doesn't leave it out ("In
+    case you missed it: your parcel is out for delivery today").
     """
     found: list[_KindMatch] = []
     strays: list[_KindMatch] = []
@@ -2739,6 +2795,10 @@ def _kind_matches(
         kind: [m.span() for m in phrase_regex(phrases).finditer(s)]
         for kind, phrases in KIND_EXCLUSIONS.items()
     }
+    exclusions[MailKind.DELIVERED] = [
+        *exclusions.get(MailKind.DELIVERED, []),
+        *(m.span() for m in _GENERAL_DELIVERED_RE.finditer(s)),
+    ]
     if aside is not None:
         aside += [
             m
@@ -2752,6 +2812,7 @@ def _kind_matches(
                 lang,
                 subject=subject,
                 today=today,
+                lead_ins=lead_ins,
             )
         ]
     result: list[_KindMatch] = []
@@ -2764,6 +2825,7 @@ def _kind_matches(
             lang,
             subject=subject,
             today=today,
+            lead_ins=lead_ins,
         ):
             continue
         if match.decisive:
@@ -2787,7 +2849,13 @@ def _kind_matches(
                 MailKind.READY_FOR_PICKUP, match.start, match.end, left=True
             )
             if not _match_ok(
-                s, text, match, exclusions.get(match.kind, []), lang, subject=subject
+                s,
+                text,
+                match,
+                exclusions.get(match.kind, []),
+                lang,
+                subject=subject,
+                lead_ins=lead_ins,
             ):
                 continue
         elif (
@@ -2807,6 +2875,7 @@ def _kind_matches(
                 lang,
                 subject=subject,
                 today=today,
+                lead_ins=lead_ins,
             ):
                 continue
         elif (
@@ -2827,6 +2896,7 @@ def _kind_matches(
                     lang,
                     subject=subject,
                     today=today,
+                    lead_ins=lead_ins,
                 ):
                     continue
             else:
@@ -4709,8 +4779,12 @@ def _label_only(doc: _Doc, start: int, end: int) -> bool:
     return not doc.folded[start:end].strip(" :-.")
 
 
-def _subject_matches(doc: _Doc) -> list[_KindMatch]:
-    """Return the status phrases of the e-mail's subject, on its own."""
+def _subject_matches(doc: _Doc, *, lead_ins: bool = False) -> list[_KindMatch]:
+    """Return the status phrases of the e-mail's subject, on its own.
+
+    With ``lead_ins``, also those after a lead-in with a condition's word
+    (see ``_kind_matches``).
+    """
     return _kind_matches(
         doc.fsubject,
         doc.subject,
@@ -4718,6 +4792,7 @@ def _subject_matches(doc: _Doc) -> list[_KindMatch]:
         doc.language,
         subject=True,
         today=doc.sender_today,
+        lead_ins=lead_ins,
     )
 
 
@@ -4868,14 +4943,25 @@ _FROM_SENTENCE_RE = re.compile(
 _FROM_DAY_CHARS = 30
 # A delivery said in a "from" sentence itself, folded: its day is the
 # parcel's ("From tomorrow, it will be delivered to your address", "Ab
-# morgen 10 Uhr wird sie zugestellt", "A partir de mañana lo recibirás").
-# Delivered, or to be, or received; not a noun, as "delivery", "entregas"
-# or "Zustellung" in "From tomorrow, our delivery hours change".
+# morgen 10 Uhr wird sie zugestellt", "A partir de mañana lo recibirás",
+# "Dès demain, il arrivera chez vous", "Vanaf morgen komt het bij je aan").
+# Delivered, or to be, arriving or received; not a noun, as "delivery",
+# "entregas", "Zustellung" or "arrival" in "From tomorrow, our delivery
+# hours change".
 _FROM_DELIVERY_RE = re.compile(
     r"(?<![a-z0-9])(?:deliver(?:s|ed)?|entregues?|entregad[oa]s?|entregar\w*"
     r"|zugestellt|zustellen|geliefert|ausgeliefert|liefern|livree?s?|livrer\w*"
     r"|consegnat[oaie]|consegner\w*|bezorgd|bezorgen|geleverd|leveren"
+    r"|arrives?|arriving|arriver\w*|arriva|arrivano|cheg(?:a|am|ara|arao)"
+    r"|lleg(?:a|an|ara|aran)|ankomm\w*|aankom\w*|arriveert"
+    r"|komm(?:t|en)[^\S\n]+(?:\S+[^\S\n]+){0,4}?an(?=[^\S\n]*(?:[.!,;]|$))"
+    r"|kom(?:t|en)[^\S\n]+(?:\S+[^\S\n]+){0,4}?aan(?=[^\S\n]*(?:[.!,;]|$))"
     r"|(?:lo|la|le|o|a) (?:recib|receb|recev|ricev)\w*|receb\w*-l[ao]s?"
+    r"|(?:receiv|recib|receb|recev|ricev|erhalt|ontvang)\w*[^\S\n]+(?:\S+"
+    r"[^\S\n]+){0,2}?(?:parcels?|packages?|orders?|shipments?|encomendas?"
+    r"|envios?|pedidos?|paquetes?|colis|commandes?|pacc(?:o|hi)|spedizion[ei]"
+    r"|ordin[ei]|pakete?|sendung(?:en)?|bestellung(?:en)?|pakket(?:ten)?"
+    r"|zending(?:en)?|bestelling(?:en)?)"
     r"|receive (?:it|them)|(?:sie|ihn|es) erhalten|(?:het|hem) ontvangen)"
     r"(?![a-z0-9])"
 )
@@ -4888,7 +4974,9 @@ def _own_words_end(doc: _Doc, start: int, end: int) -> int:
     "from" and a day ("Tu envío está en camino. A partir de mañana,
     nuestro horario de atención cambia."), which isn't the parcel's, unless
     that sentence tells the delivery itself ("Your parcel is on its way.
-    From tomorrow, it will be delivered to your address.").
+    From tomorrow, it will be delivered to your address."), not of parcels
+    in general ("From tomorrow, delivered parcels can be returned at any DPD
+    Pickup shop.").
     """
     s = doc.folded
     for found in _FROM_SENTENCE_RE.finditer(s, start, end):
@@ -4896,16 +4984,21 @@ def _own_words_end(doc: _Doc, start: int, end: int) -> int:
         if parse_eta(opening, doc.date, doc.tz, doc.language) is None:
             continue
         stop = _BOUNDARY_RE.search(s, found.end(), end)
-        if _FROM_DELIVERY_RE.search(s, found.end(), stop.start() if stop else end):
+        stop_at = stop.start() if stop else end
+        general = [
+            m.span() for m in _GENERAL_DELIVERED_RE.finditer(s, found.end(), stop_at)
+        ]
+        if any(
+            not any(a <= verb.start() and verb.end() <= b for a, b in general)
+            for verb in _FROM_DELIVERY_RE.finditer(s, found.end(), stop_at)
+        ):
             continue
         return found.start() + 1
     return end
 
 
-def _windows(
-    doc: _Doc,
-) -> Iterator[tuple[tuple[time | None, time | None], re.Match[str]]]:
-    """Yield the delivery time windows after window labels, with each label."""
+def _window(doc: _Doc) -> tuple[time | None, time | None] | None:
+    """Find a delivery time window after a window label."""
     for label in phrase_regex(WINDOW_LABELS).finditer(doc.folded):
         index = doc.line_index(label.start())
         line_start, line_end = doc.line(index)
@@ -4919,12 +5012,8 @@ def _windows(
                 if not _skip_eta_line(doc.folded[next_start:next_end]):
                     window = parse_time_window(doc.text[next_start:next_end])
         if window is not None and (window[0] or window[1]):
-            yield window, label
-
-
-def _window(doc: _Doc) -> tuple[time | None, time | None] | None:
-    """Find a delivery time window after a window label."""
-    return next((window for window, _label in _windows(doc)), None)
+            return window
+    return None
 
 
 def _deadline(doc: _Doc, start: int = 0, end: int | None = None) -> date | None:
@@ -4950,14 +5039,14 @@ def _deadline(doc: _Doc, start: int = 0, end: int | None = None) -> date | None:
     return None
 
 
-def _read_eta(doc: _Doc, matches: list[_KindMatch]) -> Eta | None:
-    """Return the expected days the e-mail's words give, with their own window.
-
-    Read after a delivery phrase or an ETA label, in the body, else in the
-    subject; a window elsewhere in the e-mail is ``_window``'s.
-    """
+def _eta(doc: _Doc, kind: MailKind, matches: list[_KindMatch]) -> Eta | None:
+    """Return the expected delivery (or, for pickups, the collection) days."""
+    if kind in (MailKind.DELIVERED, MailKind.RETURN, MailKind.CANCELLED):
+        return None
+    if kind is MailKind.READY_FOR_PICKUP:
+        return Eta(doc.today, _deadline(doc) or doc.today)
     subject = _subject_matches(doc)
-    return (
+    eta = (
         find_eta(_without_handovers(doc.text, matches), doc.date, doc.tz, doc.language)
         or find_eta(
             _without_handovers(doc.subject, subject), doc.date, doc.tz, doc.language
@@ -4965,15 +5054,6 @@ def _read_eta(doc: _Doc, matches: list[_KindMatch]) -> Eta | None:
         or _anchor_eta(doc, matches, subject)
         or _participle_eta(doc)
     )
-
-
-def _eta(doc: _Doc, kind: MailKind, matches: list[_KindMatch]) -> Eta | None:
-    """Return the expected delivery (or, for pickups, the collection) days."""
-    if kind in (MailKind.DELIVERED, MailKind.RETURN, MailKind.CANCELLED):
-        return None
-    if kind is MailKind.READY_FOR_PICKUP:
-        return Eta(doc.today, _deadline(doc) or doc.today)
-    eta = _read_eta(doc, matches)
     if (
         eta is not None
         and eta.start == eta.end
@@ -5851,110 +5931,75 @@ def _confidence(
 
 
 def _weak_label_holds(
-    doc: _Doc, decision: _Decision, body: list[_KindMatch], eta: Eta
+    doc: _Doc,
+    decision: _Decision,
+    spec: CarrierSpec,
+    body: list[_KindMatch],
+    eta: Eta,
 ) -> bool:
     """Return True when a carrier's status label keeps its weak kind for today.
 
     "Estado: Em trânsito" with "Data prevista de entrega" on the e-mail's
     own day is on its way, expected today. Only when nothing else in the
-    e-mail states it's out for delivery: no phrase of it in the subject or
-    the body, as a sentence ("…saiu hoje para entrega") or another status
-    label (a history's newer "Out for delivery"), that states it (see
-    ``_stated``), and no time window for it today (see ``_stated_window``).
+    e-mail says it's out for delivery: no time window today, and no phrase
+    of it in the subject or the body, as a sentence ("…saiu hoje para
+    entrega"), also after a lead-in with a condition's word ("In case you
+    missed it: your parcel is out for delivery today"), or another status
+    label (a history's newer "Out for delivery"), unless negated or only
+    possible (see ``_stated``).
     A decisive headline, as Paack's "Informação recebida", isn't a status
     label. In doubt, out for delivery: a Live Activity that comes early is
     better than one missed.
     """
     if not decision.labelled:
         return False
-    if (eta.window_start is not None or eta.window_end is not None) and (
-        _stated_window(doc, body)
-    ):
+    if eta.window_start is not None or eta.window_end is not None:
         return False
-    return not any(
+    if _says_out(doc, body):
+        return False
+    if _says_out(doc, _subject_matches(doc, lead_ins=True), subject=True):
+        return False
+    matches = _kind_matches(
+        doc.folded,
+        doc.text,
+        spec,
+        doc.language,
+        today=doc.sender_today,
+        lead_ins=True,
+    )
+    progress = _progress_lines(doc, matches)
+    return not _says_out(
+        doc, [m for m in matches if doc.line_index(m.start) not in progress]
+    )
+
+
+def _says_out(doc: _Doc, matches: list[_KindMatch], *, subject: bool = False) -> bool:
+    """Return True when one of ``matches`` states it's out for delivery."""
+    return any(
         match.kind is MailKind.OUT_FOR_DELIVERY
         and _stated(doc, match.start, match.end, subject=subject)
-        for subject, matches in ((False, body), (True, _subject_matches(doc)))
         for match in matches
     )
 
 
 def _stated(doc: _Doc, start: int, end: int, *, subject: bool = False) -> bool:
-    """Return True when the words at ``start:end`` tell the parcel's news today.
+    """Return True when the words at ``start:end`` aren't taken back before them.
 
     In the subject with ``subject``, else in the body. Not negated ("Your
-    parcel is not out for delivery yet"), not a possibility or under a
-    condition ("Your parcel can be out for delivery today if you confirm
-    your address"), not for a later day ("…will be out for delivery
-    tomorrow"); and not in an offer for orders in general ("New: same-day
-    delivery today for orders placed before 12:00") or a place's opening
-    hours ("O seu ponto de recolha está aberto hoje entre as 9:00 e as
-    19:00").
+    parcel is not out for delivery yet") and not a possibility right before
+    them ("Your parcel can be out for delivery today if you confirm your
+    address"), unless it's to confirm them ("Good news, we can confirm: out
+    for delivery today").
     """
     s, text = (doc.fsubject, doc.subject) if subject else (doc.folded, doc.text)
-    clause_start, clause_end = _clause(s, text, start, end, doc.language)
-    before = _tokens_before(s, clause_start, start)
-    return not (
-        _negated(before, doc.language)
-        or any(token in POSSIBILITY_WORDS for token in before[-3:])
-        or _conditional_regex().search(s, clause_start, start)
-        or _condition_after(s, end, clause_end)
-        or (
-            _day_named(s, clause_start, clause_end, doc.sender_today) == _LATER
-            and not phrase_regex(TODAY).search(s, clause_start, clause_end)
-        )
-        or phrase_regex((*ORDERS_OFFER_PHRASES, *OPEN_PLACE_WORDS)).search(
-            s, clause_start, clause_end
-        )
-    )
-
-
-def _condition_after(s: str, end: int, clause_end: int) -> bool:
-    """Return True when a condition follows ``end`` in its part of the clause.
-
-    Up to a comma, or opening the part after it: "…out for delivery today
-    if you confirm your address", "…heute in Zustellung gehen, wenn Sie die
-    Adresse bestätigen". Not a later part's: "…out for delivery today, and
-    if nobody is home…".
-    """
-    regex = _conditional_regex()
-    part = _PART_RE.search(s, end, clause_end)
-    if regex.search(s, end, part.start() if part else clause_end):
-        return True
-    if part is None:
+    clause_start, _clause_end = _clause(s, text, start, end, doc.language)
+    before = _tokens_before(s, clause_start, start)[-3:]
+    if _negated(before, doc.language):
         return False
-    opening = _CLAUSE_START_RE.match(s, part.end(), clause_end)
-    return (
-        regex.match(s, opening.end() if opening else part.end(), clause_end) is not None
+    return not any(
+        token in POSSIBILITY_WORDS and CONFIRM_WORDS.isdisjoint(before[index + 1 :])
+        for index, token in enumerate(before)
     )
-
-
-def _stated_window(doc: _Doc, body: list[_KindMatch]) -> bool:
-    """Return True when the e-mail gives the parcel a time window today.
-
-    The ETA's own words give it ("A tua encomenda chega hoje entre as 14:00
-    e as 16:00"), or a window label does ("Estimated delivery window: 13:00
-    - 15:00"), or the driver's sentence ("Your driver, Sam, will be with you
-    between 13:00 and 14:00"), as ``_stated`` reads it. General delivery
-    hours don't: "Our drivers deliver between 8:00 and 20:00, Monday to
-    Saturday", "As nossas entregas decorrem entre as 9:00 e as 19:00".
-    """
-    read = _read_eta(doc, body)
-    if read is not None and (
-        read.window_start is not None or read.window_end is not None
-    ):
-        return True
-    for _window, label in _windows(doc):
-        clause_start, clause_end = _clause(
-            doc.folded, doc.text, label.start(), label.end(), doc.language
-        )
-        if " ".join(label.group(0).split()) in WINDOW_CONNECTORS and not phrase_regex(
-            DRIVER_WORDS
-        ).search(doc.folded, clause_start, clause_end):
-            continue
-        if _stated(doc, label.start(), label.end()):
-            return True
-    return False
 
 
 def _code_confidence(doc: _Doc, numbers: list[_Number]) -> float:
@@ -6026,7 +6071,7 @@ def parse_with_spec(
             kind in WEAK_KINDS
             and eta is not None
             and eta.start == eta.end == doc.today
-            and not _weak_label_holds(doc, decision, matches, eta)
+            and not _weak_label_holds(doc, decision, spec, matches, eta)
         ):
             kind = MailKind.OUT_FOR_DELIVERY
         event_time = _event_time(

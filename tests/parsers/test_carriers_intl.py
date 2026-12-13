@@ -4429,32 +4429,14 @@ OUT_IF_IN = {
     "nl": "Je pakket kan vandaag in bezorging gaan als je je adres bevestigt.",
     "en": "Your parcel can be out for delivery today if you confirm your address.",
 }
-OUT_TOMORROW_IN = {
-    "pt": "A sua encomenda estará em distribuição amanhã.",
-    "es": "Tu envío estará en reparto mañana.",
-    "de": "Ihre Sendung ist morgen in Zustellung.",
-    "fr": "Votre colis sera en cours de livraison demain.",
-    "it": "La spedizione sarà in consegna domani.",
-    "nl": "Je pakket is morgen in bezorging.",
-    "en": "Your parcel will be out for delivery tomorrow.",
-}
-OFFER_TODAY_IN = {
-    "pt": "Novo serviço: entrega hoje para encomendas feitas até às 12:00.",
-    "es": "Nuevo: entrega hoy para pedidos realizados antes de las 12:00.",
-    "de": "Neu: Lieferung heute für Bestellungen bis 12 Uhr.",
-    "fr": "Nouveau : livraison aujourd'hui pour les commandes passées avant 12h.",
-    "it": "Novità: consegna oggi per gli ordini effettuati entro le 12:00.",
-    "nl": "Nieuw: bezorging vandaag voor bestellingen vóór 12:00.",
-    "en": "New: same-day delivery today for orders placed before 12:00.",
-}
-DELIVERY_HOURS_IN = {
-    "pt": "As nossas entregas decorrem entre as 9:00 e as 19:00.",
-    "es": "Nuestros repartos se realizan entre las 9:00 y las 19:00.",
-    "de": "Wir stellen werktags zwischen 8:00 und 20:00 Uhr zu.",
-    "fr": "Nos livraisons ont lieu entre 8h et 18h.",
-    "it": "Le consegne avvengono tra le 9:00 e le 18:00.",
-    "nl": "We bezorgen tussen 9:00 en 18:00 uur.",
-    "en": "Our drivers deliver between 8:00 and 20:00, Monday to Saturday.",
+TELL_WHEN_OUT_IN = {
+    "pt": "Receberá um SMS quando a sua encomenda estiver em distribuição.",
+    "es": "Te avisaremos cuando tu envío esté en reparto.",
+    "de": "Wir benachrichtigen Sie, sobald Ihre Sendung in Zustellung ist.",
+    "fr": "Vous recevrez un SMS lorsque votre colis sera en cours de livraison.",
+    "it": "Riceverai un SMS quando la spedizione sarà in consegna.",
+    "nl": "Je ontvangt een bericht zodra je pakket in bezorging is.",
+    "en": "We'll send you another e-mail when your parcel is out for delivery.",
 }
 DRIVER_WINDOW_IN = {
     "pt": "O estafeta passa entre as 13:00 e as 14:00.",
@@ -4469,16 +4451,14 @@ DRIVER_WINDOW_IN = {
 
 @pytest.mark.parametrize("lang", LANGS)
 @pytest.mark.parametrize(
-    "said",
-    [NOT_OUT_YET_IN, OUT_IF_IN, OUT_TOMORROW_IN, OFFER_TODAY_IN, DELIVERY_HOURS_IN],
-    ids=["not yet", "if", "tomorrow", "offer", "delivery hours"],
+    "said", [NOT_OUT_YET_IN, OUT_IF_IN, TELL_WHEN_OUT_IN], ids=["not yet", "if", "when"]
 )
 def test_a_weak_status_label_holds_against_what_doesnt_say_its_out(
     lang: str, said: dict[str, str]
 ) -> None:
-    """Out for delivery not yet, only if, or tomorrow, a delivery today for
-    orders in general, or general delivery hours don't say this parcel is
-    out: the label's on its way, expected today, holds.
+    """Out for delivery not yet, only possible if, or a message to come when
+    it is don't say this parcel is out: the label's on its way, expected
+    today, holds.
     """
     result = _today(
         lang, f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}\n\n{said[lang]}"
@@ -4487,15 +4467,172 @@ def test_a_weak_status_label_holds_against_what_doesnt_say_its_out(
     assert _expected_today(result)
 
 
-def test_a_weak_status_label_holds_against_a_pickup_points_hours() -> None:
-    """A pickup point open today in a window isn't a delivery today."""
+# That it's out for delivery, by language, with more in the sentence: what
+# happens when nobody's home, the day it was sent, a shop that's open, or a
+# window without the driver.
+OUT_IF_NOBODY_HOME_IN = {
+    "pt": "A sua encomenda saiu hoje para entrega, se não estiver em casa deixamos "
+    "um aviso.",
+    "es": "Tu envío está hoy en reparto, si no estás en casa lo dejaremos en tu "
+    "punto Pickup.",
+    "de": "Ihre Sendung ist heute in Zustellung, wenn Sie nicht zu Hause sind, "
+    "geben wir sie beim Nachbarn ab.",
+    "fr": "Votre colis est en cours de livraison aujourd'hui, si vous êtes absent, "
+    "nous le déposerons en point relais.",
+    "it": "La tua spedizione è in consegna oggi, se non sei a casa la lasceremo a "
+    "un vicino.",
+    "nl": "Je pakket is vandaag in bezorging, als je niet thuis bent, bezorgen we "
+    "het bij de buren.",
+    "en": "Your parcel is out for delivery today, if you're not at home we'll "
+    "leave it with a neighbour.",
+}
+OUT_SENT_MONDAY_IN = {
+    "pt": "A sua encomenda, expedida na segunda-feira, já saiu para entrega.",
+    "es": "Tu envío, enviado el lunes, ya está en reparto.",
+    "de": "Ihre am Montag versandte Sendung ist jetzt in Zustellung.",
+    "fr": "Votre colis, expédié lundi, est en cours de livraison.",
+    "it": "La tua spedizione, partita lunedì, è in consegna.",
+    "nl": "Je pakket, maandag verzonden, is nu in bezorging.",
+    "en": "Your parcel, sent on Monday, is now out for delivery.",
+}
+OUT_SHOP_OPEN_IN = {
+    "pt": "A sua encomenda saiu hoje para entrega e a nossa loja está aberta até "
+    "às 19:00.",
+    "es": "Tu envío ha salido hoy a reparto y nuestra tienda está abierta hasta "
+    "las 21:00.",
+    "de": "Ihre Sendung ist heute in Zustellung und die Filiale ist bis 18 Uhr "
+    "geöffnet.",
+    "fr": "Votre colis est en cours de livraison aujourd'hui et le point relais est "
+    "ouvert jusqu'à 19h.",
+    "it": "La tua spedizione è in consegna oggi e il punto di ritiro è aperto fino "
+    "alle 19:00.",
+    "nl": "Je pakket is vandaag in bezorging en het afhaalpunt is geopend tot 18:00.",
+    "en": "Your parcel is out for delivery today, or you can collect it from our "
+    "ParcelShop, which is open until 19:00.",
+}
+WINDOW_TODAY_IN = {
+    "pt": "A sua encomenda será entregue entre as 13:00 e as 14:00.",
+    "es": "Tu envío se entregará entre las 13:00 y las 14:00.",
+    "de": "Ihre Zustellerin kommt zwischen 13:00 und 14:00 Uhr.",
+    "fr": "Votre livreuse passera entre 13h00 et 14h00.",
+    "it": "Uno dei nostri corrieri passerà tra le 13:00 e le 14:00.",
+    "nl": "Je pakketbezorger komt tussen 13:00 en 14:00.",
+    "en": "Your parcel will be delivered between 13:00 and 14:00.",
+}
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize(
+    "said",
+    [OUT_IF_NOBODY_HOME_IN, OUT_SENT_MONDAY_IN, OUT_SHOP_OPEN_IN, WINDOW_TODAY_IN],
+    ids=["nobody home", "sent on Monday", "shop open", "window"],
+)
+def test_a_statement_or_a_window_wins_over_a_weak_status_label(
+    lang: str, said: dict[str, str]
+) -> None:
+    """Out for delivery, whatever else its sentence says, or a window today:
+    out for delivery. In doubt, a Live Activity early beats one missed.
+    """
     result = _today(
-        "pt",
-        f"{WEAK_LABEL_IN['pt']}\n\n{EXPECTED_TODAY_IN['pt']}\n\nO seu ponto de "
-        "recolha está aberto hoje entre as 9:00 e as 19:00.",
+        lang, f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}\n\n{said[lang]}"
     )
-    assert result.kind is MailKind.IN_TRANSIT
-    assert _expected_today(result)
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+# A lead-in with a condition's word, then that it's out, by language.
+LEAD_IN_OUT_IN = {
+    "pt": "Caso ainda não saiba, a sua encomenda saiu hoje para entrega.",
+    "es": "En cuanto a tu pedido, te informamos de que ha salido hoy para su entrega.",
+    "de": "Falls Sie es noch nicht wussten: Ihre Sendung ist heute in Zustellung.",
+    "fr": "Au cas où vous l'auriez manqué : votre colis est en cours de livraison "
+    "aujourd'hui.",
+    "it": "Nel caso te lo fossi perso: la tua spedizione è in consegna oggi.",
+    "nl": "Mocht je het gemist hebben: je pakket is vandaag in bezorging.",
+    "en": "In case you missed it: your parcel is out for delivery today.",
+}
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        *LEAD_IN_OUT_IN.items(),
+        ("nl", "Anders dan verwacht is je pakket vandaag al in bezorging."),
+        ("en", "Once again, your parcel is out for delivery today."),
+        (
+            "en",
+            "Your parcel is out for delivery today \u2013 if you're out, we'll leave it "
+            "in your safe place.",
+        ),
+        (
+            "en",
+            "Your parcel is out for delivery today (if you're not in, we'll leave a "
+            "card).",
+        ),
+        (
+            "en",
+            "Your parcel is out for delivery today and if nobody is home we'll leave "
+            "a card.",
+        ),
+        (
+            "pt",
+            "A sua encomenda saiu hoje para entrega e, se não estiver em casa, "
+            "deixamos um aviso.",
+        ),
+        (
+            "en",
+            "Your parcel is out for delivery, once it's delivered we'll send you a "
+            "photo.",
+        ),
+        ("en", "Your Black Friday order is out for delivery."),
+        ("de", "Guten Morgen, Ihre Sendung ist jetzt in Zustellung."),
+        (
+            "en",
+            "Free returns for orders over €50 \u2013 your order is out for delivery today.",
+        ),
+        ("en", "Good news, we can confirm: out for delivery today."),
+    ],
+)
+def test_more_ways_to_say_its_out_win_over_a_weak_status_label(
+    lang: str, text: str
+) -> None:
+    """A lead-in that opens with a condition's word ("In case you missed
+    it:"), a condition after the statement, a word for another day or a
+    confirmation after "can" don't take the statement back.
+    """
+    result = _today(
+        lang, f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}\n\n{text}"
+    )
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+# A delivery window's label, by language.
+WINDOW_LABEL_IN = {
+    "pt": "Intervalo de entrega: 13:00 - 15:00",
+    "es": "Horario de entrega: 13:00 - 15:00",
+    "de": "Ihr Zustellfenster: 13:00 - 15:00 Uhr",
+    "fr": "Plage horaire : 13h00 - 15h00",
+    "it": "Finestra di consegna: 13:00 - 15:00",
+    "nl": "Bezorgvenster: 13:00 - 15:00",
+    "en": "Predicted window: 13:00 - 15:00",
+}
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_more_window_labels_give_todays_window(lang: str) -> None:
+    """ "Intervalo de entrega", "Zustellfenster", "Plage horaire" and the
+    others give the window today: out for delivery, in that window.
+    """
+    result = _today(
+        lang,
+        f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}\n\n"
+        f"{WINDOW_LABEL_IN[lang]}",
+    )
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    [shipment] = result.shipments
+    assert shipment.eta is not None
+    assert (shipment.eta.window_start, shipment.eta.window_end) == (time(13), time(15))
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -4535,11 +4672,43 @@ def test_the_drivers_window_today_wins_over_a_weak_status_label(lang: str) -> No
             "Your parcel is on its way. From tomorrow, it will be delivered to your "
             "address.",
         ),
+        (
+            "en",
+            "Your parcel is on its way. From tomorrow, your parcel will arrive at "
+            "your address.",
+        ),
+        (
+            "en",
+            "Your parcel is on its way. From tomorrow, you'll receive your parcel at "
+            "home.",
+        ),
+        (
+            "pt",
+            "A sua encomenda está a caminho. A partir de amanhã, receberá a "
+            "encomenda em casa.",
+        ),
+        (
+            "pt",
+            "A sua encomenda está a caminho. A partir de amanhã, chega à sua morada.",
+        ),
+        ("es", "Tu envío está en camino. A partir de mañana llegará a tu domicilio."),
+        (
+            "es",
+            "Tu envío está en camino. A partir de mañana recibirás tu pedido en casa.",
+        ),
+        ("de", "Ihre Sendung ist unterwegs. Ab morgen kommt sie bei Ihnen an."),
+        ("fr", "Votre colis est en route. Dès demain, il arrivera chez vous."),
+        (
+            "it",
+            "La tua spedizione è in viaggio. Da domani arriverà al tuo indirizzo.",
+        ),
+        ("nl", "Je pakket is onderweg. Vanaf morgen komt het bij je aan."),
     ],
 )
 def test_a_from_sentence_that_tells_the_delivery_dates_it(lang: str, text: str) -> None:
-    """ "From tomorrow, it will be delivered": that sentence's day is the
-    delivery's, though it opens with "from".
+    """ "From tomorrow, it will be delivered", "…it will arrive" or "…you'll
+    receive your parcel": that sentence's day is the delivery's, though it
+    opens with "from".
     """
     result = _today(lang, text)
     assert result.kind is MailKind.IN_TRANSIT
@@ -4570,3 +4739,60 @@ def test_a_from_sentence_of_something_else_dates_nothing(lang: str) -> None:
     assert result.kind is MailKind.IN_TRANSIT
     [shipment] = result.shipments
     assert shipment.eta is None
+
+
+# "Delivered" said of parcels in general, by language.
+DELIVERED_IN_GENERAL_IN = {
+    "pt": "A sua encomenda está a caminho. As encomendas entregues podem ser "
+    "avaliadas na app.",
+    "es": "Tu envío está en camino. Los envíos entregados se pueden valorar en la app.",
+    "de": "Ihre Sendung ist unterwegs. Zugestellte Pakete können in der App "
+    "bewertet werden.",
+    "fr": "Votre colis est en route. Les colis livrés peuvent être notés dans l'app.",
+    "it": "La tua spedizione è in viaggio. I pacchi consegnati possono essere "
+    "valutati nell'app.",
+    "nl": "Je pakket is onderweg. Bezorgde pakketten kunnen in de app worden "
+    "beoordeeld.",
+    "en": "Your parcel is on its way. Delivered parcels can be rated in the app.",
+}
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        *DELIVERED_IN_GENERAL_IN.items(),
+        (
+            "en",
+            "Your parcel is on its way.\n\nDelivered parcels can be rated in the app.",
+        ),
+        (
+            "en",
+            "Your parcel is on its way. From tomorrow, delivered parcels can be "
+            "returned at any DPD Pickup shop.",
+        ),
+        (
+            "es",
+            "Tu envío está en camino. A partir de mañana, los envíos entregados se "
+            "pueden valorar en la app.",
+        ),
+    ],
+)
+def test_delivered_parcels_in_general_tell_no_delivery(lang: str, text: str) -> None:
+    """ "Delivered parcels can be rated in the app" is about parcels in
+    general: this one is on its way, and a "from tomorrow" sentence of it
+    gives no day.
+    """
+    result = _today(lang, text)
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.eta is None
+
+
+def test_a_delivery_before_delivered_parcels_in_general_reads_delivered() -> None:
+    """The parcel's own delivery still reads as one."""
+    result = _today(
+        "en",
+        "Your parcel was delivered today at 14:32. Delivered parcels can be rated "
+        "in the app.",
+    )
+    assert result.kind is MailKind.DELIVERED

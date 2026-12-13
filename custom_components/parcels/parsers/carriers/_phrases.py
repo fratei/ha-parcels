@@ -4016,11 +4016,36 @@ ETA_LABELS: Final[tuple[str, ...]] = (
     "verwachte bezorging",
     "bezorgmoment",
 )
-# Words that open a time window in a sentence ("between 13:00 and 14:00"):
-# the window is the parcel's in its ETA's own sentence or the driver's, not
-# in general hours ("Our drivers deliver between 8:00 and 20:00"; see
-# _weak_label_holds).
-WINDOW_CONNECTORS: Final[tuple[str, ...]] = (
+WINDOW_LABELS: Final[tuple[str, ...]] = (
+    "janela horaria",
+    "janela de entrega",
+    "intervalo horario",
+    "intervalo de entrega",
+    "hora prevista",
+    "horario previsto",
+    "horario de entrega",
+    "franja horaria",
+    "franja de entrega",
+    "delivery window",
+    "predicted window",
+    "time window",
+    "time slot",
+    "delivery time",
+    "estimated time",
+    "zeitfenster",
+    "zustellzeitfenster",
+    "zustellfenster",
+    "lieferzeit",
+    "creneau",
+    "plage horaire",
+    "heure de livraison",
+    "fascia oraria",
+    "orario di consegna",
+    "finestra di consegna",
+    "tijdvak",
+    "tijdslot",
+    "bezorgtijd",
+    "bezorgvenster",
     "between",
     "entre",
     "zwischen",
@@ -4028,62 +4053,6 @@ WINDOW_CONNECTORS: Final[tuple[str, ...]] = (
     "fra le",
     "dalle",
     "tussen",
-)
-WINDOW_LABELS: Final[tuple[str, ...]] = (
-    "janela horaria",
-    "janela de entrega",
-    "intervalo horario",
-    "hora prevista",
-    "horario previsto",
-    "franja horaria",
-    "franja de entrega",
-    "delivery window",
-    "time window",
-    "time slot",
-    "delivery time",
-    "estimated time",
-    "zeitfenster",
-    "zustellzeitfenster",
-    "lieferzeit",
-    "creneau",
-    "heure de livraison",
-    "fascia oraria",
-    "orario di consegna",
-    "tijdvak",
-    "tijdslot",
-    "bezorgtijd",
-    *WINDOW_CONNECTORS,
-)
-# One who brings the parcel, folded: a time window in their sentence is the
-# parcel's ("Your driver, Sam, will be with you between 13:00 and 14:00",
-# "O estafeta passa entre as 13:00 e as 14:00"), unlike general hours.
-DRIVER_WORDS: Final[tuple[str, ...]] = (
-    "driver",
-    "courier",
-    "estafeta",
-    "motorista",
-    "entregador",
-    "carteiro",
-    "repartidor",
-    "mensajero",
-    "cartero",
-    "zusteller",
-    "paketzusteller",
-    "fahrer",
-    "kurier",
-    "paketbote",
-    "postbote",
-    "livreur",
-    "chauffeur",
-    "coursier",
-    "facteur",
-    "corriere",
-    "autista",
-    "fattorino",
-    "postino",
-    "bezorger",
-    "koerier",
-    "postbode",
 )
 # A possibility right before a status, folded: the status isn't said to hold
 # ("Your parcel can be out for delivery today if you confirm your address",
@@ -4109,47 +4078,17 @@ POSSIBILITY_WORDS: Final[frozenset[str]] = frozenset(
         "kunnen",
     }
 )
-# An offer for orders in general, folded: a delivery today in its sentence
-# isn't the parcel's ("New: same-day delivery today for orders placed before
-# 12:00", "Novo serviço: entrega hoje para encomendas feitas até às 12:00").
-ORDERS_OFFER_PHRASES: Final[tuple[str, ...]] = (
-    "for orders",
-    "for all orders",
-    "para encomendas",
-    "para todas as encomendas",
-    "para pedidos",
-    "para todos los pedidos",
-    "fur bestellungen",
-    "fur alle bestellungen",
-    "pour les commandes",
-    "pour toutes les commandes",
-    "per gli ordini",
-    "per tutti gli ordini",
-    "voor bestellingen",
-    "voor alle bestellingen",
-)
-# A place that is open, folded: a day or a time window in its sentence isn't
-# the parcel's delivery ("O seu ponto de recolha está aberto hoje entre as
-# 9:00 e as 19:00").
-OPEN_PLACE_WORDS: Final[tuple[str, ...]] = (
-    "aberto",
-    "aberta",
-    "abertos",
-    "abertas",
-    "abierto",
-    "abierta",
-    "is open",
-    "are open",
-    "opening hours",
-    "opening times",
-    "geoffnet",
-    "offnungszeit*",
-    "ouvert",
-    "ouverte",
-    "aperto",
-    "aperta",
-    "geopend",
-    "openingstijden",
+# A confirmation after a possibility, folded: the status that follows holds
+# ("Good news, we can confirm: out for delivery today").
+CONFIRM_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "confirm",
+        "confirmar",
+        "bestatigen",
+        "confirmer",
+        "confermare",
+        "bevestigen",
+    }
 )
 OPENING_HOURS_WORDS: Final[tuple[str, ...]] = (
     "horario de funcionamento",
