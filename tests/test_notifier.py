@@ -4791,6 +4791,56 @@ async def test_missed_attempt(
     assert f"- Amazon{SEP}DPD{SEP}{listed}" in str(persistent(hass)).splitlines()
 
 
+async def test_a_missed_delivery_that_is_first_news_joins_the_day(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """A missed delivery that is a parcel's first news, as a registered
+    letter's notice, reaches the phones once, as any missed delivery does,
+    when it happened since the last cut-off. One that happened before, read
+    for the first time now, stays quiet, as old news does.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    await env.start()
+    await env.goto(at(8))
+    old = env.parcel(
+        S.ATTEMPTED,
+        when=at(15, 0, DAY - timedelta(days=1)),
+        merchant=None,
+        carrier="ctt",
+        pickup_point="Loja CTT Saldanha",
+    )
+    env.changed()
+    await env.settle()
+    assert iphone.take() == ipad.take() == []
+
+    await env.goto(at(11, 50))
+    missed = env.parcel(
+        S.ATTEMPTED,
+        when=at(11, 20),
+        merchant=None,
+        carrier="ctt",
+        pickup_point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    env.changed()
+    await env.settle()
+    [started] = iphone.take()
+    [told] = ipad.take()
+    assert started["data"]["tag"] == told["data"]["tag"] == tag_of(missed)
+    assert told["message"] == (
+        f"Missed{SEP}reported 11:20{SEP}taken to Loja CTT Avenidas Novas"
+    )
+    listed = str(persistent(hass))
+    assert "Loja CTT Avenidas Novas" in listed
+    assert "Loja CTT Saldanha" not in listed
+
+    await env.goto(at(12))
+    env.changed()
+    await env.settle()
+    assert iphone.take() == ipad.take() == []
+    assert tag_of(old) not in str(env.notifier.diagnostics())
+
+
 @pytest.mark.parametrize(
     ("details", "message", "listed"),
     [

@@ -13,8 +13,10 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.entity_component import DATA_INSTANCES
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
+from homeassistant.util.language import Dialect, matches
 import probatio as p
 
 from .assist import PHRASES, spoken_answer
@@ -39,6 +41,8 @@ ATTR_ORIGINS = "origins"
 ATTR_PARCEL_ID = "parcel_id"
 ATTR_PARCEL_IDS = "parcel_ids"
 ATTR_PERSON = "person"
+ATTR_TTS_ENGINE = "tts_engine"
+TTS_DOMAIN = "tts"
 ATTR_PRIVATE = "private"
 ATTR_RETURN_ID = "return_id"
 ATTR_REVIEW_ID = "review_id"
@@ -165,6 +169,7 @@ GET_DELIVERIES_SCHEMA = p.Schema(
         p.Optional(ATTR_PERSON): clearable(
             p.All(cv.ensure_list, [cv.entity_domain("person")], p.Length(max=MAX_LIST))
         ),
+        p.Optional(ATTR_TTS_ENGINE): clearable(cv.entity_domain(TTS_DOMAIN)),
     }
 )
 
@@ -333,6 +338,36 @@ def speech_language(hass: HomeAssistant, language: str | None) -> str:
     return found if found in SPEECH_LANGUAGES else "en"
 
 
+def _engine_languages(hass: HomeAssistant, engine: str) -> list[str]:
+    """Return the languages a text-to-speech engine speaks; none without it.
+
+    Its entity is found as Home Assistant's ``async_update_entity`` finds
+    one, through its domain's entity component: Parcels doesn't load
+    text-to-speech, whose package may lack its requirements.
+    """
+    component = hass.data.get(DATA_INSTANCES, {}).get(TTS_DOMAIN)
+    entity = component.get_entity(engine) if component is not None else None
+    languages = getattr(entity, "supported_languages", None)
+    return [code for code in languages or () if isinstance(code, str)]
+
+
+def voice_language(hass: HomeAssistant, engine: str, language: str) -> str | None:
+    """Return the engine's own code for a language, to speak it; None without one.
+
+    As Home Assistant matches languages for Assist ("pt" is "pt-PT" on Home
+    Assistant Cloud, "pt_PT" on Piper, "pt" on an engine with bare codes):
+    the region of Home Assistant's country when the engine has it, else the
+    language's usual one ("en-US", "es-ES"), else its first.
+    """
+    supported = _engine_languages(hass, engine)
+    if country := hass.config.country:
+        found = matches(language, supported, country)
+        if found and Dialect.parse(found[0]).region == country.upper():
+            return found[0]
+    found = matches(language, supported)
+    return found[0] if found else None
+
+
 async def _async_get_deliveries(call: ServiceCall) -> ServiceResponse:
     """Return what arrives today or tomorrow, or everything still to come.
 
@@ -341,7 +376,9 @@ async def _async_get_deliveries(call: ServiceCall) -> ServiceResponse:
     parcels private to someone are left out; with ``person``, what those
     people own or no one does, as their private parcels count for them.
     Private parcels are only counted. ``speech`` says the answer as Assist
-    does, in ``language``: no item names or numbers.
+    does, in ``language``: no item names or numbers. With ``tts_engine``,
+    ``voice_language`` is that engine's code for the language, which
+    ``tts.speak`` needs, or None when it doesn't speak it.
     """
     engine = _engine(call.hass)
     persons = frozenset(call.data.get(ATTR_PERSON) or ())
@@ -362,6 +399,11 @@ async def _async_get_deliveries(call: ServiceCall) -> ServiceResponse:
         ),
         "language": language,
         "speech": spoken_answer(found, language),
+        "voice_language": (
+            voice_language(call.hass, tts_engine, language)
+            if (tts_engine := call.data.get(ATTR_TTS_ENGINE))
+            else None
+        ),
     }
 
 

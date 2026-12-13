@@ -62,11 +62,15 @@ from custom_components.parcels.summary import delivered_today, today
 from custom_components.parcels.views import SYSTEM_VIEWER, parcel_json, viewer_for
 
 from .common import (
+    BARE_VOICES,
+    CLOUD_VOICES,
     OTHER_OWNER,
     OWNER,
+    PIPER_VOICES,
     FakeMailClient,
     add_hub,
     add_mailbox,
+    async_add_voice_engines,
     async_setup_parcels,
     async_wait_reprocess,
     load_message,
@@ -503,6 +507,7 @@ async def test_get_deliveries(
         "private_by_kind": {},
         "language": "en",
         "speech": "Nothing is expected tomorrow.",
+        "voice_language": None,
     }
     result = await call(hass, "get_deliveries", user=sam, response=True)
     assert result is not None
@@ -570,6 +575,76 @@ async def test_get_deliveries_speaks_home_assistants_language(
     )
     assert result is not None
     assert result["language"] == "de"
+
+
+@pytest.mark.parametrize(
+    ("language", "cloud", "piper", "bare"),
+    [
+        ("pt", "pt-PT", "pt_PT", "pt"),
+        ("en", "en-US", "en_US", "en"),
+        ("es", "es-ES", "es_ES", "es"),
+        ("de", "de-DE", "de_DE", "de"),
+        ("fr", "fr-FR", "fr_FR", "fr"),
+        ("it", "it-IT", "it_IT", "it"),
+        ("nl", "nl-NL", "nl_NL", "nl"),
+    ],
+)
+async def test_get_deliveries_gives_the_engines_own_code_for_its_language(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    language: str,
+    cloud: str,
+    piper: str,
+    bare: str,
+) -> None:
+    """tts.speak needs the code the engine lists: Home Assistant Cloud's
+    "pt-PT", Piper's "pt_PT", Google Translate's "pt". In Portugal, a
+    language without a Portuguese region gets its usual one ("en-US").
+    """
+    hass.config.country = "PT"
+    await async_add_voice_engines(
+        hass,
+        {
+            "tts.cloud": CLOUD_VOICES,
+            "tts.piper": PIPER_VOICES,
+            "tts.bare": BARE_VOICES,
+            "tts.english": ["en_US"],
+        },
+    )
+    found = {}
+    for tts_engine in ("tts.cloud", "tts.piper", "tts.bare", "tts.english"):
+        result = await call(
+            hass,
+            "get_deliveries",
+            {"language": language, "tts_engine": tts_engine},
+            response=True,
+        )
+        assert result is not None
+        assert result["language"] == language
+        found[tts_engine] = result["voice_language"]
+    assert found == {
+        "tts.cloud": cloud,
+        "tts.piper": piper,
+        "tts.bare": bare,
+        "tts.english": "en_US" if language == "en" else None,
+    }
+
+
+async def test_get_deliveries_has_no_voice_without_an_engine(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """None asked, an empty one as a blueprint sends, or one not there."""
+    for data in ({}, {"tts_engine": ""}, {"tts_engine": "tts.gone"}):
+        result = await call(hass, "get_deliveries", data, response=True)
+        assert result is not None
+        assert result["voice_language"] is None
+    with pytest.raises(p.Invalid):
+        await call(
+            hass,
+            "get_deliveries",
+            {"tts_engine": "media_player.kitchen"},
+            response=True,
+        )
 
 
 async def test_get_deliveries_for_people_says_no_name_or_number(

@@ -12,11 +12,15 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import dataclasses
 from datetime import timedelta
+import logging
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from hass_nabucasa.voice_data import TTS_VOICES
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_component import EntityComponent
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -261,3 +265,37 @@ async def async_setup_parcels(hass: HomeAssistant) -> ParcelsEngine:
     engine = get_engine(hass)
     assert engine is not None
     return engine
+
+
+# Stand-in text-to-speech engines, by the codes their languages have: Home
+# Assistant Cloud's own list (region codes, "pt-PT"), Piper's ("pt_PT") and
+# bare codes ("pt"), as Google Translate's.
+CLOUD_VOICES = sorted(TTS_VOICES)
+PIPER_VOICES = ["de_DE", "en_GB", "en_US", "es_ES", "es_MX", "fr_FR", "it_IT"]
+PIPER_VOICES += ["nl_BE", "nl_NL", "pt_BR", "pt_PT"]
+BARE_VOICES = ["de", "en", "es", "fr", "it", "nl", "pt"]
+
+
+class VoiceEngine(Entity):
+    """A stand-in text-to-speech engine that speaks these languages."""
+
+    _attr_should_poll = False
+
+    def __init__(self, entity_id: str, languages: Sequence[str]) -> None:
+        """Speak these languages, as ``entity_id``."""
+        self.entity_id = entity_id
+        self.supported_languages = list(languages)
+
+
+async def async_add_voice_engines(
+    hass: HomeAssistant, engines: Mapping[str, Sequence[str]]
+) -> None:
+    """Add text-to-speech engines, by entity ID, with the languages each speaks.
+
+    In text-to-speech's entity component, where Home Assistant finds them,
+    without loading text-to-speech itself.
+    """
+    component = EntityComponent[Entity](logging.getLogger(__name__), "tts", hass)
+    await component.async_add_entities(
+        [VoiceEngine(entity_id, languages) for entity_id, languages in engines.items()]
+    )

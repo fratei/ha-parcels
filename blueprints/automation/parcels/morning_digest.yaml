@@ -7,10 +7,11 @@ blueprint:
 
 
     It never says item names, tracking numbers or codes. Private parcels are
-    only counted, and only those of the people you choose. With a language
-    chosen, the engine is asked to speak it: choose a text-to-speech engine
-    that has it. The phones get it first, so a speaker that fails never
-    keeps it from them.
+    only counted, and only those of the people you choose. The engine speaks
+    it in its own voice for the language, as Home Assistant matches it
+    ("pt-PT" on Home Assistant Cloud, "pt_PT" on Piper), or in its default
+    voice when it has none. The phones get it first, so a speaker that fails
+    never keeps it from them.
   domain: automation
   author: Parcels
   homeassistant:
@@ -102,9 +103,9 @@ actions:
       day: today
       language: !input language
       person: !input people
+      tts_engine: !input tts_engine
     response_variable: found
   - variables:
-      language: !input language
       tts_engine: !input tts_engine
       speakers: !input speakers
       only_home: !input only_home
@@ -137,7 +138,7 @@ actions:
     then:
       - if:
           - condition: template
-            value_template: "{{ (language or '') | length > 0 }}"
+            value_template: "{{ found.voice_language is string }}"
         then:
           - action: tts.speak
             continue_on_error: true
@@ -146,7 +147,7 @@ actions:
             data:
               media_player_entity_id: "{{ speakers }}"
               message: "{{ text }}"
-              language: "{{ language }}"
+              language: "{{ found.voice_language }}"
         else:
           - action: tts.speak
             continue_on_error: true

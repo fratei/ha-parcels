@@ -665,6 +665,10 @@
         "person": {
           "name": "People",
           "description": "Only the parcels of these people, or without an owner, as the triggers' option. Their private parcels are counted for them."
+        },
+        "tts_engine": {
+          "name": "Text-to-speech engine",
+          "description": "The engine that will speak the sentence: the response then gives its own code for the language (voice_language), such as pt-PT, for tts.speak's language, or none when it doesn't speak it."
         }
       }
     },

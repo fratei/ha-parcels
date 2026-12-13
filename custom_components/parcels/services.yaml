@@ -208,6 +208,12 @@ get_deliveries:
           filter:
             - domain: person
           multiple: true
+    tts_engine:
+      required: false
+      selector:
+        entity:
+          filter:
+            - domain: tts
 
 reprocess:
   fields:

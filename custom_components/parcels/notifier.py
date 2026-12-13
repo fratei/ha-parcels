@@ -45,10 +45,12 @@ The day
     Everything happens between the start time and the cut-off, in Home
     Assistant's time zone. At the start time the day's board is built from
     non-terminal parcels expected today (the last day of the ETA is today) and
-    parcels that became ready for pickup since the previous cut-off. Until the
-    cut-off, a parcel joins on the same terms as soon as it's expected today,
-    also when its date became today after the start time, or when it goes out
-    for delivery today or becomes ready for pickup. Nothing starts after the
+    parcels that became ready for pickup, or whose delivery was missed, since
+    the previous cut-off. Until the cut-off, a parcel joins on the same terms
+    as soon as it's expected today, also when its date became today after the
+    start time, or when it goes out for delivery today, becomes ready for
+    pickup or its delivery is missed: a missed delivery that is a parcel's
+    first news is told as any missed delivery is. Nothing starts after the
     cut-off, and the cut-off ends every remaining activity. A pickup parcel is
     on the lock screen on the day it became ready (or the next day when that
     happened after the cut-off); on later days only the persistent
@@ -3069,10 +3071,17 @@ class Notifier:
 
     @staticmethod
     def _joins(state: ParcelState, ctx: _Context) -> bool:
-        """Return True when a parcel joins the day after the start time."""
+        """Return True when a parcel joins the day after the start time.
+
+        Out for delivery on its day; out for delivery, ready for pickup or a
+        missed delivery since the last cut-off, as news. So a missed delivery
+        that is a parcel's first news, as a registered letter's notice, is
+        told as any missed delivery is; one before the last cut-off, read
+        for the first time now, isn't news.
+        """
         if state.status is S.OUT_FOR_DELIVERY and state.eta is not None:
             return state.eta.end == ctx.today
-        if state.status in (S.OUT_FOR_DELIVERY, S.READY_FOR_PICKUP):
+        if state.status in (S.OUT_FOR_DELIVERY, S.READY_FOR_PICKUP, S.ATTEMPTED):
             return (
                 state.status_time is not None and state.status_time >= ctx.prev_cutoff
             )
@@ -3215,8 +3224,8 @@ class Notifier:
 
         While the day is open (see :attr:`_Context.day_open`), a parcel joins
         once it's expected today, also when its date became today after the
-        start time; one ready for pickup only when that's news (see
-        :meth:`_joins`). A return pickup marked done before it joined stays
+        start time; one ready for pickup, or whose delivery was missed, only
+        when that's news (see :meth:`_joins`). A return pickup marked done before it joined stays
         off, and one set before the start time joins only soon after it (see
         :meth:`_return_joins`).
         """

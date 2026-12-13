@@ -1655,9 +1655,12 @@ How they behave:
   one with a single-day date, on the last day of its date range, or announced
   for today. Orders that ride along with a package don't. Until the cut-off, a
   parcel joins later in the day as soon as its date becomes today, on the same
-  terms, or it goes out for delivery or becomes ready for pickup: it starts an
-  activity, or the shared activity counts it. Return pickups get theirs too
-  (see [Return pickups](#return-pickups)).
+  terms, or it goes out for delivery, becomes ready for pickup or its delivery
+  is missed: it starts an activity, or the shared activity counts it. So a
+  missed delivery that is a parcel's first news, as a registered letter's
+  notice, reaches the phones as any missed delivery does; one that happened
+  before the last cut-off, read for the first time later, stays quiet. Return
+  pickups get theirs too (see [Return pickups](#return-pickups)).
 - With more packages than the threshold (3) on one iPhone, they share one
   activity, such as "2 of 5 delivered · next: Amazon via DPD 13–14h", for the
   rest of the day. It names the next package's shop and carrier, or the one
@@ -2644,7 +2647,13 @@ parcels. `private_parcels` counts the private parcels, and
 after a missed delivery the carrier took to a point, is of kind
 `ready_for_pickup`, with its `pickup_point` and its last day to collect it,
 `collect_by`, the e-mail's or with `collect_by_typical` the typical one (see
-[Pickups](#pickups)).
+[Pickups](#pickups)). With `tts_engine`, the text-to-speech engine that will
+speak `speech`, `voice_language` is that engine's own code for the language,
+which `tts.speak` needs: `pt-PT` on Home Assistant Cloud, `pt_PT` on Piper,
+`pt` on Google Translate, as Home Assistant matches languages for Assist,
+in its country's region when the engine has it. It's `null` when the engine
+doesn't speak the language: leave `language` out of `tts.speak` then, for
+the engine's default voice.
 
 ```yaml
 action: parcels.get_deliveries
@@ -3273,10 +3282,11 @@ numbers or codes.
 The speakers speak through `tts.speak`, with the text-to-speech engine you
 choose, on any media players: Sonos lowers what's playing and brings it
 back, Music Assistant's players announce, and Google Cast stops what's
-playing and doesn't resume it. With a language chosen, the digest asks the
-engine to speak it: choose an engine that has it, or it says nothing on the
-speakers. The other messages are English templates you can change, which
-the engine speaks in its own voice. Phones get it first, through their Home
+playing and doesn't resume it. The digest speaks in the engine's voice for
+its language, as the engine names it (`pt-PT` on Home Assistant Cloud,
+`pt_PT` on Piper, `pt` on Google Translate), or in the engine's default
+voice when it doesn't speak the language. The other messages are English
+templates you can change, which the engine speaks in its default voice. Phones get it first, through their Home
 Assistant app's notifier (`notify.send_message`): plain text, which opens
 the app when tapped. A speaker that fails, as an unreachable Sonos, keeps
 nothing from the phones.
@@ -3384,7 +3394,7 @@ downloaded or read, headers included, doesn't turn it on.
 | `parcels.undo_delivery` | Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. A parcel that only the mark was left of, after a re-read found that its e-mails weren't about a parcel, shows no owner or shop, and taking the mark back removes it. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. A delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back. |
 | `parcels.mark_return_picked_up` | Marks a return picked up now (see [Return pickups](#return-pickups)). Its `return_id` is in the return's details on the Parcels page. |
 | `parcels.undo_return_picked_up` | Takes back marking a return picked up. |
-| `parcels.get_deliveries` | Returns what arrives `today` or `tomorrow`, or every parcel still to come (`upcoming`, the default), as the caller may see them on the Parcels page: private parcels are only counted. `person` gives what some people own or no one does, and `speech` says it as Assist does, in `language`. See [Assist](#assist). |
+| `parcels.get_deliveries` | Returns what arrives `today` or `tomorrow`, or every parcel still to come (`upcoming`, the default), as the caller may see them on the Parcels page: private parcels are only counted. `person` gives what some people own or no one does, `speech` says it as Assist does, in `language`, and with `tts_engine`, `voice_language` is that engine's code for the language. See [Assist](#assist). |
 | `parcels.refresh` | Checks all mailboxes, and 17TRACK and the Parcel app when they're on, now. The Parcel app is read at most every 10 minutes. |
 | `parcels.reprocess` | Reads a parcel's or review item's e-mails again with the current parsers, optionally with the AI. The parcel stays the same one: its ID, privacy, merges and kept-apart parcels stay, and it isn't announced again. While a new reading waits under **Needs review** or for the AI, the parcel stays as it was; dismissing it there keeps the parcel. Administrators only. |
 | `parcels.trust_sender` | Trusts a sender's domain, so its e-mails are read as shipping e-mails. Give the domain, or the ID of an e-mail under review from a sender Parcels doesn't know. A sender that was ignored isn't any more, and its e-mails are read again as with `parcels.unignore_sender`. Administrators only. |

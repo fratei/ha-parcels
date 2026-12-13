@@ -32,7 +32,14 @@ from custom_components.parcels.engine import ParcelsEngine
 from custom_components.parcels.models import Parcel
 from custom_components.parcels.parsers.base import Eta
 
-from .common import add_hub, async_setup_parcels
+from .common import (
+    BARE_VOICES,
+    CLOUD_VOICES,
+    PIPER_VOICES,
+    add_hub,
+    async_add_voice_engines,
+    async_setup_parcels,
+)
 from .factories import contribution
 
 BLUEPRINTS = Path(__file__).parents[1] / "blueprints" / "automation" / "parcels"
@@ -219,9 +226,10 @@ async def test_the_digest_says_todays_parcels(
     written: list[ServiceCall],
 ) -> None:
     """At its time, today's deliveries in the language chosen, on the
-    speakers and the phones: names only, the private parcel only counted
-    for its owner.
+    speakers, in the engine's own code for it, and the phones: names only,
+    the private parcel only counted for its owner.
     """
+    await async_add_voice_engines(hass, {ENGINE: PIPER_VOICES})
     read(engine, "msg:a#0", 5, eta=Eta(TODAY, TODAY))
     secret(engine, "msg:b#0", 5, eta=Eta(TODAY, TODAY))
     read(
@@ -258,7 +266,7 @@ async def test_the_digest_says_todays_parcels(
         "entity_id": [ENGINE],
         "media_player_entity_id": SPEAKERS,
         "message": "Previstas para hoje: Loja Exemplo.",
-        "language": "pt",
+        "language": "pt_PT",
     }
     [write] = written
     assert write.data == {
@@ -273,6 +281,54 @@ async def test_the_digest_says_todays_parcels(
     assert len(spoken) == 1
     assert said(written)[1] == "Expected today: Loja Exemplo and 1 private parcel."
     assert_nothing_private(spoken, written)
+
+
+@pytest.mark.parametrize(
+    ("languages", "chosen", "voice"),
+    [
+        (CLOUD_VOICES, "pt", "pt-PT"),
+        (CLOUD_VOICES, "en", "en-US"),
+        (CLOUD_VOICES, "", "en-US"),
+        (PIPER_VOICES, "de", "de_DE"),
+        (BARE_VOICES, "pt", "pt"),
+        (["en_US"], "pt", None),
+    ],
+)
+async def test_the_digest_speaks_with_the_engines_code_or_its_default_voice(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    spoken: list[ServiceCall],
+    languages: list[str],
+    chosen: str,
+    voice: str | None,
+) -> None:
+    """Home Assistant Cloud and Piper list their languages with regions,
+    which tts.speak needs: the digest passes the engine's own code for its
+    language, Home Assistant's without a choice, or none when the engine
+    doesn't speak it, which then speaks in its default voice.
+    """
+    hass.config.country = "PT"
+    await async_add_voice_engines(hass, {ENGINE: languages})
+    read(engine, "msg:a#0", 5, eta=Eta(TODAY, TODAY))
+    await use(
+        hass,
+        (
+            "morning_digest",
+            {
+                "time": "10:30:00",
+                "language": chosen,
+                "tts_engine": ENGINE,
+                "speakers": SPEAKERS,
+            },
+        ),
+    )
+    freezer.move_to("2026-12-10 10:30:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    [speak] = spoken
+    assert speak.data.get("language") == voice
+    assert speak.data["message"]
 
 
 async def test_the_digest_waits_for_a_parcel_and_someone_home(
