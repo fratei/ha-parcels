@@ -11,6 +11,7 @@ import {
   normalizeSnapshot,
   normalizeUnignoreResult,
 } from "../src/normalize.ts";
+import { statusFact } from "../src/facts.ts";
 import type { LocaleOptions } from "../src/format.ts";
 import { parcelStatusLabel } from "../src/labels.ts";
 import { customsText } from "../src/share.ts";
@@ -481,6 +482,7 @@ describe("normalizeParcel", () => {
       pay_by_typical: true,
       settled: false,
       nothing_due: false,
+      settled_at: null,
     });
     assert.equal(parcel.pay_url, "https://p1.appserver.ctt.pt/ProcessoAduaneiro/");
 
@@ -506,6 +508,7 @@ describe("normalizeParcel", () => {
       pay_by_typical: false,
       settled: false,
       nothing_due: false,
+      settled_at: null,
     });
     assert.equal(bad.pay_url, null);
     assert.equal(normalizeParcel({ id: "p1", customs: { amount: 7, currency: "euro" } })?.customs?.amount, null);
@@ -536,6 +539,23 @@ describe("normalizeParcel", () => {
       const odd = normalizeParcel({ id: "p1", status: "exception", customs: { ...hold, settled: bad } });
       assert.equal(odd?.customs?.settled, false);
     }
+  });
+
+  test("reads when a settled hold's notice came, and the status row says it", () => {
+    const hold = { payment: false, amount: null, currency: null, pay_by: null, pay_by_typical: false };
+    const at = "2026-12-12T13:00:00+00:00";
+    const paid = normalizeParcel({
+      id: "p1",
+      status: "exception",
+      status_time: "2026-12-12T12:10:00+00:00",
+      customs: { ...hold, settled: true, settled_at: at },
+    });
+    assert.ok(paid?.customs);
+    assert.equal(paid.customs.settled_at, at);
+    assert.equal(statusFact(paid, GB), "Customs paid · since 12 Dec 2026, 13:00");
+    // While it isn't settled, the time isn't read.
+    const held = normalizeParcel({ id: "p1", status: "exception", customs: { ...hold, settled_at: at } });
+    assert.equal(held?.customs?.settled_at, null);
   });
 
   test("reads when Home Assistant last noted something at the door", () => {

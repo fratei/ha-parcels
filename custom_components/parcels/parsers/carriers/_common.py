@@ -92,6 +92,7 @@ from ._phrases import (
     DELIVERED_THERE_PHRASES,
     DELIVERY_AGENT_WORDS,
     DELIVERY_DAY_LABELS,
+    DELIVERY_PROOF_PHRASES,
     ELIDED_ARTICLES,
     ETA_LABELS,
     EVENT_LABELS,
@@ -134,6 +135,7 @@ from ._phrases import (
     MESSAGE_WORDS,
     MONTH_ABBREVIATIONS_DOT,
     NEGATION_WORDS,
+    NEIGHBOUR_OR_WORDS,
     NEIGHBOUR_PHRASES,
     NEXT_TIME_PHRASES,
     NOT_ETA_WORDS,
@@ -1710,12 +1712,42 @@ def _handed_to_user(
             or any(low <= found.start() < high for low, high in quoted)
         ):
             return True
+    # A neighbour after an option is one to come: "a ti o a un vecino".
     return hints and any(
         not (
-            _negated(_tokens_before(s, start, found.start()), lang)
+            _negated(before := _tokens_before(s, start, found.start()), lang)
+            or any(
+                token in NEIGHBOUR_OR_WORDS.get(found.group(0), ())
+                for token in before[-3:]
+            )
             or any(low <= found.start() < high for low, high in quoted)
         )
         for found in phrase_regex(HANDOVER_HINT_PHRASES).finditer(s, start, stop)
+    )
+
+
+def _proof_next(s: str, text: str, end: int, lang: str | None) -> bool:
+    """Return True when the sentence after ``end`` names a proof of delivery.
+
+    "Delivered by DPD today. Photo proof of delivery attached.": told as
+    one that came, not asked, under a condition, negated or to come.
+    """
+    start = end + 1
+    if start >= len(s) or s[end] == "?":
+        return False
+    stop = _clause(s, text, start, start, lang)[1]
+    if (
+        (stop < len(s) and s[stop] == "?")
+        or _conditional_regex().search(s, start, stop)
+        or any(
+            token in FUTURE_WORDS or token.endswith("'ll")
+            for token in _TOKEN_RE.findall(s, start, stop)
+        )
+    ):
+        return False
+    return any(
+        not _negated(_tokens_before(s, start, found.start()), lang)
+        for found in phrase_regex(DELIVERY_PROOF_PHRASES).finditer(s, start, stop)
     )
 
 
@@ -1724,18 +1756,24 @@ def _handover_doubted(doc: _Doc) -> bool:
 
     A participle with its agent and today, without a time, read as a
     delivery to come (see ``_expected_delivery``), whose sentence says who
-    took it, or names a safe place or a photo (see ``_handed_to_user``):
-    "Delivered by DPD today and signed for by Alex" in an e-mail that gives
-    a time window or a delivery tomorrow, "Delivered by DPD today to your
-    safe place". It may well have come: the reading waits for the user,
-    neither a delivery nor a delivery under way that applies on its own.
+    took it, or names a safe place, a photo, any neighbour or a place it
+    was left at (see ``_handed_to_user``), or whose next sentence names a
+    proof of delivery: "Delivered by DPD today and signed for by Alex" in an
+    e-mail that gives a time window or a delivery tomorrow, "Delivered by
+    DPD today to your safe place", "Delivered by DPD today, left at the
+    door", "Delivered by DPD today. Photo proof of delivery attached." It may
+    well have come: the reading waits for the user, neither a delivery nor
+    a delivery under way that applies on its own.
     """
     s, text, lang = doc.folded, doc.text, doc.language
     for match, clause_start, clause_end in _agent_participles(s, text, lang):
         if (
             phrase_regex(TODAY).search(s, match.end, clause_end)
             and not _delivery_time(s, match.end, clause_end)
-            and _handed_to_user(s, text, match.end, clause_end, lang, hints=True)
+            and (
+                _handed_to_user(s, text, match.end, clause_end, lang, hints=True)
+                or _proof_next(s, text, clause_end, lang)
+            )
             and _expected_delivery(
                 s, text, match, clause_start, clause_end, lang, doc.sender_today
             )

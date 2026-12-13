@@ -22,8 +22,9 @@ Who
 What
     "<Shop> shipped order <n> without a tracking number. Open the order page
     to find it, then add it here.", opening the parcel's details, with the
-    actions "Open order page" (only with a link) and "Add number" (a text
-    field). The reply sets the parcel's tracking number as Edit does, with
+    actions "Open order page" (only with a link on a host Parcels' links
+    allow, see :func:`.links.allowed`; else "Find it on the shop's website")
+    and "Add number" (a text field). The reply sets the parcel's tracking number as Edit does, with
     the rights of the user whose phone it came from; a reply from a user
     who can't see the parcel is ignored, silently. Only a reply that can be
     a number counts (``plausible_number``: no words such as "thanks"); one
@@ -60,6 +61,7 @@ from homeassistant.util import dt as dt_util
 
 from .awaiting import awaiting_number, parcel_order_link, reminder_anchor
 from .engine import plausible_number
+from .links import allowed
 from .models import Origin, Parcel, dt_from_str, dt_to_str, local_date, one_day
 from .muting import Muting
 from .notifier import (
@@ -162,6 +164,16 @@ def _kind(value: str) -> DeviceKind:
 def _shop(parcel: Parcel, label: str) -> str:
     """Return the shop's name for a reminder."""
     return _clean(parcel.state.merchant) or _clean(label) or "The shop"
+
+
+def reminder_link(parcel: Parcel) -> str | None:
+    """Return the shop's order page a reminder may open: only on an allowed host.
+
+    The page shows the shop's link to who may see the parcel; a phone gets
+    it only on a host Parcels' links allow (see :func:`.links.allowed`).
+    """
+    link = parcel_order_link(parcel)
+    return link if allowed(link) else None
 
 
 def reminder_message(parcel: Parcel, label: str, link: str | None) -> str:
@@ -442,7 +454,7 @@ class NumberReminders:
         if notifier is None or anchor is None or not devices:
             return
         token = secrets.token_hex(8)
-        link = parcel_order_link(parcel)
+        link = reminder_link(parcel)
         message = reminder_message(parcel, anchor.label, link)
         url = notifier.parcel_url(parcel.id)
         sent: dict[str, str] = {}
@@ -585,9 +597,7 @@ class NumberReminders:
             for phone in notifier.phone_recipients()
             if phone.service in services and not phone.persons.isdisjoint(persons)
         }
-        link = (
-            parcel_order_link(parcel) if actions and awaiting_number(parcel) else None
-        )
+        link = reminder_link(parcel) if actions and awaiting_number(parcel) else None
         url = notifier.parcel_url(parcel.id)
         for service, value in services.items():
             if mine and service not in mine:

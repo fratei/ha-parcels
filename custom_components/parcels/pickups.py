@@ -5,7 +5,8 @@ missed delivery the carrier took it to a point (one it names, with no next
 attempt). Its last day to collect it is the date the carrier's e-mail gives
 (``ParcelState.collect_by``). Without one, it's the typical day: the
 carrier's documented holding time for that kind of point, counted from the
-day it became ready (the status time). Where the carrier's own pages give
+day it became ready (the status time), or, when its news gave no day, the
+day Parcels first read it. Where the carrier's own pages give
 different times, the shortest counts, so that a reminder is never late; the
 page shows it as typical. A carrier without a documented time gets no day
 and no reminder, only "collect soon". Working days skip weekends and Home
@@ -47,6 +48,13 @@ pages, read in December 2026 and keyed as in that research:
   or 8 days, in a locker or at a Ponto Pack.
 - DHLEC1, DHLEC2 (dhl.com/pt-pt ecommerce help, snippets): 10 days at a DHL
   eCommerce ServicePoint, with an ID; DHL Express: none.
+- DHLP1 https://www.dhl.de/de/privatkunden/pakete-empfangen/an-einem-abholort-empfangen/filiale-empfang.html
+  (read): DHL Paket, Germany's, whose numbers start "JJD": 7 Werktage at a
+  Postfiliale or Paketshop, with an official photo ID ("amtlichen
+  Lichtbildausweis"); at a Packstation 7 calendar days, or 9 after a missed
+  delivery. Werktage count Saturdays, so 7 calendar days are the earlier
+  day. DHLP2 https://www.dhl.de/en/privatkunden/hilfe-kundenservice/packstation/empfangen.html
+  (read): the Packstation's 7 days include the day it's placed there.
 - UPS, FedEx, Paack, Vinted Go and the others: none documented for
   Portugal or Spain; FedEx says each notice gives its own time.
 
@@ -122,6 +130,7 @@ HOLDING: Final[dict[str, dict[PointKind, Holding]]] = {
     "seur": {PointKind.LOCKER: Holding(5)},
     "inpost": {PointKind.COUNTER: Holding(5), PointKind.LOCKER: Holding(5)},
     "dhl": {PointKind.COUNTER: Holding(10)},
+    "dhl_paket": {PointKind.COUNTER: Holding(7), PointKind.LOCKER: Holding(6)},
 }
 # Amazon's own times for the points it ships to, as one picked at checkout.
 _AMAZON_HUB_LOCKER: Final = Holding(3)
@@ -158,6 +167,8 @@ _NETWORKS: Final = (
 _ID_CARRIERS: Final = frozenset({"ctt", "ctt_expresso", "gls", "dhl", "correos"})
 # A DHL Express waybill: ten digits, the last the others modulo 7.
 _DHL_EXPRESS_RE: Final = re.compile(r"[0-9]{10}")
+# A DHL Paket (Germany) number: "JJD" and digits.
+_DHL_PAKET_RE: Final = re.compile(r"JJD[0-9]{8,30}")
 # An address: a postcode of Portugal; one of Spain, France, Italy or
 # Germany, or of the Netherlands, before its town; a UK one, with its
 # space; or a street with a number. A shop's or a locker's number isn't
@@ -243,6 +254,12 @@ def _dhl_express(state: ParcelState) -> bool:
     )
 
 
+def _dhl_paket(state: ParcelState) -> bool:
+    return state.carrier == "dhl" and bool(
+        _DHL_PAKET_RE.fullmatch((state.tracking_number or "").upper())
+    )
+
+
 def _carrier_holdings(state: ParcelState, *, network: bool = False) -> list[Holding]:
     """Return the carrier's own times for a parcel's point.
 
@@ -251,9 +268,9 @@ def _carrier_holdings(state: ParcelState, *, network: bool = False) -> list[Hold
     or of an unknown carrier's, gets that network's times (Amazon's orders).
     """
     if _dhl_express(state):
-        # DHL Express documents no time; only DHL eCommerce does.
+        # DHL Express documents no time; DHL eCommerce and DHL Paket do.
         return []
-    carrier = state.carrier or ""
+    carrier = "dhl_paket" if _dhl_paket(state) else state.carrier or ""
     if network and carrier in ("", "amazon"):
         carrier = _network(state.pickup_point) or carrier
     times = HOLDING.get(carrier, {})
@@ -292,23 +309,26 @@ def last_day(state: ParcelState, workdays: WorkingDaysLike) -> LastDay | None:
     """Return the last day to collect a waiting parcel, or None when not known.
 
     The carrier's e-mail's date, else the typical day, from when the parcel
-    became ready (see :func:`holdings`).
+    became ready, or from when that news was first read when it gave no day
+    (see :func:`holdings`).
     """
     if state.collect_by is not None:
         return LastDay(state.collect_by)
     times = holdings(state)
-    if not times or state.status_time is None:
+    ready = state.status_time or state.status_by
+    if not times or ready is None:
         return None
-    start = local_date(state.status_time)
+    start = local_date(ready)
     return LastDay(min(_add(start, hold, workdays) for hold in times), typical=True)
 
 
 def bring_id(state: ParcelState) -> bool:
-    """Return True when the point asks for an ID: a counter of CTT, GLS,
-    DHL eCommerce or Correos (see above)."""
+    """Return True when the point asks for an ID: a counter of CTT, GLS, DHL
+    eCommerce, DHL Paket or Correos, named as one (see above); not a locker,
+    nor a point whose name isn't known."""
     if not waiting(state) or state.carrier not in _ID_CARRIERS or _dhl_express(state):
         return False
-    return point_kind(state.pickup_point) is not PointKind.LOCKER
+    return point_kind(state.pickup_point) is PointKind.COUNTER
 
 
 def has_address(point: str | None) -> bool:

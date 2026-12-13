@@ -1,0 +1,126 @@
+blueprint:
+  name: "Parcels: announce deliveries on speakers"
+  description: >-
+    Says on your speakers when a parcel is out for delivery and when it's
+    delivered, within the hours you choose and, if you like, only when
+    someone is home.
+
+
+    A parcel is named by its shop, else its carrier. It never says item
+    names, tracking numbers or codes. Private parcels are left out unless
+    you choose otherwise, and then they're only "a private parcel".
+  domain: automation
+  author: Parcels
+  homeassistant:
+    min_version: "2026.11.0"
+  input:
+    speakers_section:
+      name: Speakers
+      icon: mdi:speaker
+      input:
+        tts_engine:
+          name: Text-to-speech engine
+          selector:
+            entity:
+              filter:
+                - domain: tts
+        speakers:
+          name: Speakers
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: media_player
+    when_section:
+      name: When
+      icon: mdi:clock-outline
+      input:
+        start:
+          name: From
+          default: "08:00:00"
+          selector:
+            time: {}
+        end:
+          name: Until
+          default: "21:00:00"
+          selector:
+            time: {}
+        only_home:
+          name: Only when someone is home
+          default: true
+          selector:
+            boolean: {}
+        out_for_delivery:
+          name: When a parcel is out for delivery
+          default: true
+          selector:
+            boolean: {}
+        delivered:
+          name: When a parcel is delivered
+          default: true
+          selector:
+            boolean: {}
+        private_parcels:
+          name: Private parcels too
+          description: Said as "a private parcel", never their shop.
+          default: false
+          selector:
+            boolean: {}
+    messages_section:
+      name: Messages
+      icon: mdi:message-text-outline
+      collapsed: true
+      description: >-
+        Templates. {{ parcel }} is the shop, else the carrier, else "a
+        parcel"; {{ shop }} and {{ carrier }} are empty when not known or
+        private.
+      input:
+        out_message:
+          name: Out for delivery
+          default: "Out for delivery: {{ parcel }}."
+          selector:
+            text: {}
+        delivered_message:
+          name: Delivered
+          default: "Delivered: {{ parcel }}."
+          selector:
+            text: {}
+
+mode: queued
+max: 10
+
+triggers:
+  - trigger: parcels.out_for_delivery
+    id: out_for_delivery
+  - trigger: parcels.delivered
+    id: delivered
+
+variables:
+  out_for_delivery: !input out_for_delivery
+  delivered: !input delivered
+  private_parcels: !input private_parcels
+  only_home: !input only_home
+  shop: "{{ '' if trigger.private else (trigger.get('merchant') or '') }}"
+  carrier: "{{ '' if trigger.private else (trigger.get('carrier_name') or '') }}"
+  parcel: "{{ 'a private parcel' if trigger.private else (shop or carrier or 'a parcel') }}"
+  out_text: !input out_message
+  delivered_text: !input delivered_message
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ (out_for_delivery if trigger.id == 'out_for_delivery' else delivered)
+         and (private_parcels or not trigger.private) }}
+  - condition: time
+    after: !input start
+    before: !input end
+  - condition: template
+    value_template: "{{ not only_home or states('zone.home') | int(0) > 0 }}"
+
+actions:
+  - action: tts.speak
+    target:
+      entity_id: !input tts_engine
+    data:
+      media_player_entity_id: !input speakers
+      message: "{{ out_text if trigger.id == 'out_for_delivery' else delivered_text }}"

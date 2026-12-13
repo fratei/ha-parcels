@@ -1,0 +1,140 @@
+blueprint:
+  name: "Parcels: morning digest"
+  description: >-
+    At a time you choose, when a parcel is expected today, says what arrives
+    today on your speakers and sends it to your phones: out for delivery,
+    expected, next attempts and what waits for pickup, as Assist answers.
+
+
+    It never says item names, tracking numbers or codes. Private parcels are
+    only counted, and only those of the people you choose. Choose a
+    text-to-speech engine that speaks the digest's language.
+  domain: automation
+  author: Parcels
+  homeassistant:
+    min_version: "2026.11.0"
+  input:
+    when_section:
+      name: When
+      icon: mdi:clock-outline
+      input:
+        time:
+          name: Time
+          default: "08:00:00"
+          selector:
+            time: {}
+        people:
+          name: People
+          description: >-
+            Only parcels of these people, or of no one; their private parcels
+            are counted. Empty: every parcel that isn't private.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: person
+        language:
+          name: Language
+          description: Empty for Home Assistant's language.
+          default: ""
+          selector:
+            language:
+              languages: [en, pt, es, de, fr, it, nl]
+              native_name: true
+    speakers_section:
+      name: Speakers
+      icon: mdi:speaker
+      input:
+        tts_engine:
+          name: Text-to-speech engine
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: tts
+        speakers:
+          name: Speakers
+          description: Leave empty to send it to phones only.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: media_player
+        only_home:
+          name: Speak only when someone is home
+          default: true
+          selector:
+            boolean: {}
+    phones_section:
+      name: Phones
+      icon: mdi:cellphone
+      input:
+        phones:
+          name: Phones
+          description: The Home Assistant app on each phone. Leave empty to speak only.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - integration: mobile_app
+                  domain: notify
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: time
+    at: !input time
+
+conditions:
+  - condition: parcels.expected_today
+    options:
+      person: !input people
+
+actions:
+  - action: parcels.get_deliveries
+    data:
+      day: today
+      language: !input language
+      person: !input people
+    response_variable: found
+  - variables:
+      tts_engine: !input tts_engine
+      speakers: !input speakers
+      only_home: !input only_home
+      phones: !input phones
+      private: "{{ found.private_by_kind }}"
+      arriving: >-
+        {{ (found.parcels
+            | selectattr('kind', 'in', ['out_for_delivery', 'expected', 'next_attempt'])
+            | list | count)
+           + private.get('out_for_delivery', 0) + private.get('expected', 0)
+           + private.get('next_attempt', 0) }}
+      text: "{{ found.speech }}"
+  - condition: template
+    value_template: "{{ arriving > 0 }}"
+  - if:
+      - condition: template
+        value_template: "{{ (speakers or []) | count > 0 and (tts_engine or '') | length > 0 }}"
+      - condition: template
+        value_template: "{{ not only_home or states('zone.home') | int(0) > 0 }}"
+    then:
+      - action: tts.speak
+        target:
+          entity_id: "{{ tts_engine }}"
+        data:
+          media_player_entity_id: "{{ speakers }}"
+          message: "{{ text }}"
+  - if:
+      - condition: template
+        value_template: "{{ (phones or []) | count > 0 }}"
+    then:
+      - action: notify.send_message
+        target:
+          entity_id: "{{ phones }}"
+        data:
+          title: Parcels
+          message: "{{ text }}"

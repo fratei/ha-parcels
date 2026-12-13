@@ -27,7 +27,9 @@ What
 The alerts sent are kept with the engine data, by parcel, and so is when
 each of today's delivery windows was first seen. Whether alerts are on or
 not, the page and the sensors are told when a delivery window is missed
-(``SIGNAL_DATA_UPDATED``): nothing else reports that moment.
+(``SIGNAL_DATA_UPDATED``): nothing else reports that moment. So are
+automations, of the parcels that newly need attention (see :mod:`.news`),
+once no mailbox is being read.
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ from .buttons import offers
 from .const import CONF_ATTENTION_ALERTS, DEFAULT_ATTENTION_ALERTS, SIGNAL_DATA_UPDATED
 from .models import Parcel, dt_from_str, dt_to_str, local_date, one_day
 from .muting import Muting
+from .news import async_tell, attention_news
 from .notifier import CLEAR_NOTIFICATION, ORANGE, DeviceKind, describe_error
 from .summary import day_text
 
@@ -406,6 +409,7 @@ class AttentionAlerts:
                 if found:
                     current[parcel.id] = found[0]
             wake = next_change(parcels.values(), now)
+        self._tell_automations(now)
         for parcel_id, record in list(records.items()):
             if not record["cleared"] and parcel_id not in current:
                 await self._async_take_off(parcel_id)
@@ -436,6 +440,24 @@ class AttentionAlerts:
             if (parcel := parcels.get(parcel_id)) is not None:
                 await self._async_alert(parcel, concern, today, phones)
         return wake
+
+    def _tell_automations(self, now: datetime) -> None:
+        """Tell automations of the parcels that newly need attention.
+
+        Whether alerts are on or not. Not while mailboxes are read: the news
+        read may answer it, and the engine looks again once they're done.
+        """
+        engine = self._engine
+        if engine.reading_mail:
+            engine.look_again_after_mail()
+            return
+        with one_day():
+            news, changed = attention_news(
+                engine.data.engine, engine.data.parcels.values(), now, engine.workdays
+            )
+        if changed:
+            engine.async_schedule_save()
+        async_tell(self.hass, news)
 
     def _see_windows(
         self, parcels: Mapping[str, Parcel], now: datetime, today: date

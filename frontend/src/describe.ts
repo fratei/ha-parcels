@@ -13,7 +13,13 @@ import {
   formatWindow,
   type LocaleOptions,
 } from "./format.ts";
-import { carrierLabel, customsSettledLabel, isCustomsHold, parcelStatusLabel } from "./labels.ts";
+import {
+  boxCustomsLabel,
+  carrierLabel,
+  customsSettledLabel,
+  isCustomsHold,
+  parcelStatusLabel,
+} from "./labels.ts";
 import { diffDays, localDateOf } from "./dates.ts";
 import { etaRange, isActiveParcel } from "./parcels.ts";
 import type { Placement } from "./placement.ts";
@@ -87,9 +93,9 @@ function lateLabel(placement: Placement | null, locale: LocaleOptions): string |
 
 /**
  * The first line of a chip that needs attention, from its first concern:
- * "Late · expected Tue 14" (the week's, when it's late there), "Window missed
- * · 13:00–14:00", "No news for 5 working days" or "Delayed"; with `label`,
- * the accessible form. Null when it needs none.
+ * "Late · expected Tue 14" (the week's, when it's late there, never for a
+ * customs hold), "Window missed · 13:00–14:00", "No news for 5 working days"
+ * or "Delayed"; with `label`, the accessible form. Null when it needs none.
  */
 function attentionLine(
   parcel: Parcel,
@@ -97,7 +103,12 @@ function attentionLine(
   locale: LocaleOptions,
   label: boolean,
 ): string | null {
-  const late = label ? lateLabel(placement, locale) : lateText(placement, locale);
+  // A customs hold carried into today isn't late: its box says what it asks.
+  const late = isCustomsHold(parcel)
+    ? null
+    : label
+      ? lateLabel(placement, locale)
+      : lateText(placement, locale);
   if (late) {
     return late;
   }
@@ -195,9 +206,10 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
   if (carrier) {
     parts.push(carrier);
   }
-  // The week's boxes show no status, but what customs ask for, they say.
+  // The week's boxes show no status, but what customs ask for, they say, in
+  // words a narrow column shows whole.
   if (options.showStatus || isCustomsHold(parcel)) {
-    const status = parcelStatusLabel(parcel);
+    const status = options.showStatus ? parcelStatusLabel(parcel) : boxCustomsLabel(parcel);
     if (status) {
       parts.push(status);
     }

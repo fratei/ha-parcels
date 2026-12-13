@@ -188,6 +188,26 @@ get_deliveries:
             - today
             - tomorrow
             - upcoming
+    language:
+      required: false
+      selector:
+        select:
+          translation_key: speech_language
+          options:
+            - en
+            - pt
+            - es
+            - de
+            - fr
+            - it
+            - nl
+    person:
+      required: false
+      selector:
+        entity:
+          filter:
+            - domain: person
+          multiple: true
 
 reprocess:
   fields:

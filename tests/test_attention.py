@@ -20,7 +20,7 @@ from custom_components.parcels.attention import (
 )
 from custom_components.parcels.const import MailKind, ParcelStatus
 from custom_components.parcels.models import Origin, Parcel, ParcelEvent, Source
-from custom_components.parcels.parsers.base import Eta
+from custom_components.parcels.parsers.base import CustomsDue, Eta
 
 S = ParcelStatus
 CREATED = datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
@@ -241,6 +241,27 @@ def test_late_after_a_problem_on_its_day_is_not_alerted(problem: ParcelStatus) -
         step(problem, nov(16, 11), Eta(day(18), day(18))),
     )
     assert only(again, nov(19, 9)).alert
+
+
+def test_a_customs_hold_is_never_late() -> None:
+    """Held at customs since yesterday, or past its expected day: it says
+    what it asks, not that it's late. A problem other than customs is.
+    """
+    held = ParcelEvent(
+        time=nov(16, 11),
+        source=Source.PARSER,
+        origin="shop",
+        status=S.EXCEPTION,
+        kind=MailKind.CUSTOMS,
+        customs=CustomsDue(payment=True, amount="6.75", currency="EUR"),
+    )
+    since_yesterday = build(held)
+    assert since_yesterday.state.customs is not None
+    assert concerns(since_yesterday, nov(17, 9), WEEKDAYS) == []
+    past_its_day = build(step(S.IN_TRANSIT, nov(13), Eta(day(16), day(16))), held)
+    assert concerns(past_its_day, nov(18, 9), WEEKDAYS) == []
+    problem = build(step(S.EXCEPTION, nov(16, 11)))
+    assert only(problem, nov(17, 9)).reason == REASON_LATE
 
 
 def test_archived_or_waiting_parcels_need_nothing() -> None:

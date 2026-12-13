@@ -778,6 +778,15 @@ HELD_IN = {
     "it": f"La spedizione {DX} è trattenuta in dogana.",
     "nl": f"Uw zending {DX} wordt door de douane vastgehouden.",
 }
+CLEARING_IN = {
+    "en": f"Your shipment {DX} is in customs clearance.",
+    "pt": f"A sua encomenda {RR} está em desalfandegamento.",
+    "es": f"Su envío {DX} está en trámite de aduanas.",
+    "de": f"Ihre Sendung {DX} ist in der Verzollung.",
+    "fr": f"Votre envoi {DX} est en dédouanement.",
+    "it": f"La spedizione {DX} è in fase di sdoganamento.",
+    "nl": f"Uw zending {DX} wordt ingeklaard bij de douane.",
+}
 SENDER_IN = {
     "en": "noreply@dhl.com",
     "pt": "noreply@ctt.pt",
@@ -939,14 +948,229 @@ OTHER_PAID = [
     ("it", "L'ordine è già stato pagato."),
     ("nl", "De verzendkosten zijn al betaald."),
     ("nl", "Uw bestelling is betaald met iDEAL."),
+    # Another fee than the duties.
+    ("en", "Your storage fee has been paid."),
+    ("en", "The return fee was paid."),
+    ("en", "The handling fee was paid."),
+    ("pt", "A taxa de armazenagem foi paga."),
+    ("pt", "A taxa de devolução foi paga."),
+    ("es", "Los gastos de almacenaje han sido pagados."),
+    ("es", "La tasa de almacenamiento ya está pagada."),
+    ("de", "Die Lagergebühr wurde bezahlt."),
+    ("fr", "Les frais de stockage ont été payés."),
+    ("it", "La tassa di giacenza è stata pagata."),
+    ("nl", "De opslagkosten zijn betaald."),
 ]
 
 
 @pytest.mark.parametrize(("lang", "paid"), OTHER_PAID)
 def test_paying_for_something_else_settles_nothing(lang: str, paid: str) -> None:
-    """The order or the shipping paid leaves the duties to pay."""
+    """The order, the shipping or another fee paid leaves the duties to pay."""
     text = f"{HELD_IN[lang]}\n{DUTIES_IN[lang]}\n{paid}"
     assert _customs(text, "dhl") == DUE
+
+
+# Another parcel's duties said paid, named only by its number.
+OTHER_PARCEL_PAID = {
+    "en": "The duties for shipment 1234567802 have been paid.",
+    "pt": "Os direitos da encomenda RR876543214PT foram pagos.",
+    "es": "Los aranceles del envío 1234567802 han sido pagados.",
+    "de": "Die Einfuhrabgaben für die Sendung 1234567802 wurden bezahlt.",
+    "fr": "Les droits de l'envoi 1234567802 ont été payés.",
+    "it": "I dazi della spedizione 1234567802 sono stati pagati.",
+    "nl": "De invoerrechten voor zending 1234567802 zijn betaald.",
+}
+
+
+@pytest.mark.parametrize("lang", list(OTHER_PARCEL_PAID))
+def test_another_parcels_duties_paid_settle_nothing(lang: str) -> None:
+    """Duties said paid for a number the rest of the notice doesn't name
+    are another parcel's: this one's still ask. Named alone, or with this
+    parcel's number, they're this one's.
+    """
+    text = f"{OTHER_PARCEL_PAID[lang]}\n{HELD_IN[lang]}\n{DUTIES_IN[lang]}"
+    assert _customs(text, "dhl") == DUE
+    alone = _customs(OTHER_PARCEL_PAID[lang], "dhl")
+    assert alone is not None
+    assert alone.settled
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "expected"),
+    [
+        (
+            "en",
+            f"{HELD}\nThe handling fee was paid; the import VAT of EUR 4.60 is "
+            "still due.",
+            LEFT,
+        ),
+        (
+            "en",
+            f"{HELD}\nThe handling fee was paid.\nImport VAT of EUR 4.60 is still due.",
+            LEFT,
+        ),
+        (
+            "de",
+            f"Ihre bereits bezahlte Sendung {DX} liegt beim Zoll; die Einfuhrabgaben "
+            "sind noch offen.",
+            CustomsDue(payment=True),
+        ),
+        (
+            "nl",
+            f"Uw zending {DX}, betaald met iDEAL, ligt bij de douane; de "
+            "invoerrechten moeten nog worden betaald.",
+            CustomsDue(payment=True),
+        ),
+        ("pt", f"{HELD_IN['pt']}\nOs direitos aduaneiros continuam por pagar.", None),
+        ("es", f"{HELD_IN['es']}\nLos aranceles siguen pendientes de pago.", None),
+        ("fr", f"{HELD_IN['fr']}\nLes droits sont encore dus.", None),
+        ("it", f"{HELD_IN['it']}\nI dazi restano da pagare.", None),
+        ("nl", f"{HELD_IN['nl']}\nDe invoerrechten staan nog open.", None),
+        # After payment, a confirmation comes: a promise, no receipt.
+        (
+            "nl",
+            f"{HELD_IN['nl']}\n{DUTIES_IN['nl']}\nNa betaling ontvangt u een "
+            "betalingsbevestiging.",
+            DUE,
+        ),
+        (
+            "de",
+            f"{HELD_IN['de']}\n{DUTIES_IN['de']}\nNach Zahlungseingang erhalten Sie "
+            "eine Zahlungsbestätigung.",
+            DUE,
+        ),
+    ],
+)
+def test_duties_still_owed_ask(
+    lang: str, text: str, expected: CustomsDue | None
+) -> None:
+    """Duties said still due, open or to be paid ask, in any language."""
+    customs = _customs(text, "dhl")
+    assert customs is not None
+    assert customs.payment
+    if expected is not None:
+        assert customs == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Die Filiale ist noch offen.",
+        "The return fee is still due at the counter.",
+    ],
+)
+def test_something_else_still_open_asks_nothing(text: str) -> None:
+    """A branch still open, or another fee still due, isn't the duties."""
+    assert _customs(f"{HELD_IN['de']}\n{text}", "dhl") == CustomsDue()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No duties or taxes are due.",
+        "No import duties are due; the sender paid them (DDP).",
+    ],
+)
+def test_no_duties_due_says_nothing_is_due(text: str) -> None:
+    """Duties said not due aren't duties still owed."""
+    assert _customs(f"{CLEARING_IN['en']}\n{text}", "dhl") == NOTHING_DUE
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "expected"),
+    [
+        (
+            "en",
+            "The import duties were paid by the sender. No customs charges are "
+            "outstanding.",
+            NOTHING_DUE,
+        ),
+        (
+            "it",
+            "I dazi sono stati pagati dal mittente. Nessun dazio è dovuto.",
+            NOTHING_DUE,
+        ),
+        (
+            "es",
+            "Los aranceles han sido pagados por el remitente. Ningún arancel queda "
+            "pendiente.",
+            NOTHING_DUE,
+        ),
+        (
+            "de",
+            "Die Einfuhrabgaben wurden vom Absender bezahlt. Keine Abgaben sind offen.",
+            NOTHING_DUE,
+        ),
+        (
+            "en",
+            "Thank you for your payment. Your duties are now settled and nothing "
+            "remains outstanding.",
+            PAID,
+        ),
+        ("en", "No import duties or taxes are outstanding.", CustomsDue()),
+    ],
+)
+def test_none_said_still_owed_asks_nothing(
+    lang: str, text: str, expected: CustomsDue
+) -> None:
+    """No duties, or nothing, said still owed isn't duties still owed."""
+    assert _customs(f"{HELD_IN[lang]}\n{text}", "dhl") == expected
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("de", "Keine Sorge die Einfuhrabgaben sind noch offen."),
+        ("pt", "Os direitos no valor indicado continuam em dívida."),
+    ],
+)
+def test_duties_owed_after_a_none_that_isnt_them_ask(lang: str, text: str) -> None:
+    """ "Keine Sorge" isn't the duties, and Portuguese "no" is "in the": the
+    duties said still owed ask.
+    """
+    customs = _customs(f"{HELD_IN[lang]}\n{text}", "dhl")
+    assert customs is not None
+    assert customs.payment
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("es", "Los aranceles los paga el vendedor."),
+        ("es", "Los impuestos de importación los abona el remitente."),
+        ("it", "I dazi li paga il venditore."),
+        ("de", "Die Einfuhrabgaben zahlt der Absender."),
+        ("nl", "De invoerrechten betaalt de afzender."),
+    ],
+)
+def test_the_seller_paying_asks_nothing(lang: str, text: str) -> None:
+    """The seller or the sender pays them, said verb first: nothing asked."""
+    customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl")
+    assert customs is not None
+    assert not customs.payment
+
+
+def test_you_paying_them_asks() -> None:
+    """ "Los aranceles los paga usted": you pay them."""
+    customs = _customs(f"{CLEARING_IN['es']}\nLos aranceles los paga usted.", "dhl")
+    assert customs is not None
+    assert customs.payment
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("es", "Los aranceles no los paga el vendedor: debe abonarlos usted."),
+        ("es", "Si no los paga el vendedor, deberá abonarlos usted."),
+        ("it", "I dazi doganali non li paga il venditore."),
+        ("pt", "Os direitos não os paga o vendedor."),
+    ],
+)
+def test_the_seller_not_paying_them_asks(lang: str, text: str) -> None:
+    """The seller not paying them, said verb first, or only maybe: it asks."""
+    customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl")
+    assert customs is not None
+    assert customs.payment
 
 
 @pytest.mark.parametrize(
@@ -1332,6 +1556,15 @@ def test_only_a_documented_payment_host_links() -> None:
     due = _customs(text, "fedex", fedex, fedex_pay)
     assert due is not None
     assert due.url == fedex_pay.url
+    # FedEx's apex is its www host.
+    apex = Link("https://fedex.com/en-pt/billing/pay-duties.html?x=TEST0", "Pagar")
+    due = _customs(text, "fedex", apex)
+    assert due is not None
+    assert due.url == "https://www.fedex.com/en-pt/billing/pay-duties.html?x=TEST0"
+    for other in ("https://fedex.com.example.net/pay", "https://xfedex.com/pay"):
+        due = _customs(text, "fedex", Link(other, "Pay now"))
+        assert due is not None
+        assert due.url is None
     # A page that isn't for paying, even the only one, isn't the payment page.
     due = _customs(text, "fedex", fedex)
     assert due is not None
@@ -3351,6 +3584,38 @@ _ON_ITS_WAY = "Your parcel is on its way"
             _ON_ITS_WAY,
         ),
         ("Sendung {n}\nZugestellt von DPD heute an Ihrem Ablageort.", _ON_ITS_WAY),
+        # Its proof in the next sentence, any neighbour, a place it was left.
+        (
+            "Parcel {n}\nDelivered by DPD today. Photo proof of delivery attached.",
+            _ON_ITS_WAY,
+        ),
+        ("Parcel {n}\nDelivered by DPD today to a neighbour.", _ON_ITS_WAY),
+        ("Parcel {n}\nDelivered by DPD today, left at the door.", _ON_ITS_WAY),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje. Comprovativo de entrega em anexo.",
+            _ON_ITS_WAY,
+        ),
+        ("Sendung {n}\nZugestellt von DPD heute an einen Nachbarn.", _ON_ITS_WAY),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag, achtergelaten bij de voordeur.",
+            _ON_ITS_WAY,
+        ),
+        # Portuguese "o" is "the" and English "of" a preposition, not "or".
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje com o comprovativo de entrega.",
+            _ON_ITS_WAY,
+        ),
+        ("Encomenda {n}\nEntregue pela DPD hoje, com o registo em foto.", _ON_ITS_WAY),
+        (
+            "Parcel {n}\nDelivered by DPD today, outside of your front door, photo"
+            " attached.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today, at the side of the house (your safe"
+            " place).",
+            _ON_ITS_WAY,
+        ),
     ],
 )
 def test_a_handover_today_read_as_to_come_waits_for_review(
@@ -3393,6 +3658,33 @@ def test_a_handover_today_read_as_to_come_waits_for_review(
         ),
         (
             "Parcel {n}\nDelivered by DPD today to the neighbour you chose.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today. You'll get a photo proof of"
+            " delivery once it's there.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today. Track it live in the app.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        # Any neighbour as an option is one to come.
+        (
+            "Envío {n}\nEntregado por SEUR hoy a ti o a un vecino.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi a te o a un vicino.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag bij jou of de buren.",
             _ON_ITS_WAY,
             MailKind.OUT_FOR_DELIVERY,
         ),

@@ -2012,11 +2012,51 @@ HANDOVER_ROLE_WORDS: Final[frozenset[str]] = frozenset(
         "iemand",
     }
 )
-# A safe place or a photo in a delivery's sentence: a sign that it may have
-# come, which never confirms it, as forecasts name them too: "Delivered by
-# DPD today to your safe place", "Zugestellt von DPD heute an Ihrem
-# Ablageort", "Entregue pela DPD hoje, com foto da entrega".
+# A safe place, a photo, any neighbour or a place it was left at in a
+# delivery's sentence: a sign that it may have come, which never confirms
+# it, as forecasts name them too: "Delivered by DPD today to your safe
+# place", "Zugestellt von DPD heute an Ihrem Ablageort", "Entregue pela DPD
+# hoje, com foto da entrega", "Delivered by DPD today to a neighbour",
+# "Delivered by DPD today, left at the door".
 HANDOVER_HINT_PHRASES: Final[tuple[str, ...]] = (
+    "neighbour",
+    "neighbor",
+    "neighbours",
+    "neighbors",
+    "vizinho",
+    "vizinha",
+    "vizinhos",
+    "vecino",
+    "vecina",
+    "vecinos",
+    "nachbar",
+    "nachbarn",
+    "nachbarin",
+    "voisin",
+    "voisine",
+    "voisins",
+    "vicino",
+    "vicina",
+    "vicini",
+    "buren",
+    "buurman",
+    "buurvrouw",
+    "left at",
+    "left in",
+    "left on",
+    "left outside",
+    "deixado",
+    "deixada",
+    "dejado",
+    "dejada",
+    "abgelegt",
+    "abgestellt",
+    "laisse",
+    "laissee",
+    "lasciato",
+    "lasciata",
+    "achtergelaten",
+    "neergezet",
     "safe place",
     "local seguro",
     "lugar seguro",
@@ -2039,6 +2079,35 @@ HANDOVER_HINT_PHRASES: Final[tuple[str, ...]] = (
     "preuve de livraison",
     "prova di consegna",
     "bewijs van bezorging",
+)
+# A proof that a delivery came, told in the sentence after it: "Delivered by
+# DPD today. Photo proof of delivery attached."
+DELIVERY_PROOF_PHRASES: Final[tuple[str, ...]] = (
+    "proof of delivery",
+    "delivery proof",
+    "photo proof",
+    "delivery photo",
+    "photo of the delivery",
+    "photo of your delivery",
+    "comprovativo de entrega",
+    "foto da entrega",
+    "fotografia da entrega",
+    "prueba de entrega",
+    "foto de la entrega",
+    "foto de entrega",
+    "zustellnachweis",
+    "liefernachweis",
+    "zustellfoto",
+    "ablagefoto",
+    "preuve de livraison",
+    "photo de livraison",
+    "photo de la livraison",
+    "prova di consegna",
+    "foto della consegna",
+    "foto di consegna",
+    "bewijs van bezorging",
+    "bezorgfoto",
+    "foto van de bezorging",
 )
 # When a signature or a hand-over is to happen, told as how a delivery goes:
 # "signed for by the recipient upon delivery", "bei Zustellung
@@ -2068,6 +2137,18 @@ AT_DELIVERY_PHRASES: Final[tuple[str, ...]] = (
     "bij aflevering",
 )
 HANDOVER_OR_WORDS: Final[frozenset[str]] = frozenset({"o", "of"})
+# "Or" right before a neighbour hint, in the neighbour's own language: an
+# option of who may take it, one to come ("a ti o a un vecino", "a te o a un
+# vicino", "bij jou of de buren"). Only there: Portuguese "o" is "the" ("com
+# o comprovativo de entrega"), English "of" a preposition ("outside of your
+# front door"), and "or", "ou" and "oder" are HANDOVER_DOUBT_WORDS.
+NEIGHBOUR_OR_WORDS: Final[dict[str, frozenset[str]]] = {
+    **dict.fromkeys(
+        ("vecino", "vecina", "vecinos", "vicino", "vicina", "vicini"),
+        frozenset({"o"}),
+    ),
+    **dict.fromkeys(("buren", "buurman", "buurvrouw"), frozenset({"of"})),
+}
 # Auxiliaries of the future, without the modal FUTURE_WORDS ("can", "pode",
 # "kann"), which a delivered e-mail uses too: "We will deliver it on
 # Monday", "Wir werden Ihre Sendung zustellen", "O estafeta vai entregá-la".

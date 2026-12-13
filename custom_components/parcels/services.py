@@ -17,11 +17,13 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 import probatio as p
 
+from .assist import PHRASES, spoken_answer
 from .const import CARRIER_NAMES, CONF_ITEM_NAMES, DOMAIN
 from .customer_returns import linked_parcels, order_index
 from .dedup import JoinKey, join_keys
 from .deliveries import DAY_UPCOMING, DAYS, answer, answer_json
 from .engine import KeyCheck, ParcelsEngine, get_engine, validation_error
+from .matching import ParcelFilter
 from .models import Parcel
 from .return_window import RETURN_REMINDER
 from .views import SYSTEM_VIEWER, Viewer, async_viewer
@@ -31,10 +33,12 @@ ATTR_DAY = "day"
 ATTR_DEVICE_ID = "device_id"
 ATTR_DOMAIN = "domain"
 ATTR_FILTERED_ID = "filtered_id"
+ATTR_LANGUAGE = "language"
 ATTR_MERCHANT = "merchant"
 ATTR_ORIGINS = "origins"
 ATTR_PARCEL_ID = "parcel_id"
 ATTR_PARCEL_IDS = "parcel_ids"
+ATTR_PERSON = "person"
 ATTR_PRIVATE = "private"
 ATTR_RETURN_ID = "return_id"
 ATTR_REVIEW_ID = "review_id"
@@ -141,8 +145,27 @@ SENDER_SCHEMA = p.Schema(
 )
 UNIGNORE_SCHEMA = p.Schema({p.Required(ATTR_DOMAIN): SENDER_DOMAIN})
 TEST_LIVE_ACTIVITY_SCHEMA = p.Schema({p.Optional(ATTR_DEVICE_ID): cv.string})
+# The languages of the spoken answer (see assist.py).
+SPEECH_LANGUAGES = tuple(PHRASES)
+
+
+def _speech_language(value: Any) -> str:
+    """Return a language of the spoken answer: "pt" for "pt" or "pt-BR"."""
+    base = cv.string(value).strip().replace("_", "-").split("-")[0].lower()
+    if base not in SPEECH_LANGUAGES:
+        raise p.Invalid(f"expected one of {', '.join(SPEECH_LANGUAGES)}")
+    return base
+
+
+# An empty language or person, as a blueprint's empty input sends: none.
 GET_DELIVERIES_SCHEMA = p.Schema(
-    {p.Optional(ATTR_DAY, default=DAY_UPCOMING): p.In(list(DAYS))}
+    {
+        p.Optional(ATTR_DAY, default=DAY_UPCOMING): p.In(list(DAYS)),
+        p.Optional(ATTR_LANGUAGE): clearable(_speech_language),
+        p.Optional(ATTR_PERSON): clearable(
+            p.All(cv.ensure_list, [cv.entity_domain("person")], p.Length(max=MAX_LIST))
+        ),
+    }
 )
 
 
@@ -301,20 +324,45 @@ async def _async_unignore_sender(call: ServiceCall) -> ServiceResponse:
     return _engine(call.hass).unignore_domain(call.data[ATTR_DOMAIN])
 
 
+def speech_language(hass: HomeAssistant, language: str | None) -> str:
+    """Return the language to speak: the one asked, else Home Assistant's.
+
+    One of the 7 languages of Parcels' answers, else English.
+    """
+    found = (language or hass.config.language or "en").split("-")[0].lower()
+    return found if found in SPEECH_LANGUAGES else "en"
+
+
 async def _async_get_deliveries(call: ServiceCall) -> ServiceResponse:
     """Return what arrives today or tomorrow, or everything still to come.
 
     As the caller may see it on the Parcels page. Automations and scripts
     run by no one see what an administrator who owns no parcel does:
-    parcels private to someone are left out. Private parcels are only
-    counted.
+    parcels private to someone are left out; with ``person``, what those
+    people own or no one does, as their private parcels count for them.
+    Private parcels are only counted. ``speech`` says the answer as Assist
+    does, in ``language``: no item names or numbers.
     """
     engine = _engine(call.hass)
-    viewer = await _caller(call) or SYSTEM_VIEWER
-    found = answer(
-        engine.data.parcels.values(), viewer, call.data[ATTR_DAY], dt_util.now()
+    persons = frozenset(call.data.get(ATTR_PERSON) or ())
+    viewer = await _caller(call) or (
+        Viewer(is_admin=True, persons=persons) if persons else SYSTEM_VIEWER
     )
-    return answer_json(found, items=bool(engine.options.get(CONF_ITEM_NAMES)))
+    parcels = engine.data.parcels.values()
+    if persons:
+        chosen = ParcelFilter(persons=persons)
+        parcels = [parcel for parcel in parcels if chosen.matches(parcel)]
+    found = answer(parcels, viewer, call.data[ATTR_DAY], dt_util.now())
+    language = speech_language(call.hass, call.data.get(ATTR_LANGUAGE))
+    return {
+        **answer_json(
+            found,
+            items=bool(engine.options.get(CONF_ITEM_NAMES)),
+            workdays=engine.workdays,
+        ),
+        "language": language,
+        "speech": spoken_answer(found, language),
+    }
 
 
 async def _async_test_live_activity(call: ServiceCall) -> None:

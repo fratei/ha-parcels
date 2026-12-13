@@ -153,6 +153,8 @@ export interface CustomsHold {
   settled?: boolean;
   /** Settled by a notice that nothing was due from you: the sender paid, or there's nothing to pay. */
   nothing_due?: boolean;
+  /** When the notice that settled it came (ISO time), if it said when. */
+  settled_at?: string | null;
 }
 
 export interface Parcel {

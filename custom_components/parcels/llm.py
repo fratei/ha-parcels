@@ -83,7 +83,11 @@ class GetDeliveriesTool(Tool):
         day = args.get(ATTR_DAY, DAY_UPCOMING)
         found = answer(engine.data.parcels.values(), viewer, day, dt_util.now())
         items = bool(engine.options.get(CONF_ITEM_NAMES))
-        return ToolResult(data=answer_json(found, items=items, numbers=False))
+        return ToolResult(
+            data=answer_json(
+                found, items=items, numbers=False, workdays=engine.workdays
+            )
+        )
 
 
 @callback

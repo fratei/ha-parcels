@@ -31,6 +31,7 @@ from pytest_homeassistant.common import (
 )
 
 from custom_components.parcels.const import (
+    CONF_ITEM_NAMES,
     DOMAIN,
     EVENT_DELIVERED,
     EVENT_PARCEL_ADDED,
@@ -499,11 +500,126 @@ async def test_get_deliveries(
         "today": "2026-11-17",
         "parcels": [],
         "private_parcels": 0,
+        "private_by_kind": {},
+        "language": "en",
+        "speech": "Nothing is expected tomorrow.",
     }
     result = await call(hass, "get_deliveries", user=sam, response=True)
     assert result is not None
     assert result["day"] == "upcoming"
     assert [item["id"] for item in result["parcels"]] == [shared]
+
+
+@pytest.mark.parametrize(
+    ("language", "speech"),
+    [
+        ("en", "Expected today: Worten (13:00 to 14:00)."),
+        ("pt", "Previstas para hoje: Worten (das 13:00 às 14:00)."),
+        ("es", "Previstos para hoy: Worten (de 13:00 a 14:00)."),
+        ("de", "Heute erwartet: Worten (13:00 bis 14:00 Uhr)."),
+        ("fr", "Attendus aujourd'hui : Worten (de 13:00 à 14:00)."),
+        ("it", "Previsti per oggi: Worten (dalle 13:00 alle 14:00)."),
+        ("nl", "Vandaag verwacht: Worten (13:00 tot 14:00)."),
+    ],
+)
+async def test_get_deliveries_says_it_in_seven_languages(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    language: str,
+    speech: str,
+) -> None:
+    """The answer's sentence, as Assist says it, in the language asked."""
+    shared = await add(hass, CTT_NUMBER, merchant="Worten")
+    freezer.tick()
+    await call(
+        hass,
+        "update",
+        {
+            "parcel_id": shared,
+            "eta_start": "2026-11-17",
+            "window_start": "13:00",
+            "window_end": "14:00",
+        },
+    )
+
+    result = await call(
+        hass,
+        "get_deliveries",
+        {"day": "today", "language": language},
+        response=True,
+    )
+    assert result is not None
+    assert (result["language"], result["speech"]) == (language, speech)
+
+
+@pytest.mark.parametrize(
+    ("configured", "spoken"), [("pt", "pt"), ("pt-BR", "pt"), ("ja", "en")]
+)
+async def test_get_deliveries_speaks_home_assistants_language(
+    hass: HomeAssistant, engine: ParcelsEngine, configured: str, spoken: str
+) -> None:
+    """Without a language, or an empty one, Home Assistant's, else English."""
+    hass.config.language = configured
+    for data in ({"day": "today"}, {"day": "today", "language": ""}):
+        result = await call(hass, "get_deliveries", data, response=True)
+        assert result is not None
+        assert result["language"] == spoken
+    result = await call(
+        hass, "get_deliveries", {"language": "DE-at", "person": ""}, response=True
+    )
+    assert result is not None
+    assert result["language"] == "de"
+
+
+async def test_get_deliveries_for_people_says_no_name_or_number(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    hass_admin_user: MockUser,
+    sam: User,
+) -> None:
+    """With people, their parcels and no one's: their private ones counted.
+
+    The sentence never says item names or tracking numbers, even with item
+    names shown elsewhere.
+    """
+    hass.config_entries.async_update_entry(
+        engine.entry, options={**engine.entry.options, CONF_ITEM_NAMES: True}
+    )
+    shared = await add(hass, CTT_NUMBER, merchant="Worten")
+    secret = await add(hass, DHL_NUMBER, carrier="DHL", private=True, user=sam)
+    alexs = await add(hass, "1Z999AA10123456784", merchant="Fnac", user=hass_admin_user)
+    eta = {"eta_start": "2026-11-17"}
+    freezer.tick()
+    await call(hass, "update", {"parcel_id": shared, **eta})
+    freezer.tick()
+    await call(hass, "update", {"parcel_id": secret, **eta}, user=sam)
+    freezer.tick()
+    await call(hass, "update", {"parcel_id": alexs, **eta})
+    engine.data.parcels[shared].origins[
+        next(iter(engine.data.parcels[shared].origins))
+    ].items = ("Lumen desk lamp",)
+    engine.data.parcels[shared].touch(dt_util.utcnow())
+
+    result = await call(
+        hass, "get_deliveries", {"day": "today", "person": OTHER_OWNER}, response=True
+    )
+    assert result is not None
+    assert result["private_parcels"] == 1
+    assert result["speech"] == "Expected today: Worten and 1 private parcel."
+    result = await call(hass, "get_deliveries", {"day": "today"}, response=True)
+    assert result is not None
+    assert result["speech"] == "Expected today: Fnac and Worten."
+    worten = next(item for item in result["parcels"] if item["name"] == "Worten")
+    assert worten["items"] == ["Lumen desk lamp"]
+    for text in (CTT_NUMBER, DHL_NUMBER, "Lumen"):
+        assert text not in result["speech"]
+
+    with pytest.raises(p.Invalid):
+        await call(hass, "get_deliveries", {"language": "ja"}, response=True)
+    with pytest.raises(p.Invalid):
+        await call(hass, "get_deliveries", {"person": "light.kitchen"}, response=True)
 
 
 async def test_update_eta(

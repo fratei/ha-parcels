@@ -16,7 +16,8 @@ late
     on or after the expected day, as after "out for delivery", isn't
     alerted as late: the phones were told of the problem itself (see
     :mod:`.notifier`). The week card carries both into today (see
-    ``frontend/src/placement.ts``).
+    ``frontend/src/placement.ts``). A customs hold isn't a late delivery:
+    it says what it asks, or that it's held (see :mod:`.customs`).
 stuck
     Shipped or in transit, without an expected day, and no news for the
     carrier's number of working days (``STUCK_DAYS``). Only parcels that a
@@ -235,6 +236,8 @@ def delayed_without_day(state: ParcelState) -> bool:
 
 
 def _late(state: ParcelState, today: date) -> Concern | None:
+    if state.status is S.EXCEPTION and state.customs is not None:
+        return None
     eta = state.eta
     if eta is not None:
         if eta.end >= today:

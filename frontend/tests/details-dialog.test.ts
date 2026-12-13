@@ -1404,3 +1404,40 @@ describe("an e-mail of a parcel", () => {
     );
   });
 });
+
+describe("a parcel opened by its link", () => {
+  function opened(snapshot: Snapshot | null, error: Error): DetailsHost & { _load(): Promise<void> } {
+    const host = new ParcelsDetailsDialog() as unknown as DetailsHost & { _load(): Promise<void> };
+    host.snapshot = snapshot;
+    host._parcelId = "p9";
+    host.hass = {
+      callWS: async () => {
+        throw error;
+      },
+    };
+    return host;
+  }
+
+  test("says someone else's private parcel is private, with nothing to try again", async () => {
+    const error = Object.assign(new Error("This parcel is private to someone else."), {
+      code: "home_assistant_error",
+      translation_key: "not_allowed",
+      translation_domain: "parcels",
+    });
+    for (const snapshot of [null, normalizeSnapshot({ parcels: [] })]) {
+      const host = opened(snapshot, error);
+      await host._load();
+      const text = renderText(host._renderBody(null));
+      assert.match(text, /This parcel is private\./);
+      assert.doesNotMatch(text, /Try again|Couldn't load/);
+    }
+  });
+
+  test("offers to try again after another error", async () => {
+    const host = opened(null, new Error("Connection lost"));
+    await host._load();
+    const text = renderText(host._renderBody(null));
+    assert.match(text, /Couldn't load the details: Connection lost/);
+    assert.match(text, /Try again/);
+  });
+});

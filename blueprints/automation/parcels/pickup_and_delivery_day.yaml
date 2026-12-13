@@ -1,0 +1,195 @@
+blueprint:
+  name: "Parcels: ready for pickup and new delivery days"
+  description: >-
+    Says on your speakers, and sends to your phones, when a parcel is ready
+    for pickup (where, and until when) and when a parcel's delivery day
+    changes. Speakers only speak within the hours you choose and, if you
+    like, only when someone is home; phones always get it.
+
+
+    A parcel is named by its shop, else its carrier. It never says item
+    names, tracking numbers or codes. Private parcels are left out unless
+    you choose otherwise, and then they're only "a private parcel", without
+    their point. A last day marked "(typical)" is the carrier's usual
+    holding time, not one its e-mail gave.
+  domain: automation
+  author: Parcels
+  homeassistant:
+    min_version: "2026.11.0"
+  input:
+    news_section:
+      name: News
+      icon: mdi:package-variant-closed
+      input:
+        ready_for_pickup:
+          name: When a parcel is ready for pickup
+          default: true
+          selector:
+            boolean: {}
+        delivery_day_changed:
+          name: When a parcel's delivery day changes
+          default: true
+          selector:
+            boolean: {}
+        private_parcels:
+          name: Private parcels too
+          description: Said as "a private parcel", never their shop or point.
+          default: false
+          selector:
+            boolean: {}
+    speakers_section:
+      name: Speakers
+      icon: mdi:speaker
+      input:
+        tts_engine:
+          name: Text-to-speech engine
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: tts
+        speakers:
+          name: Speakers
+          description: Leave empty to send it to phones only.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: media_player
+        start:
+          name: Speak from
+          default: "08:00:00"
+          selector:
+            time: {}
+        end:
+          name: Speak until
+          default: "21:00:00"
+          selector:
+            time: {}
+        only_home:
+          name: Speak only when someone is home
+          default: true
+          selector:
+            boolean: {}
+    phones_section:
+      name: Phones
+      icon: mdi:cellphone
+      input:
+        phones:
+          name: Phones
+          description: The Home Assistant app on each phone. Leave empty to speak only.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - integration: mobile_app
+                  domain: notify
+    messages_section:
+      name: Messages
+      icon: mdi:message-text-outline
+      collapsed: true
+      description: >-
+        Templates. {{ parcel }} is the shop, else the carrier, else "a
+        parcel". For a pickup, {{ point }} is where it waits and
+        {{ last_day }} its last day, as "tomorrow" or "Friday 18 December",
+        with " (typical)" when it's the carrier's usual time; either may be
+        empty. For a new day, {{ day }} is as "tomorrow" or "Friday 18
+        December", and {{ window }} as "14:00 to 18:00", or empty.
+      input:
+        ready_message:
+          name: Ready for pickup
+          default: >-
+            Ready for pickup: {{ parcel }}{{ ' at ' ~ point if point else '' }}{{
+            ', until ' ~ last_day if last_day else '' }}.
+          selector:
+            text:
+              multiline: true
+        day_message:
+          name: New delivery day
+          default: >-
+            Now expected {{ day }}: {{ parcel }}{{ ' (' ~ window ~ ')' if window
+            else '' }}.
+          selector:
+            text:
+              multiline: true
+
+mode: queued
+max: 10
+
+triggers:
+  - trigger: parcels.ready_for_pickup
+    id: ready_for_pickup
+  - trigger: parcels.delivery_day_changed
+    id: delivery_day_changed
+
+variables:
+  ready_for_pickup: !input ready_for_pickup
+  delivery_day_changed: !input delivery_day_changed
+  private_parcels: !input private_parcels
+  tts_engine: !input tts_engine
+  speakers: !input speakers
+  only_home: !input only_home
+  phones: !input phones
+  shop: "{{ '' if trigger.private else (trigger.get('merchant') or '') }}"
+  carrier: "{{ '' if trigger.private else (trigger.get('carrier_name') or '') }}"
+  parcel: "{{ 'a private parcel' if trigger.private else (shop or carrier or 'a parcel') }}"
+  point: "{{ trigger.get('pickup_point') or '' }}"
+  day_of: >-
+    {%- set value = trigger.get('collect_by') if trigger.id == 'ready_for_pickup'
+        else trigger.get('eta_end') -%}
+    {%- if value -%}
+      {%- set d = strptime(value, '%Y-%m-%d').date() -%}
+      {%- if d == now().date() -%}today
+      {%- elif d == (now() + timedelta(days=1)).date() -%}tomorrow
+      {%- else -%}{{ d.strftime('%A') ~ ' ' ~ d.day ~ ' ' ~ d.strftime('%B') }}
+      {%- endif -%}
+    {%- endif -%}
+  last_day: >-
+    {{ (day_of ~ (' (typical)' if trigger.get('collect_by_typical') else ''))
+       if trigger.id == 'ready_for_pickup' and day_of else '' }}
+  day: "{{ day_of if trigger.id == 'delivery_day_changed' else '' }}"
+  window: >-
+    {%- set start = trigger.get('window_start') -%}
+    {%- set end = trigger.get('window_end') -%}
+    {{ (start ~ ' to ' ~ end) if start and end else ('by ' ~ end) if end
+       else ('from ' ~ start) if start else '' }}
+  ready_text: !input ready_message
+  day_text: !input day_message
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ (ready_for_pickup if trigger.id == 'ready_for_pickup' else
+          delivery_day_changed and day != '')
+         and (private_parcels or not trigger.private) }}
+
+actions:
+  - variables:
+      text: "{{ ready_text if trigger.id == 'ready_for_pickup' else day_text }}"
+  - if:
+      - condition: template
+        value_template: "{{ (speakers or []) | count > 0 and (tts_engine or '') | length > 0 }}"
+      - condition: time
+        after: !input start
+        before: !input end
+      - condition: template
+        value_template: "{{ not only_home or states('zone.home') | int(0) > 0 }}"
+    then:
+      - action: tts.speak
+        target:
+          entity_id: "{{ tts_engine }}"
+        data:
+          media_player_entity_id: "{{ speakers }}"
+          message: "{{ text }}"
+  - if:
+      - condition: template
+        value_template: "{{ (phones or []) | count > 0 }}"
+    then:
+      - action: notify.send_message
+        target:
+          entity_id: "{{ phones }}"
+        data:
+          title: Parcels
+          message: "{{ text }}"

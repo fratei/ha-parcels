@@ -1084,6 +1084,8 @@ class ParcelState:
     # The status, or the delivery, came without a date: its time is only the
     # last known day (see ParcelEvent.undated), or None when no day is known.
     status_undated: bool = False
+    # When an undated status was first seen: it had happened by then.
+    status_by: datetime | None = None
     delivered_undated: bool = False
     # It came with its day but not its time: the time is only on that day.
     status_timeless: bool = False
@@ -1102,6 +1104,9 @@ class ParcelState:
     # When the hold began asking for payment: the time of the notice that
     # asked, also when the parcel already had a problem before it.
     customs_asked: datetime | None = None
+    # When the hold was settled: the time of the notice that said it was
+    # paid, or that nothing was due.
+    customs_settled: datetime | None = None
     # The status's time is when an e-mail reported it, not when it happened:
     # the e-mail didn't say.
     status_reported: bool = False
@@ -1862,6 +1867,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     left_at: LeftAt | None = None
     customs: CustomsDue | None = None
     customs_asked: datetime | None = None
+    customs_settled: datetime | None = None
     # While no carrier is known and none has sent news, a shop or platform
     # with its own delivery service is the carrier.
     shop_carrier = carrier is None and not any(
@@ -1934,7 +1940,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             # delivery or customs hold starts afresh.
             if new_status not in _COLLECT_STATUSES:
                 collect_by = None
-            customs = customs_asked = None
+            customs = customs_asked = customs_settled = None
             next_attempt = (
                 event.next_attempt if new_status is ParcelStatus.ATTEMPTED else None
             )
@@ -1987,9 +1993,14 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             )
             if status is ParcelStatus.EXCEPTION and event.kind is MailKind.CUSTOMS:
                 asked = customs is not None and customs.payment
+                was_settled = customs is not None and customs.settled
                 customs = merge_customs(customs, event.customs or CustomsDue())
                 if customs.payment and not asked:
                     customs_asked = None if event.dayless else event.time
+                if not customs.settled:
+                    customs_settled = None
+                elif not was_settled:
+                    customs_settled = None if event.dayless else event.time
         # The expected date. The user's is exact and the carrier's replaces
         # any; a shop's fills in only for none, or for one that has passed,
         # by now (see below). News that couldn't take its step back doesn't
@@ -2294,6 +2305,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         eta_source=eta_source,
         references=tuple(references),
         status_undated=status_undated,
+        status_by=status_by if status_undated else None,
         delivered_undated=delivered_undated,
         status_timeless=status_timeless,
         delivered_timeless=delivered_timeless,
@@ -2307,6 +2319,13 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             if status is ParcelStatus.EXCEPTION
             and customs is not None
             and customs.payment
+            else None
+        ),
+        customs_settled=(
+            customs_settled
+            if status is ParcelStatus.EXCEPTION
+            and customs is not None
+            and customs.settled
             else None
         ),
         status_reported=status_reported and status_time is not None,

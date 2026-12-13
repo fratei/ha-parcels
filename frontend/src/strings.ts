@@ -445,6 +445,8 @@ export const STRINGS = {
   customsHeld: "Held at customs",
   customsPaid: "Customs paid",
   customsNothingDue: "No customs to pay",
+  // The same, in a week's box, which a narrow column must show whole.
+  customsNothingDueShort: "Nothing to pay",
   payCustomsBy: "Pay customs by {date}",
   payCustomsHeldSince: "Pay customs, held since {date}",
   heldAtCustomsSince: "Held at customs since {date}",
@@ -498,6 +500,7 @@ export const STRINGS = {
   detailsError: "Couldn't load the details: {message}",
   retry: "Try again",
   notFound: "This parcel no longer exists.",
+  parcelPrivate: "This parcel is private.",
   aiNotice: "Found by the local AI. Check the details, then confirm them.",
   aiFilledNotice: "Some details were filled in by the local AI. Check them, then confirm.",
   confirm: "Confirm",

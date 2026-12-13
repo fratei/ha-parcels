@@ -34,7 +34,7 @@ from collections.abc import Iterable
 from datetime import datetime, tzinfo
 import re
 from typing import Final
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from .base import CustomsDue, Link
 from .eta import find_pay_by
@@ -50,6 +50,8 @@ PAYMENT_HOSTS: Final[dict[str, frozenset[str]]] = {
     "dhl": frozenset({"del.dhl.com"}),
     "fedex": frozenset({"www.fedex.com"}),
 }
+# A documented host's apex, read as it: fedex.com is FedEx's www.fedex.com.
+_HOST_ALIASES: Final[dict[str, str]] = {"fedex.com": "www.fedex.com"}
 # GLS never asks for payment online (GLS-C1): such a request isn't GLS's.
 NO_ONLINE_PAYMENT: Final = frozenset({"gls"})
 MAX_URL_CHARS = 2048
@@ -303,10 +305,21 @@ _DUTIES_THING = (
     r"|invoerrechten|heffingen|btw|douanekosten|belastingen|rechten"
     r"|ddp|ioss"
 )
-# ... or something else: the shipping, the order or its goods ...
+# ... or something else: the shipping, the order or its goods, or another
+# fee (storage, return, handling, service) ...
 _OTHER_THING = (
     r"(?:shipping|delivery|postage|freight|transport|transportation)"
     r"(?: (?:costs?|charges?|fees?))?"
+    r"|(?:storage|warehousing|warehouse|return|returns|handling|service"
+    r"|administration|administrative|admin|redelivery|re-delivery|insurance"
+    r"|packaging|packing|late payment) (?:costs?|charges?|fees?)"
+    r"|armazenagem|armazenamento|devolucao|manuseamento|reentrega|servico"
+    r"|almacenaje|almacenamiento|devolucion|manipulacion|gestion"
+    r"|lagergebuhr(?:en)?|rucksendegebuhr(?:en)?|bearbeitungsgebuhr(?:en)?"
+    r"|servicegebuhr(?:en)?|lagerkosten|rucksendekosten"
+    r"|stockage|entreposage|retour|manutention|magasinage"
+    r"|giacenza|magazzinaggio|reso|deposito|gestione"
+    r"|opslag(?:kosten)?|retourkosten|administratiekosten|behandelingskosten"
     r"|orders?|purchases?|goods|items?|products?|subscriptions?"
     r"|portes(?: de envio)?|(?:custos?|despesas|gastos|costes?) de"
     r" (?:envio|transporte|entrega|expedicao)"
@@ -444,6 +457,40 @@ _UNPAID_RE: Final = re.compile(
     r"|(?:nog )?niet (?:betaald|voldaan)"
     r"|onbetaald)(?![a-z])"
 )
+# Still owed, said of what comes before it ("die Einfuhrabgaben sind noch
+# offen", "de invoerrechten moeten nog worden betaald", "Import VAT of EUR
+# 4.60 is still due"), folded: of the duties, it asks (see _duties_owed).
+_OWED_FORM_RE: Final = re.compile(
+    r"(?<![a-z])(?:"
+    r"(?:is|are|remains?) (?:still )?(?:due|outstanding|owed|unpaid|open)"
+    r"|(?:esta|estao|continua|continuam|encontra-se|encontram-se|permanece"
+    r"|permanecem) (?:ainda )?(?:por pagar|em divida|em aberto|pendentes?)"
+    r"|(?:esta|estan|sigue|siguen|queda|quedan) (?:aun |todavia )?(?:pendientes?"
+    r"(?: de pago)?|por pagar|sin pagar)"
+    r"|(?:ist|sind|bleibt|bleiben) (?:noch |weiterhin )?(?:offen|ausstehend|fallig"
+    r"|unbezahlt|zu (?:be)?zahlen)"
+    r"|(?:reste|restent|est|sont) (?:encore )?(?:a payer|dus|due|impayee?s?"
+    r"|en attente de paiement)"
+    r"|(?:resta|restano|e|sono|rimane|rimangono) (?:ancora )?(?:da pagare"
+    r"|dovut[oaie]|insolut[oaie]|in sospeso)"
+    r"|(?:moet|moeten) (?:nog )?(?:worden |nog worden )?(?:betaald|voldaan)"
+    r"|(?:staat|staan) (?:nog )?open|(?:is|zijn) (?:nog )?(?:verschuldigd|openstaand)"
+    r")(?![a-z])"
+)
+# A subject that is none, right before what's said owed, folded: "No customs
+# charges (are outstanding)", "Nessun dazio (è dovuto)", "nothing (remains
+# outstanding)". English "no" only before the charges: Portuguese "no" is
+# "in the". An article starts another subject: "Keine Sorge, die
+# Einfuhrabgaben (sind noch offen)".
+_NONE_SUBJECT_RE: Final = re.compile(
+    r"(?<![a-z])(?:"
+    r"no (?:(?:further|additional|other|more|extra|import|customs|outstanding) )*"
+    r"(?:duties|duty|taxes|tax|charges|charge|fees|fee|costs|vat|amounts?|payments?)"
+    r"|none|nothing|nenhum[a]?|nada|ningun[oa]?|kein(?:e|en|er|es)?|nichts|aucune?"
+    r"|rien|nessun[oa]?|niente|nulla|geen|niets"
+    r")(?: (?!(?:the|your|os|as|el|la|los|las|der|die|das|den|dem|des|le|les|il|lo"
+    r"|gli|de|het|uw|je|ihre|votre|vos)(?![a-z]))[a-z'-]+){0,4}\Z"
+)
 # A sentence that says nothing is due, folded.
 _NONE_DUE_RE: Final = re.compile(
     r"(?<![a-z])(?:"
@@ -540,6 +587,12 @@ _SELLER_PAYS_RE: Final = re.compile(
     r" (?:already )?(?:pays|paid|has paid|paga|pagou|pagara|paie|a paye|paiera"
     r"|zahlt|bezahlt|hat bezahlt|ubernimmt|entrichtet|betaalt|heeft betaald"
     r"|betaalde)(?![a-z])"
+    r"|(?<![a-z])(?:(?:los|las|lo|la|os|as|o|a|li|le|les) )?(?:paga|pagan|pagou"
+    r"|pagara|abona|abonan|asume|asumen|assume|assumem|zahlt|ubernimmt|paie|paient"
+    r"|betaalt) (?:el|la|o|a|der|die|das|le|il|de) (?:sender|shipper|seller|merchant"
+    r"|remetente|expedidor|vendedor|loja|comerciante|remitente|tienda|absender"
+    r"|versender|verkaufer|handler|expediteur|vendeur|marchand|mittente|venditore"
+    r"|afzender|verkoper|verzender|webshop)(?![a-z])"
 )
 # Another parcel or order than the one held, folded.
 _OTHER_PARCEL_RE: Final = re.compile(
@@ -569,7 +622,10 @@ _LATER_RE: Final = re.compile(
     r"|une fois|des que|lorsque|quand|apres|si (?:le|la|les|vous|votre)|s'il"
     r"|dopo|appena|una volta|qualora|nel caso"
     r"|se (?:il|lo|la|i|gli|le|hai|ha|avete|gia)"
+    r"|nach (?:der |ihrer |erfolgter |dem )?(?:zahlung|bezahlung|zahlungseingang"
+    r"|eingang)"
     r"|zodra|indien|wanneer|nadat|als (?:u|de|het|je|uw)"
+    r"|na (?:de |uw |je )?(?:betaling|ontvangst|voldoening)"
     r")(?![a-z])"
 )
 # Nothing to pay the driver, as a request says once paid online, folded.
@@ -810,7 +866,9 @@ def payment_link(links: Iterable[Link], carrier: str) -> str | None:
 
     A link on one of the carrier's payment hosts (``PAYMENT_HOSTS``) whose
     words or path speak of paying; never a help, privacy or unsubscribe
-    link, nor one with spaces or control characters. Hosts match exactly.
+    link, nor one with spaces or control characters. Hosts match exactly,
+    apart from a documented host's apex, which becomes that host
+    ("https://fedex.com/…" is "https://www.fedex.com/…").
     """
     hosts = PAYMENT_HOSTS.get(carrier)
     if not hosts:
@@ -823,9 +881,11 @@ def payment_link(links: Iterable[Link], carrier: str) -> str | None:
             parts = urlsplit(url)
         except ValueError:
             continue
+        host = (parts.hostname or "").lower()
+        alias = _HOST_ALIASES.get(host)
         if (
             parts.scheme != "https"
-            or (parts.hostname or "").lower() not in hosts
+            or (alias or host) not in hosts
             or parts.username is not None
             or parts.password is not None
             or parts.port is not None
@@ -834,7 +894,7 @@ def payment_link(links: Iterable[Link], carrier: str) -> str | None:
         # The query, a token, says nothing of what the page is for.
         words = fold(f"{link.text} {parts.path}".replace("/", " "))
         if not _OTHER_LINK_RE.search(words) and _PAY_RE.search(words):
-            return url
+            return urlunsplit(parts._replace(netloc=alias)) if alias else url
     return None
 
 
@@ -972,6 +1032,30 @@ def duties_paid(folded: str) -> bool:
     )
 
 
+def _duties_owed(folded: str) -> bool:
+    """Return True when a folded sentence says the duties are still owed.
+
+    "die Einfuhrabgaben sind noch offen", "Import VAT of EUR 4.60 is still
+    due": not of the shipping or a fee ("The return fee is still due"), and
+    not with a negation.
+    """
+    return any(
+        not _negated_before(folded, match.start())
+        and not _none_before(folded, match.start())
+        and paid_for(folded, match.start(), match.end()) == "duties"
+        for match in _OWED_FORM_RE.finditer(folded)
+    )
+
+
+def _none_before(folded: str, start: int) -> bool:
+    """Return True when what's said owed at ``start`` is none: "No customs
+    charges are outstanding", "Nessun dazio è dovuto", "nothing remains
+    outstanding".
+    """
+    begin = max((m.end() for m in _CLAUSE_END_RE.finditer(folded, 0, start)), default=0)
+    return _NONE_SUBJECT_RE.search(folded[begin:start].rstrip()) is not None
+
+
 def _about_other(folded: str) -> bool:
     """Return True when a sentence speaks of other things than the duties."""
     things = {_thing(match) for match in _THING_RE.finditer(folded)}
@@ -1077,21 +1161,32 @@ def _ids(part: str) -> set[str]:
     return {match.group(0).upper() for match in _ID_RE.finditer(part)}
 
 
-def _receipts(parts: list[str]) -> list[tuple[str, str] | None]:
+def _held_ids(parts: list[str]) -> set[str]:
+    """Return the numbers the notice names outside its receipts and what it
+    says nothing is due for: the held parcel's.
+    """
+    return set().union(
+        *(_ids(part) for part in parts if not _receipt(part) and not _nothing(part))
+    )
+
+
+def _of_another(part: str, held: set[str]) -> bool:
+    """Return True for a sentence that names a number the rest doesn't, while
+    the rest names some: it's about another parcel.
+    """
+    named = _ids(part)
+    return bool(named and held and not named <= held)
+
+
+def _receipts(parts: list[str], held: set[str]) -> list[tuple[str, str] | None]:
     """Return what each of the held parcel's receipts says was paid.
 
-    None for a receipt that gives no amount. Not a receipt that names a
-    number the rest of the notice doesn't, while it names others: that
-    one is for another parcel.
+    None for a receipt that gives no amount. Not one for another parcel
+    (see _of_another).
     """
-    found = [(part, _receipt(part)) for part in parts]
-    held = set().union(*(_ids(part) for part, match in found if match is None))
     paid: list[tuple[str, str] | None] = []
-    for part, match in found:
-        if match is None:
-            continue
-        named = _ids(part)
-        if named and held and not named <= held:
+    for part in parts:
+        if (match := _receipt(part)) is None or _of_another(part, held):
             continue
         paid.append(_first_amount(fold(part)[match.end() :]))
     return paid
@@ -1116,14 +1211,34 @@ def _nothing(part: str) -> bool:
 
 
 def _without_labels(folded: str) -> str:
-    """Return a folded text without its labels of amounts, nor the sender paying."""
-    return _SELLER_PAYS_RE.sub(" ", _LABELS_RE.sub(" ", folded))
+    """Return a folded text without its labels of amounts, nor the sender paying.
+
+    Not when it says the sender doesn't pay, or may: "Los aranceles no los
+    paga el vendedor", "Si no los paga el vendedor, deberá abonarlos usted".
+    """
+    text = _LABELS_RE.sub(" ", folded)
+
+    def seller_pays(match: re.Match[str]) -> str:
+        begin = max(
+            (m.end() for m in _CLAUSE_END_RE.finditer(text, 0, match.start())),
+            default=0,
+        )
+        if _negated_before(text, match.start()) or _LATER_RE.search(
+            text, begin, match.start()
+        ):
+            return match.group(0)
+        return " "
+
+    return _SELLER_PAYS_RE.sub(seller_pays, text)
 
 
 def _clause_asks(clause: str) -> bool:
-    """Return True when a clause asks to pay, and isn't a receipt or nothing due."""
+    """Return True when a clause asks to pay, or says the duties are still
+    owed, and isn't a receipt or nothing due ("No duties or taxes are due").
+    """
+    folded = fold(clause)
     return (
-        bool(_PAY_RE.search(_without_labels(fold(clause))))
+        bool(_PAY_RE.search(_without_labels(folded)) or _duties_owed(folded))
         and not _receipt(clause)
         and not _nothing(clause)
     )
@@ -1150,7 +1265,7 @@ def _asks(part: str) -> bool:
         return False
     if _UNPAID_RE.search(folded) or _unpaid_after(folded, 0):
         return True
-    if not _PAY_RE.search(plain):
+    if not _PAY_RE.search(plain) and not _duties_owed(folded):
         return False
     return any(_clause_asks(clause) for clause in _CLAUSE_SPLIT_RE.split(part))
 
@@ -1235,7 +1350,8 @@ def read_customs(
     lines = [line for line in whole.splitlines() if line.strip()]
     parts = [part for part in _SENTENCE_RE.split(whole) if part.strip()]
     asks = any(_asks(part) for part in parts)
-    paid = _receipts(parts)
+    held = _held_ids(parts)
+    paid = _receipts(parts, held)
     if (label := _labelled_amount(lines, _PAID_LABELS, shaped=True)) is not None:
         paid.append(label)
     request = (text, links, reference, tz, lang, carrier)
@@ -1255,7 +1371,7 @@ def read_customs(
         return _request(owed, *request)
     if asks or _due_label(lines):
         return _request(owed, *request)
-    if any(_nothing(part) for part in parts):
+    if any(_nothing(part) and not _of_another(part, held) for part in parts):
         return CustomsDue(settled=True, nothing_due=True)
     if owed is not None and float(owed[0]) > 0:
         return _request(owed, *request)

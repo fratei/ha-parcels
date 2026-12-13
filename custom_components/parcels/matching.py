@@ -1,0 +1,98 @@
+"""Which parcels a trigger or a condition of Parcels is about (its options).
+
+``person``: the parcel is one of theirs or has no owner, as the Today card's
+person filter does; a private parcel matches only its owners. ``shop``: its
+shop, by name, whatever the case or accents; a private parcel never
+matches a shop, as no one but its owners may know it. ``carrier``: its
+carrier. Each takes several values, any of which matches; none means any
+parcel.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Final
+
+from homeassistant.helpers import config_validation as cv
+import probatio as p
+
+from .const import CARRIER_NAMES
+from .models import Parcel
+from .news import ATTENTION_REASONS
+from .parsers.lang import fold
+
+CONF_PERSON: Final = "person"
+CONF_SHOP: Final = "shop"
+CONF_CARRIER: Final = "carrier"
+CONF_REASON: Final = "reason"
+
+MAX_VALUES: Final = 50
+MAX_SHOP: Final = 100
+
+
+def _key(text: str | None) -> str:
+    """Return a shop's name as compared: folded, with single spaces."""
+    return " ".join(fold(text or "").split())
+
+
+def filter_options_schema(extra: Mapping[Any, Any] | None = None) -> p.Schema:
+    """Return the schema of the options: person, shop, carrier, and ``extra``."""
+    return p.Schema(
+        {
+            p.Optional(CONF_PERSON): p.All(
+                cv.ensure_list, [cv.entity_domain("person")], p.Length(max=MAX_VALUES)
+            ),
+            p.Optional(CONF_SHOP): p.All(
+                cv.ensure_list,
+                [p.All(cv.string, p.Strip, p.Length(min=1, max=MAX_SHOP))],
+                p.Length(max=MAX_VALUES),
+            ),
+            p.Optional(CONF_CARRIER): p.All(
+                cv.ensure_list,
+                [p.All(cv.string, p.Lower, p.In(list(CARRIER_NAMES)))],
+                p.Length(max=MAX_VALUES),
+            ),
+            **(extra or {}),
+        }
+    )
+
+
+def reason_schema() -> Any:
+    """Return the schema of the reasons a parcel needs attention."""
+    return p.All(
+        cv.ensure_list,
+        [p.All(cv.string, p.In(list(ATTENTION_REASONS)))],
+        p.Length(max=len(ATTENTION_REASONS)),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ParcelFilter:
+    """The parcels a trigger's or a condition's options are about."""
+
+    persons: frozenset[str] = frozenset()
+    shops: frozenset[str] = frozenset()
+    carriers: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_options(cls, options: Mapping[str, Any]) -> ParcelFilter:
+        """Return the filter of validated options."""
+        return cls(
+            persons=frozenset(options.get(CONF_PERSON) or ()),
+            shops=frozenset(
+                key for shop in options.get(CONF_SHOP) or () if (key := _key(shop))
+            ),
+            carriers=frozenset(options.get(CONF_CARRIER) or ()),
+        )
+
+    def matches(self, parcel: Parcel) -> bool:
+        """Return True when the options are about a parcel."""
+        state = parcel.state
+        if self.persons:
+            owners = state.owners
+            if (parcel.private or owners) and self.persons.isdisjoint(owners):
+                return False
+        if self.shops and (parcel.private or _key(state.merchant) not in self.shops):
+            return False
+        return not self.carriers or state.carrier in self.carriers

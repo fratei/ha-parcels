@@ -1,0 +1,96 @@
+blueprint:
+  name: "Parcels: pickup reminder when leaving home"
+  description: >-
+    When a person leaves home while one of their parcels waits for pickup,
+    reminds them on their phones where it waits and until when.
+
+
+    Their parcels are theirs and those of no one, as Parcels' person
+    option. It never says item names, tracking numbers or codes; their
+    private parcels are only counted. A last day marked "(typical)" is the
+    carrier's usual holding time, not one its e-mail gave.
+  domain: automation
+  author: Parcels
+  homeassistant:
+    min_version: "2026.11.0"
+  input:
+    person:
+      name: Person
+      selector:
+        entity:
+          filter:
+            - domain: person
+    phones:
+      name: Their phones
+      description: The Home Assistant app on each of their phones.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: mobile_app
+              domain: notify
+    message:
+      name: Message
+      description: >-
+        A template. {{ pickups }} lists each parcel as "Zalando at Loja
+        Exemplo, until tomorrow", then the private ones counted.
+      default: "Waiting for pickup: {{ pickups }}."
+      selector:
+        text:
+          multiline: true
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input person
+    from: home
+    not_to:
+      - unavailable
+      - unknown
+
+conditions:
+  - condition: parcels.waiting_for_pickup
+    options:
+      person: !input person
+
+actions:
+  - action: parcels.get_deliveries
+    data:
+      day: upcoming
+      person: !input person
+    response_variable: found
+  - variables:
+      private: "{{ found.private_by_kind.get('ready_for_pickup', 0) }}"
+      pickups: >-
+        {%- set listed = namespace(items=[]) -%}
+        {%- for line in found.parcels if line.kind == 'ready_for_pickup' -%}
+          {%- set name = line.shop or line.carrier or 'A parcel' -%}
+          {%- set point = (line.pickup_point or '').split(',')[0] | trim -%}
+          {%- set text = name ~ (' at ' ~ point if point else '') -%}
+          {%- if line.collect_by -%}
+            {%- set d = strptime(line.collect_by, '%Y-%m-%d').date() -%}
+            {%- if d == now().date() -%}{%- set when = 'today' -%}
+            {%- elif d == (now() + timedelta(days=1)).date() -%}{%- set when = 'tomorrow' -%}
+            {%- else -%}{%- set when = d.strftime('%a') ~ ' ' ~ d.day ~ ' ' ~ d.strftime('%b') -%}
+            {%- endif -%}
+            {%- set text = text ~ ', until ' ~ when
+                ~ (' (typical)' if line.collect_by_typical else '') -%}
+          {%- endif -%}
+          {%- set listed.items = listed.items + [text] -%}
+        {%- endfor -%}
+        {%- if private == 1 -%}
+          {%- set listed.items = listed.items + ['1 private parcel'] -%}
+        {%- elif private > 1 -%}
+          {%- set listed.items = listed.items + [private ~ ' private parcels'] -%}
+        {%- endif -%}
+        {{ listed.items | join('; ') }}
+  - condition: template
+    value_template: "{{ pickups != '' }}"
+  - action: notify.send_message
+    target:
+      entity_id: !input phones
+    data:
+      title: Parcels
+      message: !input message

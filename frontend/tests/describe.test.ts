@@ -268,11 +268,45 @@ describe("carrier and shop", () => {
         nothing_due: true,
       },
     });
-    assert.equal(chipMeta(none, { locale: GB }), "CTT · No customs to pay");
+    // The week's narrow boxes say it shorter; the lists, and names, whole.
+    assert.equal(chipMeta(none, { locale: GB }), "CTT · Nothing to pay");
+    assert.equal(
+      chipMeta(none, { locale: GB, showStatus: true }),
+      "CTT · No customs to pay",
+    );
     assert.equal(
       describeParcel(none, { locale: GB }),
       "Example Shop, carrier CTT, No customs to pay",
     );
+  });
+
+  test("a customs hold carried into today isn't late", () => {
+    const late: Placement = {
+      kind: "late",
+      from: "2026-12-12",
+      to: "2026-12-12",
+      expected: "2026-12-11",
+      since: true,
+    };
+    const held = makeParcel({
+      merchant: "Example Shop",
+      carrier: "ctt",
+      carrier_name: "CTT",
+      status: "exception",
+      status_time: "2026-12-11T11:00:00Z",
+      customs: {
+        payment: true,
+        amount: "6.75",
+        currency: "EUR",
+        pay_by: null,
+        pay_by_typical: false,
+      },
+    });
+    assert.equal(attentionText(held, late, GB), null);
+    assert.doesNotMatch(describeParcel(held, { locale: GB, placement: late }), /Late/);
+    // A problem other than customs still is.
+    const problem = makeParcel({ ...held, customs: null });
+    assert.equal(attentionText(problem, late, GB), "Late · since Fri 11");
   });
 
   test("name a hold that kept its delivery window by what it asks", () => {

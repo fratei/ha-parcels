@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -173,6 +174,25 @@ def test_typical_last_day(
     assert collect_soon(state, WORKDAYS) is (expected is None)
 
 
+def test_news_without_a_day_counts_from_when_it_was_read() -> None:
+    """A ready status that gave no day, as a Parcel app event can, counts
+    from when Parcels first read it: CTT's 6 working days from Friday,
+    with Tuesday 8 a holiday. Not "collect soon".
+    """
+    found = parcel("ctt", "Loja CTT Avenidas Novas")
+    found.events[0] = dataclasses.replace(
+        found.events[0],
+        time=FRIDAY - timedelta(days=3),
+        undated=True,
+        dayless=True,
+        by=FRIDAY,
+    )
+    state = found.state
+    assert state.status_time is None
+    assert last_day(state, WORKDAYS) == typical(date(2026, 12, 15))
+    assert not collect_soon(state, WORKDAYS)
+
+
 def test_the_emails_day_wins() -> None:
     """A day the e-mail gives is the last day, not a typical one."""
     state = parcel("gls", "Cacifo GLS Exemplo", collect_by=date(2026, 12, 20)).state
@@ -232,15 +252,27 @@ def test_amazons_own_times(
 
 
 def test_dhl_express_documents_no_time() -> None:
-    """DHL eCommerce's ServicePoints keep a parcel 10 days; DHL Express's: unknown."""
-    ecommerce = parcel(
-        "dhl", "DHL ServicePoint Exemplo", number="JJD000390007294718"
-    ).state
+    """DHL eCommerce's ServicePoints keep a parcel 10 days; DHL Express's: unknown.
+
+    DHL Paket's ("JJD…"), 7 days at a Postfiliale, with an ID, and 7 in a
+    Packstation, the day it's placed there included.
+    """
+    ecommerce = parcel("dhl", "DHL ServicePoint Exemplo", number="CO402173968DE").state
     assert last_day(ecommerce, WORKDAYS) == typical(date(2026, 12, 14))
     assert bring_id(ecommerce)
     express = parcel("dhl", "DHL ServicePoint Exemplo", number="5830271941").state
     assert last_day(express, WORKDAYS) is None
     assert not bring_id(express)
+    paket = "JJD000390007294718"
+    branch = parcel("dhl", "Postfiliale 512 Exemplo", number=paket).state
+    assert last_day(branch, WORKDAYS) == typical(date(2026, 12, 11))
+    assert bring_id(branch)
+    locker = parcel("dhl", "Packstation 101", number=paket).state
+    assert last_day(locker, WORKDAYS) == typical(date(2026, 12, 10))
+    assert not bring_id(locker)
+    unnamed = parcel("dhl", None, number=paket).state
+    assert last_day(unnamed, WORKDAYS) == typical(date(2026, 12, 10))
+    assert not bring_id(unnamed)
 
 
 def test_only_a_parcel_at_a_point_waits() -> None:
@@ -272,10 +304,17 @@ def test_only_a_parcel_at_a_point_waits() -> None:
         ("correos", "Citypaq Exemplo", False),
         ("inpost", "Ponto Pack Exemplo", False),
         ("ups", "UPS Access Point Exemplo", False),
+        # A point whose name isn't known may be a locker.
+        ("ctt", None, False),
+        ("ctt_expresso", None, False),
+        ("gls", None, False),
+        ("dhl", None, False),
+        ("correos", None, False),
     ],
 )
-def test_bring_id(carrier: str, point: str, expected: bool) -> None:
-    """Counters of CTT, GLS, DHL eCommerce and Correos ask for an ID."""
+def test_bring_id(carrier: str, point: str | None, expected: bool) -> None:
+    """Counters of CTT, GLS, DHL eCommerce and Correos, named as such, ask
+    for an ID."""
     assert bring_id(parcel(carrier, point).state) is expected
 
 

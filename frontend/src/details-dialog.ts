@@ -16,7 +16,7 @@ import { canCheckAgain, checkAgainText, normalizeCheckAgain } from "./check-agai
 import { diffDays, parseInstant } from "./dates.ts";
 import { amazonTrackingLine, candidateLabel, candidateLines, couldAlsoBe } from "./describe.ts";
 import { ParcelsDialogBase, OPEN_RETURN_EVENT, type ReturnFocus } from "./dialog-base.ts";
-import { errorMessage } from "./errors.ts";
+import { errorMessage, isPrivateError } from "./errors.ts";
 import {
   collectByFact,
   deliveredFact,
@@ -211,6 +211,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _details: { state: true },
     _loading: { state: true },
     _loadError: { state: true },
+    _loadPrivate: { state: true },
     _mode: { state: true },
     _copyState: { state: true },
     _shareNumber: { state: true },
@@ -550,6 +551,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   declare private _details: ParcelDetails | null;
   declare private _loading: boolean;
   declare private _loadError: string | null;
+  /** The parcel is someone else's private one: nothing to retry. */
+  declare private _loadPrivate: boolean;
   declare private _mode: Mode;
   declare private _copyState: CopyState;
   /** What a shared text includes: the tracking number, and the code only when chosen. */
@@ -607,6 +610,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._details = null;
     this._loading = false;
     this._loadError = null;
+    this._loadPrivate = false;
     this._mode = "view";
     this._copyState = "idle";
     this._shareNumber = true;
@@ -644,6 +648,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._parcelId = parcelId;
     this._details = null;
     this._loadError = null;
+    this._loadPrivate = false;
     this._mode = options.mode === "number" && this._parcel?.restricted !== true ? "number" : "view";
     this._copyState = "idle";
     this._formError = null;
@@ -669,6 +674,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._parcelId = parcelId;
     this._details = null;
     this._loadError = null;
+    this._loadPrivate = false;
     this._error = null;
     this._mode = "view";
     this._copyState = "idle";
@@ -701,6 +707,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._details = null;
     this._loading = false;
     this._loadError = null;
+    this._loadPrivate = false;
     this._mode = "view";
     this._resetNumber();
     this._pendingPrivate = null;
@@ -751,6 +758,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._loadedKey = current ? JSON.stringify(current) : "";
     this._loading = true;
     this._loadError = null;
+    this._loadPrivate = false;
     try {
       const raw = await callParcelsCommand<unknown>(hass, "get", { parcel_id: parcelId });
       if (request !== this._request) {
@@ -764,6 +772,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     } catch (error) {
       if (request === this._request) {
         this._loadError = errorMessage(error);
+        this._loadPrivate = isPrivateError(error);
       }
     } finally {
       if (request === this._request) {
@@ -897,6 +906,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
 
   private _renderBody(parcel: Parcel | null): TemplateResult {
     if (!parcel) {
+      if (this._loadPrivate) {
+        return html`<p class="empty" role="status">${STRINGS.parcelPrivate}</p>`;
+      }
       if (this.snapshot || (!this._loading && !this._loadError)) {
         return html`<p class="empty">${STRINGS.notFound}</p>`;
       }
@@ -2571,6 +2583,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           this._parcelId = merged;
           this._details = null;
           this._loadError = null;
+    this._loadPrivate = false;
           void this._load();
         }
         void this.focusAfterRender("[data-autofocus]");
@@ -2777,6 +2790,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           this._parcelId = outcome.follow;
           this._details = null;
           this._loadError = null;
+    this._loadPrivate = false;
         }
         this._originNotice = {
           text: RESTORE_NOTICES[outcome.notice],

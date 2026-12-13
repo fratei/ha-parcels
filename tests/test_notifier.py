@@ -398,6 +398,13 @@ class FakeHost:
         self.placed: dict[str, str] = {}
         # The origins and state of each parcel as the engine started.
         self.started: dict[str, tuple[frozenset[str], ParcelState]] = {}
+        # Mailboxes are being read: news waits for them.
+        self.reading_mail = False
+        self.looks_again = 0
+
+    def look_again_after_mail(self) -> None:
+        """Count the asks to look again once the mail is read."""
+        self.looks_again += 1
 
     def visible_parcels(self) -> list[Parcel]:
         """Return the parcels that aren't archived."""

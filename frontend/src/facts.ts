@@ -9,7 +9,7 @@ import {
   MEDIUM_DATE,
   type LocaleOptions,
 } from "./format.ts";
-import { leftAtLabel, parcelStatusLabel } from "./labels.ts";
+import { isCustomsHold, leftAtLabel, parcelStatusLabel } from "./labels.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { Parcel } from "./types.ts";
 
@@ -24,10 +24,15 @@ export const EXPECTED_FORMAT: Intl.DateTimeFormatOptions = {
 /**
  * The status and since when. A missed attempt whose e-mail didn't say when it
  * happened says when the e-mail reported it instead, so that the e-mail's time
- * isn't taken for the attempt's.
+ * isn't taken for the attempt's. A customs hold that was settled says since
+ * its receipt, or the notice that nothing was due, came.
  */
 export function statusFact(parcel: Parcel, locale: LocaleOptions): string {
   const label = parcelStatusLabel(parcel);
+  const settled = isCustomsHold(parcel) && parcel.customs?.settled ? parcel.customs.settled_at : null;
+  if (settled) {
+    return `${label} · ${fmt(STRINGS.sinceDate, { date: formatDateTime(settled, locale) })}`;
+  }
   const template =
     parcel.status === "attempted" && parcel.status_reported ? STRINGS.reportedDate : STRINGS.sinceDate;
   if (parcel.status_undated) {

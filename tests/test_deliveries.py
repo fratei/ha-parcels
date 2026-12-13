@@ -335,9 +335,11 @@ def test_answer_as_data() -> None:
                 "packages": 1,
                 "pickup_point": "Cacifo Saldanha, Avenida Exemplo 1",
                 "collect_by": "2026-11-20",
+                "collect_by_typical": False,
             },
         ],
         "private_parcels": 1,
+        "private_by_kind": {"expected": 1},
     }
     with_items = answer_json(found, items=True)
     assert with_items["parcels"][0]["items"] == ["Wool hat"]
@@ -351,3 +353,39 @@ def test_answer_as_data() -> None:
         answer(parcels, SYSTEM_VIEWER, DAY_TOMORROW, NOW), items=False
     )
     assert (tomorrow["date"], tomorrow["parcels"]) == ("2026-11-18", [])
+
+
+class Weekdays:
+    """Monday to Friday are working days."""
+
+    def is_working_day(self, day: date) -> bool:
+        """Return True from Monday to Friday."""
+        return day.weekday() < 5
+
+
+def test_a_pickup_says_its_typical_last_day() -> None:
+    """Without the e-mail's date, the typical day from when it became ready.
+
+    CTT keeps a parcel 6 working days at a counter: ready on Monday 16,
+    until Tuesday 24. The private ones are counted by kind.
+    """
+    parcels = [
+        parcel(
+            "ready",
+            S.READY_FOR_PICKUP,
+            when=nov(16),
+            merchant=None,
+            carrier="ctt",
+            pickup_point="Loja CTT Exemplo, Rua Exemplo 1",
+        ),
+        parcel("secret", S.READY_FOR_PICKUP, private=True),
+        parcel("coming", eta=on(TOMORROW), private=True),
+    ]
+    found = answer(parcels, SYSTEM_VIEWER, DAY_UPCOMING, NOW)
+
+    data = answer_json(found, items=False, workdays=Weekdays())
+    [line] = data["parcels"]
+    assert (line["collect_by"], line["collect_by_typical"]) == ("2026-11-24", True)
+    assert data["private_by_kind"] == {"expected": 1, "ready_for_pickup": 1}
+    [line] = answer_json(found, items=False)["parcels"]
+    assert (line["collect_by"], line["collect_by_typical"]) == (None, False)

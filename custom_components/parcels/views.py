@@ -426,6 +426,8 @@ def parcel_json(
                 # nothing_due when nothing was due from you.
                 "settled": state.customs.settled,
                 "nothing_due": state.customs.nothing_due,
+                # When the notice that settled it came.
+                "settled_at": dt_to_str(state.customs_settled),
             }
             if state.customs is not None
             else None

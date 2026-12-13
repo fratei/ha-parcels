@@ -1,9 +1,11 @@
 """Sensors of Parcels: parcel counts, the next delivery, the soonest pickup
-deadline, the returns waiting, the AI queue and mailbox syncs.
+deadline, the returns waiting, the AI queue and mailbox syncs, and the
+community cards' lists (see :mod:`.contract`), off until turned on.
 
 None of them shows item names, PINs or estimates (see :mod:`.estimates`). The
 next delivery and the pickup deadline leave private parcels out; the other
-lists show them without what they are.
+lists show them without what they are. The cards' lists leave them out, and
+show item names only with the option that shows them on the lock screen.
 """
 
 from __future__ import annotations
@@ -27,8 +29,13 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from . import summary
-from .const import CONF_ENTRY_TYPE, ENTRY_TYPE_MAILBOX, SIGNAL_AI_UPDATED
+from . import contract, summary
+from .const import (
+    CONF_ENTRY_TYPE,
+    CONF_ITEM_NAMES,
+    ENTRY_TYPE_MAILBOX,
+    SIGNAL_AI_UPDATED,
+)
 from .coordinator import MailboxCoordinator
 from .customer_returns import linked_parcels, order_index
 from .engine import MailboxRuntime, ParcelsEngine
@@ -86,6 +93,18 @@ COUNT_SENSORS: tuple[ParcelCountDescription, ...] = (
     ),
 )
 
+# The community cards' lists, by their contract's translation keys: off
+# until turned on (see contract.py).
+CONTRACT_SENSORS: tuple[SensorEntityDescription, ...] = tuple(
+    SensorEntityDescription(
+        key=key,
+        translation_key=key,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_registry_enabled_default=False,
+    )
+    for key in contract.LISTS
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -107,6 +126,7 @@ async def async_setup_entry(
             ReturnsWaitingSensor(engine),
             ReturnDeadlineSensor(engine),
             AIQueueSensor(engine),
+            *(ContractSensor(engine, description) for description in CONTRACT_SENSORS),
         ]
     )
 
@@ -263,6 +283,42 @@ class PickupDeadlineSensor(_ComputedSensor):
             "count": found.count,
             "parcel": summary.parcel_attributes(found.parcel),
         }
+
+
+class ContractSensor(_ComputedSensor):
+    """A community cards' list: how many parcels, and the parcels in the
+    contract's shape (see :mod:`.contract`).
+    """
+
+    _unrecorded_attributes = frozenset({"parcels"})
+
+    def __init__(
+        self, engine: ParcelsEngine, description: SensorEntityDescription
+    ) -> None:
+        """Initialise the sensor."""
+        super().__init__(engine, description.key)
+        self.entity_description = description
+        self._parcels: list[dict[str, Any]] = []
+
+    @callback
+    def _async_compute(self) -> None:
+        engine = self.engine
+        self._parcels = contract.lists(
+            engine.data.parcels.values(),
+            items=bool(engine.options.get(CONF_ITEM_NAMES)),
+            now=dt_util.now(),
+            workdays=engine.workdays,
+        )[self.entity_description.key]
+
+    @property
+    def native_value(self) -> int:
+        """Return the number of parcels."""
+        return len(self._parcels)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the parcels."""
+        return {"parcels": self._parcels}
 
 
 class ReturnDeadlineSensor(_ComputedSensor):

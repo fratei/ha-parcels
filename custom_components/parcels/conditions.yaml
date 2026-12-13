@@ -1,0 +1,66 @@
+.person: &person
+  required: false
+  selector:
+    entity:
+      filter:
+        - domain: person
+      multiple: true
+.shop: &shop
+  required: false
+  selector:
+    text:
+      multiple: true
+.carrier: &carrier
+  required: false
+  selector:
+    select:
+      translation_key: carrier
+      mode: dropdown
+      multiple: true
+      options:
+        - amazon
+        - asendia
+        - bpost
+        - brt
+        - cainiao
+        - chronopost
+        - colissimo
+        - correos
+        - correos_express
+        - ctt
+        - ctt_expresso
+        - deutsche_post
+        - dhl
+        - dpd
+        - evri
+        - fedex
+        - gls
+        - hermes
+        - inpost
+        - la_poste
+        - mondial_relay
+        - mrw
+        - nacex
+        - paack
+        - postnl
+        - poste_italiane
+        - royal_mail
+        - sda
+        - seur
+        - tnt
+        - ups
+        - usps
+        - vinted_go
+        - yunexpress
+        - other
+.filters: &filters
+  person: *person
+  shop: *shop
+  carrier: *carrier
+
+expected_today:
+  fields: *filters
+waiting_for_pickup:
+  fields: *filters
+customs_to_pay:
+  fields: *filters

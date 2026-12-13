@@ -53,15 +53,15 @@ Pickup reminders, customs fees, help when a parcel didn't arrive, the original e
 - [Open the original e-mail](https://github.com/fratei/ha-parcels/issues/11) (S)
 - [Share a parcel](https://github.com/fratei/ha-parcels/issues/12) (S)
 
-## Later
+## 0.6.0 – Automations and speakers
 
-### Home Assistant everywhere
+Parcels' own triggers and conditions in the automation editor, blueprints for speakers and reminders, and community parcel cards. Shipped in [0.6.0](https://github.com/fratei/ha-parcels/releases/tag/v0.6.0):
 
-Blueprints, device triggers and community cards.
-
-- [Announcements and automation blueprints](https://github.com/fratei/ha-parcels/issues/14) (S)
-- [Device triggers](https://github.com/fratei/ha-parcels/issues/17) (M)
+- [Triggers and conditions in the automation editor](https://github.com/fratei/ha-parcels/issues/17) (M)
+- [Blueprints for speakers and reminders](https://github.com/fratei/ha-parcels/issues/14) (S)
 - [Community parcel card compatibility](https://github.com/fratei/ha-parcels/issues/18) (M)
+
+## Later
 
 ### Sources and history
 

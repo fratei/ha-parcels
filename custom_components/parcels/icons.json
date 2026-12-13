@@ -43,6 +43,18 @@
       },
       "last_sync": {
         "default": "mdi:email-sync-outline"
+      },
+      "incoming_parcels": {
+        "default": "mdi:package-variant"
+      },
+      "delivered_parcels": {
+        "default": "mdi:package-variant-closed-check"
+      },
+      "awaiting_pickup": {
+        "default": "mdi:store-marker-outline"
+      },
+      "en_route_to_pickup_point": {
+        "default": "mdi:truck-fast-outline"
       }
     },
     "switch": {
@@ -114,6 +126,37 @@
     },
     "test_live_activity": {
       "service": "mdi:cellphone-message"
+    }
+  },
+  "triggers": {
+    "out_for_delivery": {
+      "trigger": "mdi:truck-delivery"
+    },
+    "delivered": {
+      "trigger": "mdi:package-variant-closed-check"
+    },
+    "ready_for_pickup": {
+      "trigger": "mdi:store-marker-outline"
+    },
+    "delivery_day_changed": {
+      "trigger": "mdi:calendar-sync-outline"
+    },
+    "needs_attention": {
+      "trigger": "mdi:truck-alert-outline"
+    },
+    "pay_customs": {
+      "trigger": "mdi:cash-clock"
+    }
+  },
+  "conditions": {
+    "expected_today": {
+      "condition": "mdi:package-variant-closed"
+    },
+    "waiting_for_pickup": {
+      "condition": "mdi:store-clock-outline"
+    },
+    "customs_to_pay": {
+      "condition": "mdi:cash-clock"
     }
   }
 }

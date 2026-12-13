@@ -223,6 +223,26 @@
         "attempted": "Delivery attempted",
         "exception": "Problem with delivery"
       }
+    },
+    "attention_reason": {
+      "options": {
+        "late": "Late",
+        "window_missed": "Delivery window missed",
+        "no_news": "No news",
+        "delayed": "Delayed",
+        "problem": "Missed delivery or problem"
+      }
+    },
+    "speech_language": {
+      "options": {
+        "en": "English",
+        "pt": "Portuguese",
+        "es": "Spanish",
+        "de": "German",
+        "fr": "French",
+        "it": "Italian",
+        "nl": "Dutch"
+      }
     }
   },
   "application_credentials": {
@@ -270,6 +290,22 @@
       },
       "last_sync": {
         "name": "Last sync"
+      },
+      "incoming_parcels": {
+        "name": "Incoming parcels",
+        "unit_of_measurement": "parcels"
+      },
+      "delivered_parcels": {
+        "name": "Delivered parcels",
+        "unit_of_measurement": "parcels"
+      },
+      "awaiting_pickup": {
+        "name": "Awaiting pickup",
+        "unit_of_measurement": "parcels"
+      },
+      "en_route_to_pickup_point": {
+        "name": "En route to pickup point",
+        "unit_of_measurement": "parcels"
       }
     },
     "switch": {
@@ -616,11 +652,19 @@
     },
     "get_deliveries": {
       "name": "Get deliveries",
-      "description": "Returns what arrives today or tomorrow, or every parcel still to come or waiting for pickup, as you may see them on the Parcels page. Run by an automation or a script, it leaves out parcels private to someone. Private parcels are only counted. Item names come only with the option \"Show item names on the lock screen and in calendars\"; PINs and pickup codes never.",
+      "description": "Returns what arrives today or tomorrow, or every parcel still to come or waiting for pickup, as you may see them on the Parcels page, and says it in a sentence for speakers. Run by an automation or a script, it leaves out parcels private to someone. Private parcels are only counted. Item names come only with the option \"Show item names on the lock screen and in calendars\"; PINs and pickup codes never, and the sentence says neither item names nor tracking numbers.",
       "fields": {
         "day": {
           "name": "Day",
           "description": "Today: what arrives, was delivered or waits for pickup today. Tomorrow: what's expected tomorrow. Upcoming: every parcel still to come or waiting for pickup."
+        },
+        "language": {
+          "name": "Language",
+          "description": "The language of the sentence (speech) in the response. Default: Home Assistant's language, or English when Parcels doesn't speak it."
+        },
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner, as the triggers' option. Their private parcels are counted for them."
         }
       }
     },
@@ -691,6 +735,176 @@
         "device_id": {
           "name": "Device",
           "description": "The iPhone. Leave empty to use the test device, or else the first iPhone that gets Parcels notifications."
+        }
+      }
+    }
+  },
+  "triggers": {
+    "out_for_delivery": {
+      "name": "Parcel out for delivery",
+      "description": "Triggers when a parcel is out for delivery.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    },
+    "delivered": {
+      "name": "Parcel delivered",
+      "description": "Triggers when a parcel is delivered, once per delivery the carrier or the shop reports.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    },
+    "ready_for_pickup": {
+      "name": "Parcel ready for pickup",
+      "description": "Triggers when a parcel is ready for pickup at a point or a locker.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    },
+    "delivery_day_changed": {
+      "name": "Parcel delivery day changed",
+      "description": "Triggers when the day or the time window a parcel is expected changes, at most once every 10 minutes per parcel.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    },
+    "needs_attention": {
+      "name": "Parcel needs attention",
+      "description": "Triggers when a parcel newly needs attention: it's late, missed its delivery window, has had no news, is delayed, or its delivery was missed or has a problem.",
+      "fields": {
+        "reason": {
+          "name": "Reasons",
+          "description": "Only for these reasons. Leave empty for any reason."
+        },
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    },
+    "pay_customs": {
+      "name": "Customs to pay",
+      "description": "Triggers when customs hold a parcel and its carrier asks for payment, once per request.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    }
+  },
+  "conditions": {
+    "expected_today": {
+      "name": "Parcel expected today",
+      "description": "Tests if a parcel is expected today, as the Arriving today sensor counts it.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    },
+    "waiting_for_pickup": {
+      "name": "Parcel waiting for pickup",
+      "description": "Tests if a parcel waits at a pickup point or a locker.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
+        }
+      }
+    },
+    "customs_to_pay": {
+      "name": "Customs to pay",
+      "description": "Tests if customs hold a parcel until something is paid.",
+      "fields": {
+        "person": {
+          "name": "People",
+          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+        },
+        "shop": {
+          "name": "Shops",
+          "description": "Only the parcels from these shops, by name, whatever the case or accents. A private parcel never matches a shop."
+        },
+        "carrier": {
+          "name": "Carriers",
+          "description": "Only the parcels these carriers deliver."
         }
       }
     }

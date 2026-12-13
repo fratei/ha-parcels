@@ -536,6 +536,14 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - **Your phone's calendar**: a private link that Apple Calendar, Google
   Calendar or Outlook subscribe to, for your deliveries next to your
   appointments (see [Calendar on your phone](#calendar-on-your-phone)).
+- **Automations and speakers**: Parcels' own triggers and conditions in the
+  automation editor, such as "A parcel is out for delivery" or "A parcel is
+  waiting for pickup", and blueprints that say the morning's deliveries on
+  your speakers, announce a delivery, or remind you of a pickup as you leave
+  home (see [Automations](#automations) and [Blueprints](#blueprints)).
+- **Community parcel cards**, such as HA Parcel Card, can show Parcels'
+  parcels through four sensors you turn on (see
+  [Community parcel cards](#community-parcel-cards)).
 - **On delivery day**, and on a return's pickup day: Live Activities on
   iPhones, a notification on iPads and Android phones, and a persistent
   notification in Home Assistant.
@@ -1207,7 +1215,8 @@ account on the shop's website. See
 Delivery notifications open `/dashboard-parcels/week`. A parcel's Live
 Activity or notification adds `?parcel=` and the parcel's ID, and the week
 or list card opens that parcel's details; a return pickup's adds `?return=`
-and the return's ID, and the card opens the return's details. To make them
+and the return's ID, and the card opens the return's details. Someone else's
+private parcel opened by its link says "This parcel is private.". To make them
 land on your page, go to **Settings > Dashboards > Add dashboard > New
 dashboard from scratch**, name it **Parcels** with the icon
 `mdi:package-variant-closed`, and keep the URL `dashboard-parcels`. Open it,
@@ -1286,7 +1295,8 @@ A parcel's details also help with what its news asks of you:
   e-mail gave or, without one, the carrier's typical one, marked "·
   typical" (see [Pickups](#pickups)), or "Collect it soon: its carrier
   gives no time." when the carrier documents none; **Map**, when the point
-  has an address; and "Bring an ID." at the counters that ask for one.
+  has an address; and "Bring an ID." at the counters that ask for one,
+  named as such.
   **Show the code** shows its PIN or pickup code large, with the point's
   name and the last day, "(typical)" when it is, to show at the counter or
   type at the locker; screen readers read it one character at a time.
@@ -1923,8 +1933,8 @@ With **Remind of pickups and customs** on, as it is unless you turn it off
   gets "Collect by tomorrow" the evening before, at the heads-up time, and
   "Last day to collect" on the last day, at the start time,
   [time-sensitive](#time-sensitive-notifications). At a counter that asks
-  for an ID, they add "Bring an ID.". A parcel whose carrier documents no
-  time gets none: its details say to collect it soon.
+  for an ID, named as such, they add "Bring an ID.". A parcel whose carrier
+  documents no time gets none: its details say to collect it soon.
 - **Customs**: a parcel that customs hold until something is paid gets "Pay
   customs", as "Your AliExpress parcel waits at customs: €6.75 to pay by
   Wed 8 Jul (typical).", within 2 days of the notice that asked, except on
@@ -2296,7 +2306,9 @@ A parcel on its way needs attention when:
 - **its delivery window was missed**: it was expected today in a time
   window that ended 30 minutes ago;
 - **it's late**: its expected day (the last, for a range) has passed, or a
-  missed delivery or a problem without a new date is from an earlier day;
+  missed delivery or a problem without a new date is from an earlier day. A
+  customs hold isn't late: it says what it asks (see
+  [Customs and import fees](#customs-and-import-fees));
 - **there's no news**: it shipped, with no expected day, and has had no
   news for 4 working days, 3 with Amazon or Paack, 7 with Asendia, Cainiao
   or YunExpress. Working days are Monday to Friday, minus Home Assistant's
@@ -2402,11 +2414,12 @@ A parcel waits at a pickup point when it's ready for pickup, or when, after
 a missed delivery, the carrier took it to a point it names, with no next
 attempt. Its last day to collect it is the day the carrier's e-mail gives.
 Without one, Parcels takes the carrier's typical time for that kind of
-point, counted from the day the parcel became ready, and shows the day as
-typical. Where a carrier's own pages give different times, the shortest
-counts, so a reminder is never late. Working days skip weekends and the
-public holidays of Home Assistant's country, and count from the day after
-the notice, as CTT counts them.
+point, counted from the day the parcel became ready, or, when its news gave
+no day, from when Parcels first read it, and shows the day as typical.
+Where a carrier's own pages give different times, the shortest counts, so
+a reminder is never late. Working days skip weekends and the public
+holidays of Home Assistant's country, and count from the day after the
+notice, as CTT counts them.
 
 | Carrier | Counter: shop, office or Pickup point | Locker |
 | --- | --- | --- |
@@ -2419,6 +2432,7 @@ the notice, as CTT counts them.
 | Correos Express | 7 days | none documented |
 | SEUR | none documented | 5 days |
 | DHL eCommerce | 10 days | none documented |
+| DHL Paket (Germany, `JJD…` numbers) | 7 days | 6 days after the day it's placed |
 
 - **A locker** is a point whose name says so, such as "Cacifo", "Locky",
   "Citypaq", "Packstation", "Pickup Station", "Taquilla", "Casier",
@@ -2436,15 +2450,17 @@ the notice, as CTT counts them.
 - **No time documented**: UPS, FedEx, DHL Express, Paack, Vinted Go and the
   others document none for Portugal or Spain, and FedEx says each notice
   gives its own. Their parcels get no typical day and no reminder: their
-  details say to collect them soon. A DHL parcel counts as DHL Express only
-  by its 10-digit waybill: one Parcels knows only by its `JJD…` number
-  counts as DHL eCommerce, with its 10 days and "Bring an ID.". A notice
-  that a parcel is ready, without its date, gives no typical day either:
-  the details then say its carrier gives no time, also for CTT.
-- **Bring an ID**: CTT's, CTT Expresso's, GLS's, DHL eCommerce's and
-  Correos's counters ask for one, and the details and the reminders say
-  so. Without the point's name, they say so for those carriers, though the
-  point may be a locker, which asks for none.
+  details say to collect them soon. A DHL parcel is DHL Express by its
+  10-digit waybill, DHL Paket by its `JJD…` number, and DHL eCommerce
+  otherwise.
+- **DHL Paket** keeps a parcel 7 working days at a Postfiliale or a
+  Paketshop, counting Saturdays, so Parcels counts 7 days, the earlier day;
+  and 7 days in a Packstation, the day it's placed there included, or 9
+  after a missed delivery: the earlier counts.
+- **Bring an ID**: CTT's, CTT Expresso's, GLS's, DHL eCommerce's, DHL
+  Paket's and Correos's counters ask for one, and the details and the
+  reminders say so, only for a point named as a counter: not a locker, nor
+  a point whose name isn't known.
 
 The times come from the carriers' own help pages, read in December 2026
 and cited in Parcels' code. Carriers change them, so when the day matters,
@@ -2486,11 +2502,16 @@ CTT Expresso, DHL, UPS, FedEx and DPD:
   asks for nothing, and ends what an earlier notice of the hold asked. So
   does a total, or a balance, of €0.00. A payment of part of it asks for
   what's left, with the balance when the notice gives it; a receipt for
-  another parcel, or news that the shipping or the order was paid, settles
-  nothing. It must say so outright: "Once payment has been received, we
-  will deliver", "If you have already paid, please disregard this
-  message", a question, or nothing more to pay the driver are parts of a
-  request, and duties not paid yet ask for them. In doubt, Parcels keeps
+  another parcel, or one that names only another parcel's number, and news
+  that the shipping, the order or another fee (storage, return, handling,
+  service) was paid, settle nothing. It must say so outright: "Once payment
+  has been received, we will deliver", "If you have already paid, please
+  disregard this message", "Na betaling ontvangt u een
+  betalingsbevestiging", a question, or nothing more to pay the driver are
+  parts of a request, and duties not paid yet, or still due or open ("is
+  still due", "sind noch offen", "moeten nog worden betaald"), ask for
+  them; the seller paying them, said either way ("Los aranceles los paga
+  el vendedor"), asks for nothing. In doubt, Parcels keeps
   asking: a payment missed can send the parcel back, while the carrier's
   site shows one already made. Cash on delivery, paid to the driver, is no
   customs charge.
@@ -2500,7 +2521,10 @@ CTT Expresso, DHL, UPS, FedEx and DPD:
   "(typical)" after a typical day and the month when it's a week or more
   away; "Held at customs" when the notice asks for nothing, "Customs paid"
   once a notice says it was paid, and "No customs to pay" once one says
-  nothing was due from you, as when the sender paid. An iPad's or Android
+  nothing was due from you, as when the sender paid ("Nothing to pay" on
+  the week's boxes, which a narrow column shows whole). The details' status
+  says since when: the receipt's time once paid. A hold isn't a late
+  delivery: it never says "Late", nor needs attention as one. An iPad's or Android
   phone's notification of the hold is replaced quietly, on Android on the
   **Parcels (quiet)** channel, when what it asks changes, or it's paid or
   nothing is due; a request after a hold that asked for nothing comes with
@@ -2510,8 +2534,8 @@ CTT Expresso, DHL, UPS, FedEx and DPD:
 - **Where to pay**: **Pay customs** opens CTT's clearance portal for CTT and
   CTT Expresso, and for DHL and FedEx the payment page their notice links,
   when it's on the host they document for payments and its words speak of
-  paying: FedEx's only on `www.fedex.com`, so a link to `fedex.com` without
-  `www` gives none. On the phones, DHL's and FedEx's **Pay customs** opens
+  paying: FedEx's on `www.fedex.com`, or `fedex.com`, taken as
+  `www.fedex.com`. On the phones, DHL's and FedEx's **Pay customs** opens
   the parcel's details, where that page is: its token stays off the phones.
   Otherwise, as for UPS and DPD, Parcels says to pay through the carrier's
   official site or app.
@@ -2593,12 +2617,21 @@ the same, with the tracking numbers of each line's packages: `day` is
 `today`, `tomorrow` or `upcoming`
 (every parcel still to come, the default). An automation runs as no one in
 particular: it gets parcels private to someone only when a person who may
-see them runs it.
+see them runs it, or with `person`, which gives what those people own or
+no one does, their private parcels counted. The answer also has `speech`,
+the sentence Assist would say, in `language` (`en`, `pt`, `es`, `de`,
+`fr`, `it` or `nl`; Home Assistant's language by default, else English):
+it never says item names or tracking numbers, and only counts private
+parcels. `private_parcels` counts the private parcels, and
+`private_by_kind` counts them by kind. A parcel waiting for pickup has its
+`pickup_point` and its last day to collect it, `collect_by`, the e-mail's
+or with `collect_by_typical` the typical one (see [Pickups](#pickups)).
 
 ```yaml
 action: parcels.get_deliveries
 data:
   day: tomorrow
+  language: pt
 response_variable: deliveries
 ```
 
@@ -2672,8 +2705,11 @@ signs in to shops. Instead it reminds you to add the number:
   shipped order 1001 without a tracking number. Open the order page to find
   it, then add it here.", with **Open order page**, which opens the shop's
   page, and **Add number**, a field to type the number in. Tapping it opens
-  the parcel's details. Without a link, it says "Find it on the shop's
-  website" and has no **Open order page**.
+  the parcel's details. The order page goes to the phones only on a host
+  Parcels' links allow, such as Amazon's stores and Leroy Merlin's: other
+  shops' pages can carry your account's details, so the notification says
+  "Find it on the shop's website" and has no **Open order page**, and the
+  parcel's details on the Parcels page keep the link.
 - **The reply** sets the parcel's tracking number as **Add tracking number**
   on the Parcels page does, with the rights of the Home Assistant user the
   phone is signed in as: Parcels finds the carrier from the number when its
@@ -3098,6 +3134,163 @@ instead. After restoring a backup, check the AI task's settings again.
 [docs/ai-benchmark.md](docs/ai-benchmark.md) explains how to measure a model
 with made-up e-mails before you rely on it.
 
+## Automations
+
+Parcels adds its own triggers and conditions to Home Assistant's automation
+editor, under **Parcels**, with the purpose-specific triggers and
+conditions Home Assistant opened to integrations in 2026.7. Parcels aren't
+entities, so they have no target.
+
+| Trigger | When it fires |
+| --- | --- |
+| **A parcel is out for delivery** (`parcels.out_for_delivery`) | Its news says it's out for delivery. |
+| **A parcel was delivered** (`parcels.delivered`) | Once per delivery report; never for a delivery Parcels only inferred. |
+| **A parcel is ready for pickup** (`parcels.ready_for_pickup`) | It waits at a pickup point: with the point's name and its last day to collect it, the e-mail's or typical. |
+| **A parcel's delivery day changed** (`parcels.delivery_day_changed`) | Its expected day or time window changed, as `parcels_eta_changed`: at most once every 10 minutes per parcel, the newest change after that. |
+| **A parcel needs attention** (`parcels.needs_attention`) | It newly needs attention, for any reason or those you choose: late, delivery window missed, no news, delayed, or a problem (a missed delivery, or a problem other than customs). Once per situation, as the alerts. |
+| **Customs ask for payment** (`parcels.pay_customs`) | A customs hold starts asking for payment, once per request, with the amount and the last day to pay. |
+
+They fire at the moments Parcels fires its [events](#events), by the same
+rules: once per news, never on a start, for an inferred delivery or for
+news more than a day old.
+
+| Condition | True when |
+| --- | --- |
+| **A parcel is expected today** (`parcels.expected_today`) | A parcel counts today, as the **Arriving today** sensor counts it. |
+| **A parcel is waiting for pickup** (`parcels.waiting_for_pickup`) | A parcel waits at a pickup point. |
+| **Customs ask for payment** (`parcels.customs_to_pay`) | Customs hold a parcel until something is paid. |
+
+Each takes these options, all optional, and each takes several values:
+
+- **People**: their parcels and those of no one, as the Today card's person
+  filter; a private parcel counts only for its owners.
+- **Shops**: a shop's name, whatever the case or accents; a private parcel
+  never matches one.
+- **Carriers**: Parcels' carriers.
+- **Reasons**, for **A parcel needs attention** only.
+
+```yaml
+triggers:
+  - trigger: parcels.out_for_delivery
+    options:
+      person: person.alex
+      carrier: [ctt, dpd]
+conditions:
+  - condition: parcels.expected_today
+    options:
+      shop: Zalando
+```
+
+`trigger` holds the parcel's ID, status, carrier (`carrier`, its code, and
+`carrier_name`), its expected days (`eta_start`, `eta_end`), whether it's
+private, its owners, and its shop (`merchant`) and tracking number unless
+it's private; `reason` for needs attention; `pickup_point`, `collect_by`
+and `collect_by_typical` for a pickup; the window and the earlier days for
+a changed day, as `parcels_eta_changed`; `amount`, `currency`, `pay_by` and
+`pay_by_typical` for customs. Never item names, PINs or pickup codes, and a
+private parcel's neither its shop, its point nor its tracking number. Its
+description, which traces and the logbook show to everyone, names a parcel
+by its shop, else its carrier, as "Zalando parcel out for delivery", and a
+private one "A parcel out for delivery".
+
+Home Assistant's triggers and conditions for integrations are young: its
+documentation says they still change often, so a later Home Assistant may
+need a Parcels update for them. Parcels' [events](#events) stay as they are.
+
+## Blueprints
+
+Blueprints for your speakers and phones, to import into Home Assistant from
+this repository: each badge opens Home Assistant's import dialog. Home
+Assistant then keeps the address, so **Re-import** brings later versions.
+They need Home Assistant 2026.11, and none says item names, tracking
+numbers or codes.
+
+- **Morning digest**: at a time you choose, when a parcel is expected
+  today, says what arrives today on your speakers, and sends it to your
+  phones, as Assist says it, in a language you choose (Home Assistant's by
+  default). Optionally for some people's parcels, whose private ones are
+  then counted, and on the speakers only when someone is home.
+
+  [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Fmorning_digest.yaml)
+
+- **Announce deliveries on speakers**: says "Out for delivery: Zalando."
+  and "Delivered: Zalando." on your speakers, within the hours you choose
+  (08:00 to 21:00 by default), only when someone is home if you like. The
+  messages are templates with `parcel`, `shop` and `carrier`. Private
+  parcels are left out unless you choose otherwise, and then they're "a
+  private parcel".
+
+  [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Fannounce_deliveries.yaml)
+
+- **Ready for pickup and new delivery days**: "Ready for pickup: Zalando at
+  Loja CTT Exemplo, until Friday 18 December (typical)." and "Now expected
+  tomorrow: Zalando (14:00 to 18:00).", on your speakers within the hours
+  you choose and when someone is home, and always on your phones.
+
+  [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Fpickup_and_delivery_day.yaml)
+
+- **Pickup reminder when leaving home**: when a person leaves home while
+  one of their parcels waits for pickup, their phones say where and until
+  when, as "Waiting for pickup: Zalando at Loja CTT Exemplo, until Fri 18
+  Dec (typical).", their private parcels counted. Their parcels are theirs
+  and those of no one.
+
+  [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Faway_pickup_reminder.yaml)
+
+The speakers speak through `tts.speak`, with the text-to-speech engine you
+choose, on any media players: Sonos lowers what's playing and brings it
+back, Music Assistant's players announce, and Google Cast stops what's
+playing and doesn't resume it. Choose an engine and voice that speak the
+language of the message. Phones get it through their Home Assistant app's
+notifier (`notify.send_message`): plain text, which opens the app when
+tapped. The messages other than the digest's are English templates you can
+change.
+
+## Community parcel cards
+
+Cards made for the ha-parcel-integrations parcel contract can show
+Parcels' parcels: [HA Parcel Card](https://github.com/jonisnet/ha-parcel-card)
+with `type: custom`, [Package Tracker Card](https://github.com/klaptafel/ha-package-tracker-card),
+[Paket Card](https://github.com/teddybaerd/ha-paket-card) and
+[HausPanel](https://github.com/alpacalabs-de/hauspanel). Parcels gives them
+four sensors, off until you turn them on: in **Settings > Devices & services
+> Parcels**, open the **Parcels** device, show its disabled entities, select
+each sensor, then its settings (the cog), and turn on **Enabled**.
+
+| Sensor | Its parcels |
+| --- | --- |
+| **Incoming parcels** (`sensor.parcels_incoming_parcels`) | Every parcel on its way or waiting at a pickup point, by when it's expected, those without a day last; a returned one for 7 days. |
+| **Delivered parcels** (`sensor.parcels_delivered_parcels`) | Delivered in the last 7 days, newest first. |
+| **Awaiting pickup** (`sensor.parcels_awaiting_pickup`) | Waiting at a pickup point. |
+| **En route to pickup point** (`sensor.parcels_en_route_to_pickup_point`) | On its way to a pickup point. |
+
+Each state is how many parcels it lists, and its `parcels` attribute lists
+them in the contract's shape, which Home Assistant's recorder doesn't keep:
+the carrier, the tracking number (else the order number), the shop as the
+sender, the status (`registered`, `in_transit`, `out_for_delivery`,
+`at_pickup_point`, `delivered`, `returning` or `problem`), Parcels' own
+words for it, as "Pay customs by Fri 18 Dec · €6.75", when it's expected or
+was delivered, the pickup point's name, and the carrier's tracking page.
+Item names only with **Show item names on the lock screen and in
+calendars**; never a PIN, a pickup code, a payment link or the recipient's
+name. A customs hold is a problem until its notice says it was paid, or
+that nothing is due.
+
+Attributes are visible to every Home Assistant user and can't follow the
+Parcels page's per-person visibility, so private parcels are left out,
+and so are archived ones, those someone said weren't for the home, and
+cancelled orders. There's no contract **Next delivery** sensor, as Parcels'
+own has its name, and no contract events: Parcels' own
+[events](#events) and [triggers](#automations) cover automations.
+
+```yaml
+type: custom:ha-parcel-card
+carriers:
+  - type: custom
+    entity_incoming: sensor.parcels_incoming_parcels
+    entity_delivered: sensor.parcels_delivered_parcels
+```
+
 ## Entities, actions and events
 
 ### Entities
@@ -3114,13 +3307,16 @@ with made-up e-mails before you rely on it.
 | `sensor.parcels_return_deadline` | The last day to return the delivered parcel whose [return window](#return-windows) closes first, with `days_left`, `typical`, `report` (Vinted's window to report a problem), `count` and `text`, such as "Zalando, returns until Sat 12 Dec (typical)". Private parcels don't count. |
 | `sensor.parcels_returns_waiting` | Return pickups still to come, with their day, shop and carrier in `returns`; a private one has only its day. |
 | `sensor.parcels_ai_queue` | E-mails waiting for the local AI. |
+| `sensor.parcels_incoming_parcels`, `sensor.parcels_delivered_parcels`, `sensor.parcels_awaiting_pickup`, `sensor.parcels_en_route_to_pickup_point` | Off until you turn them on: the lists of the [community parcel cards](#community-parcel-cards). |
 | `calendar.parcels` | Expected and actual deliveries, and return pickups. Late parcels stay on their expected days. Parcels archived as not for this home aren't in it. |
 | `switch.parcels_live_activities` | Live Activities and phone notifications, including the [reminders to add a tracking number](#shipped-without-a-tracking-number). |
 | `switch.parcels_daily_notification` | The persistent notification. |
 
 The count sensors have a `parcels` attribute with each parcel's ID, shop,
-carrier, status and dates. None of the sensors' attributes holds item names
-or PINs. When what the sensors show changes, Parcels asks the Home Assistant
+carrier, status and dates. None of the sensors' attributes holds PINs, and
+only the community cards' lists hold item names, with the option that shows
+them on the lock screen. No sensor has a `deliveries` attribute, which a
+card would take for another integration's. When what the sensors show changes, Parcels asks the Home Assistant
 app on the iPhones and iPads of the people to notify to reload its widgets,
 at most every 15 minutes and 24 times a day, also across restarts, while
 `switch.parcels_live_activities` is on; iOS decides when it may. Android
@@ -3144,7 +3340,7 @@ downloaded or read, headers included, doesn't turn it on.
 | `parcels.undo_delivery` | Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. A parcel that only the mark was left of, after a re-read found that its e-mails weren't about a parcel, shows no owner or shop, and taking the mark back removes it. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. A delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back. |
 | `parcels.mark_return_picked_up` | Marks a return picked up now (see [Return pickups](#return-pickups)). Its `return_id` is in the return's details on the Parcels page. |
 | `parcels.undo_return_picked_up` | Takes back marking a return picked up. |
-| `parcels.get_deliveries` | Returns what arrives `today` or `tomorrow`, or every parcel still to come (`upcoming`, the default), as the caller may see them on the Parcels page: private parcels are only counted. See [Assist](#assist). |
+| `parcels.get_deliveries` | Returns what arrives `today` or `tomorrow`, or every parcel still to come (`upcoming`, the default), as the caller may see them on the Parcels page: private parcels are only counted. `person` gives what some people own or no one does, and `speech` says it as Assist does, in `language`. See [Assist](#assist). |
 | `parcels.refresh` | Checks all mailboxes, and 17TRACK and the Parcel app when they're on, now. The Parcel app is read at most every 10 minutes. |
 | `parcels.reprocess` | Reads a parcel's or review item's e-mails again with the current parsers, optionally with the AI. The parcel stays the same one: its ID, privacy, merges and kept-apart parcels stay, and it isn't announced again. While a new reading waits under **Needs review** or for the AI, the parcel stays as it was; dismissing it there keeps the parcel. Administrators only. |
 | `parcels.trust_sender` | Trusts a sender's domain, so its e-mails are read as shipping e-mails. Give the domain, or the ID of an e-mail under review from a sender Parcels doesn't know. A sender that was ignored isn't any more, and its e-mails are read again as with `parcels.unignore_sender`. Administrators only. |
@@ -3210,7 +3406,8 @@ What Parcels does fires it again in one case only: when it moves a shop's
 delivery to the package it belongs to, as when the order's other package
 turns up, while the package the delivery leaves stays delivered on its
 carrier's news. That's another delivery. To announce deliveries,
-trigger on `parcels_delivered`, as below. Marking a parcel delivered again
+trigger on `parcels_delivered`, as below, or use Parcels' own
+[triggers](#automations), which fire with these events. Marking a parcel delivered again
 after taking the mark back is a new delivery. A parcel placed again may get a
 new ID, so a notification sent before then opens the page without its
 details. For example:

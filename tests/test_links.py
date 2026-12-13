@@ -431,6 +431,7 @@ def test_page_shows_customs_to_who_may_see_them() -> None:
         "pay_by_typical": True,
         "settled": False,
         "nothing_due": False,
+        "settled_at": None,
     }
     assert shown["pay_url"] == CTT_CUSTOMS_PORTAL
     parcel.private = True

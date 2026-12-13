@@ -32,6 +32,7 @@ from .models import (
     time_to_str,
 )
 from .parsers.base import Eta
+from .pickups import LastDay, WorkingDaysLike, last_day
 from .summary import carrier_label, parcel_title
 from .views import Viewer, shipment_groups
 
@@ -271,9 +272,18 @@ def answer(
     return result
 
 
-def line_json(line: Line, *, items: bool, number: bool = True) -> dict[str, Any]:
+def line_json(
+    line: Line,
+    *,
+    items: bool,
+    number: bool = True,
+    workdays: WorkingDaysLike | None = None,
+) -> dict[str, Any]:
     """Return a named parcel as data: no PIN, items only with ``items`` and
     the tracking numbers of its packages only with ``number``.
+
+    A parcel waiting for pickup has its point and its last day: the
+    e-mail's, or with ``workdays`` the typical one (see :mod:`.pickups`).
     """
     state = line.parcel.state
     eta = state.eta
@@ -303,8 +313,16 @@ def line_json(line: Line, *, items: bool, number: bool = True) -> dict[str, Any]
         "packages": line.packages,
     }
     if line.kind == KIND_PICKUP:
+        last = (
+            last_day(state, workdays)
+            if workdays is not None
+            else LastDay(state.collect_by)
+            if state.collect_by is not None
+            else None
+        )
         data["pickup_point"] = _clean(state.pickup_point)
-        data["collect_by"] = state.collect_by.isoformat() if state.collect_by else None
+        data["collect_by"] = last.day.isoformat() if last is not None else None
+        data["collect_by_typical"] = bool(last and last.typical)
     if line.kind == KIND_DELIVERED:
         data["delivered_at"] = dt_to_str(state.delivered_at or state.status_time)
     if items:
@@ -312,8 +330,17 @@ def line_json(line: Line, *, items: bool, number: bool = True) -> dict[str, Any]
     return data
 
 
-def answer_json(found: Answer, *, items: bool, numbers: bool = True) -> dict[str, Any]:
-    """Return an answer as data, for the action and the LLM tool."""
+def answer_json(
+    found: Answer,
+    *,
+    items: bool,
+    numbers: bool = True,
+    workdays: WorkingDaysLike | None = None,
+) -> dict[str, Any]:
+    """Return an answer as data, for the action and the LLM tool.
+
+    The private parcels are counted, in all and by kind.
+    """
     day: date | None = None
     if found.ask == DAY_TODAY:
         day = found.today
@@ -324,7 +351,11 @@ def answer_json(found: Answer, *, items: bool, numbers: bool = True) -> dict[str
         "date": day.isoformat() if day else None,
         "today": found.today.isoformat(),
         "parcels": [
-            line_json(line, items=items, number=numbers) for line in found.lines
+            line_json(line, items=items, number=numbers, workdays=workdays)
+            for line in found.lines
         ],
         "private_parcels": found.private_count,
+        "private_by_kind": {
+            kind: found.private[kind] for kind in KIND_ORDER if found.private[kind]
+        },
     }

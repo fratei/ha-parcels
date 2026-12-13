@@ -216,6 +216,7 @@ function customsHold(raw: unknown): CustomsHold | null {
     pay_by_typical: raw.pay_by_typical === true,
     settled: raw.settled === true,
     nothing_due: raw.settled === true && raw.nothing_due === true,
+    settled_at: raw.settled === true ? str(raw.settled_at) : null,
   };
 }
 

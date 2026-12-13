@@ -24,3 +24,12 @@ export function errorMessage(error: unknown): string {
   }
   return STRINGS.unknownError;
 }
+
+/** Whether an error says the parcel is someone else's private one (see websocket.py). */
+export function isPrivateError(error: unknown): boolean {
+  return (
+    !!error &&
+    typeof error === "object" &&
+    (error as { translation_key?: unknown }).translation_key === "not_allowed"
+  );
+}

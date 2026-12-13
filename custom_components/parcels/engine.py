@@ -174,6 +174,15 @@ from .models import (
     one_day,
     time_to_str,
 )
+from .news import (
+    News,
+    asked_at,
+    async_tell,
+    customs_news,
+    eta_news,
+    event_payload,
+    status_news,
+)
 from .parcelapp.sync import DATES_REPAIR_KEY, repair_parcel_dates
 from .parsers import (
     HELD_NOTES,
@@ -669,6 +678,9 @@ class ParcelsEngine:
         self._etas: dict[str, _EtaKey] = {}
         self._eta_told: dict[str, datetime] = {}
         self._eta_timer: CALLBACK_TYPE | None = None
+        # When each parcel's customs hold began asking for payment, as
+        # automations last heard of it (see news.py).
+        self._asked: dict[str, datetime | None] = {}
 
     # -- Properties -------------------------------------------------------
 
@@ -676,6 +688,17 @@ class ParcelsEngine:
     def started(self) -> bool:
         """Return True between async_start and async_stop."""
         return self._started
+
+    @property
+    def reading_mail(self) -> bool:
+        """Return True while mailboxes are read: news waits for them."""
+        return bool(self._syncing or self._more)
+
+    @callback
+    def look_again_after_mail(self) -> None:
+        """Tell what changed once the mailboxes being read are done."""
+        if self.reading_mail:
+            self._events_waiting = True
 
     @property
     def data(self) -> ParcelsData:
@@ -831,6 +854,7 @@ class ParcelsEngine:
         }
         self._statuses = {pid: p.state.news_status for pid, p in data.parcels.items()}
         self._etas = {pid: _eta_key(p.state.eta) for pid, p in data.parcels.items()}
+        self._asked = {pid: asked_at(p.state) for pid, p in data.parcels.items()}
         self._load_told(now)
         if clear_order_links(data):
             self.store.async_schedule_save()
@@ -1311,6 +1335,7 @@ class ParcelsEngine:
     def _fire_events(self, now: datetime) -> None:
         statuses: dict[str, ParcelStatus] = {}
         told: list[Parcel] = []
+        news: list[News] = []
         for parcel in self.data.parcels.values():
             state = parcel.state
             previous = self._statuses.get(parcel.id)
@@ -1347,7 +1372,7 @@ class ParcelsEngine:
                 continue
             if state.status_time is not None and old:
                 continue
-            payload = _event_payload(parcel)
+            payload = event_payload(parcel)
             if previous is None:
                 self.hass.bus.async_fire(EVENT_PARCEL_ADDED, payload)
             else:
@@ -1355,15 +1380,42 @@ class ParcelsEngine:
                     EVENT_STATUS_CHANGED,
                     {**payload, "previous_status": previous.value},
                 )
+            delivered = False
             if state.status is ParcelStatus.DELIVERED:
                 if not self._told_before(parcel):
                     self.hass.bus.async_fire(EVENT_DELIVERED, payload)
+                    delivered = True
                 told.append(parcel)
+            news.extend(
+                status_news(parcel, delivered=delivered, workdays=self.workdays)
+            )
+        news.extend(self._customs_news(now))
         self._statuses = statuses
         self._events_waiting = False
         self._taken_back.clear()
         self._note_told(told, now)
+        async_tell(self.hass, news)
         self._fire_eta_events(now)
+
+    def _customs_news(self, now: datetime) -> list[News]:
+        """Return the customs holds that started asking for payment.
+
+        Once per request, as its notice is news: not on a start, nor for an
+        archived parcel or a notice older than EVENT_MAX_AGE.
+        """
+        news: list[News] = []
+        asked: dict[str, datetime | None] = {}
+        for parcel in self.data.parcels.values():
+            when = asked[parcel.id] = asked_at(parcel.state)
+            if (
+                when is not None
+                and when != self._asked.get(parcel.id)
+                and parcel.archived is None
+                and now - when <= EVENT_MAX_AGE
+            ):
+                news.append(customs_news(parcel))
+        self._asked = asked
+        return news
 
     @callback
     def _fire_eta_events(self, now: datetime) -> None:
@@ -1397,7 +1449,9 @@ class ParcelsEngine:
                 due = last + ETA_EVENT_THROTTLE
                 wake = due if wake is None else min(wake, due)
                 continue
-            self.hass.bus.async_fire(EVENT_ETA_CHANGED, _eta_payload(parcel, told))
+            payload = _eta_payload(parcel, told)
+            self.hass.bus.async_fire(EVENT_ETA_CHANGED, payload)
+            async_tell(self.hass, [eta_news(parcel, payload)])
             self._eta_told[parcel.id] = now
         self._etas = etas
         self._eta_told = {
@@ -5069,7 +5123,7 @@ def _eta_payload(parcel: Parcel, previous: _EtaKey) -> dict[str, Any]:
     eta = parcel.state.eta
     before = previous or (None, None, None, None)
     return {
-        **_event_payload(parcel),
+        **event_payload(parcel),
         "window_start": time_to_str(eta.window_start) if eta else None,
         "window_end": time_to_str(eta.window_end) if eta else None,
         "previous_eta_start": before[0].isoformat() if before[0] else None,
@@ -5077,22 +5131,3 @@ def _eta_payload(parcel: Parcel, previous: _EtaKey) -> dict[str, Any]:
         "previous_window_start": time_to_str(before[2]),
         "previous_window_end": time_to_str(before[3]),
     }
-
-
-def _event_payload(parcel: Parcel) -> dict[str, Any]:
-    """Return event data for a parcel, without item names."""
-    state = parcel.state
-    eta = state.eta
-    payload: dict[str, Any] = {
-        "parcel_id": parcel.id,
-        "status": state.status.value,
-        "carrier": state.carrier,
-        "eta_start": eta.start.isoformat() if eta and eta.start else None,
-        "eta_end": eta.end.isoformat() if eta and eta.end else None,
-        "private": parcel.private,
-        "owners": list(state.owners),
-    }
-    if not parcel.private:
-        payload["merchant"] = state.merchant
-        payload["tracking_number"] = state.tracking_number
-    return payload

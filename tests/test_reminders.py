@@ -134,13 +134,14 @@ def reminder(
     parcel_id: str,
     *,
     title: str = TITLE,
-    message: str = MESSAGE,
-    link: str | None = LINK,
+    message: str = NO_LINK_MESSAGE,
+    link: str | None = None,
     actions: bool = True,
 ) -> dict[str, Any]:
     """Return a reminder as a device's notify service gets it.
 
-    Without ``actions`` it's a notice in the reminder's place.
+    Without ``actions`` it's a notice in the reminder's place. The shop's
+    order page isn't on a host Parcels' links allow: phones don't get it.
     """
     url = f"/dashboard-parcels/week?parcel={parcel_id}"
     data: dict[str, Any] = {"tag": f"parcels-number-{token}"}
@@ -316,7 +317,6 @@ async def test_reminder_once_to_the_owners_phones(
     token = record["token"]
     url = f"/dashboard-parcels/week?parcel={parcel.id}"
     actions = [
-        {"action": "URI", "title": "Open order page", "uri": LINK},
         {
             "action": f"PARCELS_ADD_NUMBER_{token}",
             "title": "Add number",
@@ -329,7 +329,7 @@ async def test_reminder_once_to_the_owners_phones(
         [
             {
                 "title": "No tracking number",
-                "message": MESSAGE,
+                "message": NO_LINK_MESSAGE,
                 "data": {
                     "tag": f"parcels-number-{token}",
                     "actions": actions,
@@ -340,7 +340,7 @@ async def test_reminder_once_to_the_owners_phones(
         [
             {
                 "title": "No tracking number",
-                "message": MESSAGE,
+                "message": NO_LINK_MESSAGE,
                 "data": {
                     "tag": f"parcels-number-{token}",
                     "actions": actions,
@@ -371,6 +371,25 @@ async def test_reminder_once_to_the_owners_phones(
         await world.env.goto(moment)
         assert world.take() == NOTHING
     assert "ui.com/eu" not in caplog.text
+
+
+async def test_only_an_allowed_order_page_goes_to_phones(world: World) -> None:
+    """The shop's order page goes to phones only on a host Parcels' links
+    allow, as Amazon's stores; the page shows it either way.
+    """
+    order_page = "https://www.amazon.es/gp/your-account/order-details?orderID=171-0000000-0000000"
+    engine = await world.start()
+    parcel = only_parcel(engine)
+    [origin] = parcel.origins.values()
+    origin.order_link = order_page
+
+    await world.env.goto(lisbon(3, 8))
+    token = record_of(engine, parcel)["token"]
+    assert world.take() == [
+        [reminder("iphone", token, parcel.id, message=MESSAGE, link=order_page)],
+        [reminder("android", token, parcel.id, message=MESSAGE, link=order_page)],
+        [],
+    ]
 
 
 async def test_unauthenticated_mail_keeps_no_link(world: World) -> None:

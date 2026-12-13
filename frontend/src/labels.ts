@@ -113,6 +113,18 @@ export function customsSettledLabel(customs: CustomsHold | null | undefined): st
 }
 
 /**
+ * What a week's box says of a customs hold, in a narrow column: as
+ * parcelStatusLabel, but "Nothing to pay" for one whose notice says nothing
+ * was due from you.
+ */
+export function boxCustomsLabel(parcel: Pick<Parcel, "status" | "customs">): string {
+  if (isCustomsHold(parcel) && parcel.customs?.settled && parcel.customs.nothing_due) {
+    return STRINGS.customsNothingDueShort;
+  }
+  return parcelStatusLabel(parcel);
+}
+
+/**
  * A parcel's status as the page names it: a customs hold says so, as "Pay
  * customs", "Held at customs" or, once its notice says so, "Customs paid" or
  * "No customs to pay".
