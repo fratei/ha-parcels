@@ -1,4 +1,4 @@
-import type { ParcelStatus } from "./types.ts";
+import type { Parcel, ParcelStatus } from "./types.ts";
 
 const GREY = "var(--secondary-text-color, #727272)";
 const BLUE = "var(--info-color, #039be5)";
@@ -31,6 +31,19 @@ const STATUS_ICONS: Readonly<Partial<Record<ParcelStatus, string>>> = {
   attempted: "mdi:alert-circle-outline",
   exception: "mdi:alert-circle-outline",
 };
+
+/** A missed delivery the carrier took to a pickup point, where it waits (the server's `waiting`). */
+export function waitsAfterMiss(parcel: Pick<Parcel, "status"> & { waiting?: boolean }): boolean {
+  return parcel.status === "attempted" && parcel.waiting === true;
+}
+
+/**
+ * The status a parcel shows as, by its colour and icon: a missed delivery
+ * waiting at a pickup point shows as one ready for pickup, as Parcels counts it.
+ */
+export function shownStatus(parcel: Pick<Parcel, "status"> & { waiting?: boolean }): ParcelStatus {
+  return waitsAfterMiss(parcel) ? "ready_for_pickup" : parcel.status;
+}
 
 /** The icon of a status; others get a closed parcel, as on the lock screen. */
 export function statusIcon(status: string): string {

@@ -85,7 +85,7 @@ import {
 } from "./parcels.ts";
 import { defineElement } from "./register.ts";
 import { RETURN_ICON, returnState, returnsOfParcel } from "./returns.ts";
-import { isActiveStatus, statusColor } from "./status.ts";
+import { isActiveStatus, shownStatus, statusColor } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, dialogStyles } from "./styles.ts";
 import { canShare, customsText, notReceivedText, payThroughText, shareText, spelledOut } from "./share.ts";
@@ -884,7 +884,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   private _renderBadges(parcel: Parcel): TemplateResult {
     const aiLabel = parcel.ai ? STRINGS.aiBadgeLabel : STRINGS.aiFilledLabel;
     return html`<div class="dialog-badges">
-      <span class="badge" style=${styleMap({ "--badge-color": statusColor(parcel.status) })}>
+      <span class="badge" style=${styleMap({ "--badge-color": statusColor(shownStatus(parcel)) })}>
         ${parcelStatusLabel(parcel)}
       </span>
       ${(parcel.ai || parcel.ai_filled) && !parcel.restricted

@@ -478,7 +478,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   comes; other returns without a day show on their first e-mail's day. Working
   days are Monday to Friday, without the public holidays of Home Assistant's
   country when the `holidays` package, which Home Assistant's Workday and
-  Holiday integrations use, is available. On its pickup day, a return gets a
+  Holiday integrations use, is available. Without it, Parcels knows
+  Portugal's national holidays itself, and other countries count Monday to
+  Friday. On its pickup day, a return gets a
   Live Activity on iPhones, a notification on iPads and Android phones and a
   line in the persistent notification, like a delivery, and anyone who can see
   it can mark it picked up (see [Return pickups](#return-pickups)). A return is
@@ -1997,7 +1999,9 @@ Muting one ends its Live Activity and takes its notifications off iPads,
 Android phones and iPhones. They still show on the Parcels page, in the
 persistent notification, in the sensors and in the calendar, and their
 return pickups and [return reminders](#return-windows) still go. A parcel's
-shop is the one Parcels shows for it; a marketplace seller counts too.
+shop is the one Parcels shows for it; a marketplace seller counts too. A
+shop is muted by its name or website, whatever the case or accents and in
+any script: "Amazon.es" and "www.amazon.es" mute Amazon.
 
 Unmuting brings back what's current, not what the parcel got while muted.
 A parcel the phones already knew comes back quietly with its latest news,
@@ -2312,8 +2316,8 @@ A parcel on its way needs attention when:
 - **there's no news**: it shipped, with no expected day, and has had no
   news for 4 working days, 3 with Amazon or Paack, 7 with Asendia, Cainiao
   or YunExpress. Working days are Monday to Friday, minus Home Assistant's
-  country's public holidays when the `holidays` package is installed, as for
-  [Return pickups](#return-pickups). Only parcels that a carrier's e-mails,
+  country's public holidays, as for [Return pickups](#return-pickups). Only
+  parcels that a carrier's e-mails,
   17TRACK or the Parcel app follow count: a shop says nothing between
   shipping and delivery;
 - **it's delayed**: its newest news is a delay notice.
@@ -2412,7 +2416,10 @@ as not for this home has no return window.
 
 A parcel waits at a pickup point when it's ready for pickup, or when, after
 a missed delivery, the carrier took it to a point it names, with no next
-attempt. Its last day to collect it is the day the carrier's e-mail gives.
+attempt. On the Parcels page and its cards, such a missed delivery shows as
+a pickup, in the pickup colour: "Waiting for pickup at Loja CTT Exemplo ·
+after a missed delivery". Its last day to collect it is the day the
+carrier's e-mail gives.
 Without one, Parcels takes the carrier's typical time for that kind of
 point, counted from the day the parcel became ready, or, when its news gave
 no day or no date, from when Parcels first read it, and shows the day as
@@ -2420,7 +2427,13 @@ typical. Where a carrier's own pages give different times, the shortest
 counts, so a reminder is never late. Working days skip weekends and the
 public holidays of Home Assistant's country, and count from the day after
 the notice, as CTT counts them; so do the working days an e-mail gives, as
-CTT's "durante 10 dias úteis", which never end on Christmas.
+CTT's "durante 10 dias úteis", which skip Christmas when Parcels knows the
+country's holidays: from the `holidays` package, which Home Assistant's
+Workday and Holiday integrations use, or, without it, Portugal's national
+holidays, which Parcels knows itself. Another country without the package
+counts Monday to Friday; the hub's diagnostics show which (`working_days`).
+German "Werktage" in a last day to collect or to pay count Saturdays, as
+they do in German, so the earlier day.
 
 | Carrier | Counter: shop, office or Pickup point | Locker |
 | --- | --- | --- |
@@ -3151,7 +3164,7 @@ entities, so they have no target.
 | --- | --- |
 | **Parcel out for delivery** (`parcels.out_for_delivery`) | Its news says it's out for delivery. |
 | **Parcel delivered** (`parcels.delivered`) | Once per delivery report; never for a delivery Parcels only inferred. |
-| **Parcel ready for pickup** (`parcels.ready_for_pickup`) | It waits at a pickup point, also after a missed delivery the carrier took it to a point it names, without a next attempt: with the point's name and its last day to collect it, the e-mail's or typical. |
+| **Parcel ready for pickup** (`parcels.ready_for_pickup`) | It waits at a pickup point, also after a missed delivery the carrier took it to a point it names, without a next attempt: with the point's name and its last day to collect it, the e-mail's or typical. Once per parcel and point: the carrier's ready notice for the point a missed delivery went to doesn't fire it again, and another point does. When the missed delivery's notice says it can be collected only from a later day ("a partir de amanhã"), it fires that day at the start time, 08:00 by default, or with the carrier's ready notice if that comes first. |
 | **Parcel delivery day changed** (`parcels.delivery_day_changed`) | Its expected day or time window changed, as `parcels_eta_changed`: at most once every 10 minutes per parcel, the newest change after that. Not while it's out for delivery, which its own news tells, nor while it waits at a pickup point, which has no delivery day; not for a new window on the day it was out for delivery, nor for a day you set. |
 | **Parcel needs attention** (`parcels.needs_attention`) | It newly needs attention, for any reason or those you choose: late, delivery window missed, no news, delayed, or a problem (a missed delivery, or a problem other than customs). Once per situation, when an alert would go, whether alerts are on or not: not a late parcel the phones were told of as a missed delivery, a window Parcels first saw once it had ended, or a parcel late on the day of a missed window that was told. |
 | **Customs to pay** (`parcels.pay_customs`) | A customs hold starts asking for payment, with the amount and the last day to pay: once per request, and again when a notice changes the amount or the last day to pay, not for one that repeats them. |
@@ -3162,7 +3175,9 @@ news more than a day old. A missed delivery the carrier took to a point is
 both a problem (**Parcel needs attention**) and **Parcel ready for
 pickup**. A delivery day change held back by the 10 minutes is lost if the
 Parcels hub reloads meanwhile, as turning on a card sensor does: the next
-change is told.
+change is told. A pickup that waits for the day it can be collected from
+is told that day also after a reload or a restart, unless Home Assistant
+was down when its moment came.
 
 | Condition | True when |
 | --- | --- |
@@ -3174,9 +3189,10 @@ Each takes these options, all optional, and each takes several values:
 
 - **People**: their parcels and those of no one, as the Today card's person
   filter; a private parcel counts only for its owners.
-- **Shops**: a shop's name or website ("amazon.es" is Amazon), whatever the
-  case or accents, as muting compares shops; on a marketplace, its seller
-  too. A private parcel never matches one.
+- **Shops**: a shop's name or website ("amazon.es" and "www.amazon.es" are
+  Amazon), whatever the case or accents, and in any script ("Озон"), as
+  muting compares shops; on a marketplace, its seller too. A shop needs a
+  letter or a digit, and a private parcel never matches one.
 - **Carriers**: Parcels' carriers.
 - **Reasons**, for **Parcel needs attention** only.
 
@@ -3238,9 +3254,10 @@ numbers or codes.
   Loja CTT Exemplo, until Friday 18 December (typical)." and "Now expected
   tomorrow: Zalando (14:00 to 18:00).", on your speakers within the hours
   you choose and when someone is home, and always on your phones. A missed
-  delivery the carrier took to a point is ready for pickup there. A new day
-  isn't said for a parcel out for delivery or waiting at a point, nor for
-  a new window on the same day.
+  delivery the carrier took to a point is ready for pickup there, once,
+  and on the day it can be collected from when its notice gives a later
+  one. A new day isn't said for a parcel out for delivery or waiting at a
+  point, nor for a new window on the same day.
 
   [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Fpickup_and_delivery_day.yaml)
 
@@ -3496,7 +3513,8 @@ actions:
   ([FedEx](https://www.fedex.com/en-pt/shipping-tools/deliverymanager.html)).
 - **A return shows on the wrong day.** Its details say how the day was
   worked out. Public holidays count only when Home Assistant's country is set
-  and the `holidays` package is available; the hub's diagnostics show which
+  and the `holidays` package is available, or the country is Portugal, whose
+  national holidays Parcels knows itself; the hub's diagnostics show which
   (`working_days`). An administrator can remove the return: its e-mails
   aren't read again, and a delivery that Parcels inferred only from it is
   undone.

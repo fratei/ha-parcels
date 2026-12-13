@@ -30,7 +30,9 @@ pages document, and never for CTT, whose portal is fixed (see
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, tzinfo
 import re
 from typing import Final
@@ -607,16 +609,21 @@ _SELLER_NOT_RE: Final = re.compile(
 # paga el vendedor solo si lo indicó en el pedido", "I dazi li paga il
 # venditore solo se previsto dall'ordine", "…, salvo en pedidos de fuera de
 # la UE".
-_SELLER_IF_RE: Final = re.compile(
-    r"(?<![a-z])(?:if|unless|only|except|provided"
-    r"|(?<!que )(?<!che )(?<!nao )se|apenas|somente|salvo|exceto|caso|desde que"
-    r"|a menos que"
+_SELLER_IF_WORDS: Final = (
+    r"if|unless|only|except|provided"
+    r"|apenas|somente|salvo|exceto|caso|desde que|a menos que"
     r"|si|solo|solamente|unicamente|excepto|siempre que"
     r"|wenn|falls|sofern|nur|ausser|es sei denn"
     r"|seulement|uniquement|sauf|a moins|pourvu"
     r"|soltanto|purche|tranne|qualora|a meno che"
-    r"|als (?:u|de|het|je|uw)|indien|tenzij|alleen|mits|behalve)(?![a-z])"
+    r"|als (?:u|de|het|je|uw)|indien|tenzij|alleen|mits|behalve"
 )
+_SELLER_IF_RE: Final = re.compile(
+    rf"(?<![a-z])(?:{_SELLER_IF_WORDS}|(?<!que )(?<!che )(?<!nao )se)(?![a-z])"
+)
+# In Spanish, only "si" is "if": "se" is a pronoun ("…, como se indica en su
+# pedido", "…, se lo confirmamos").
+_SELLER_IF_ES_RE: Final = re.compile(rf"(?<![a-z])(?:{_SELLER_IF_WORDS})(?![a-z])")
 # Where what's said of the sender paying ends, folded: "and" for a
 # condition ("…, y si tiene dudas, llámenos"), and also its clause's
 # punctuation, "but" and "or" for a negation ("Der Absender zahlt die
@@ -1038,7 +1045,15 @@ def _unpaid_after(folded: str, end: int) -> bool:
     return False
 
 
-def duties_paid(folded: str) -> bool:
+def duties_paid(folded: str, lang: str | None = None) -> bool:
+    """Return True when a folded sentence in ``lang`` says the duties
+    themselves were paid (see _duties_paid).
+    """
+    with _language(lang or _LANGUAGE.get()):
+        return _duties_paid(folded)
+
+
+def _duties_paid(folded: str) -> bool:
     """Return True when a folded sentence says the duties themselves were paid.
 
     Paid, prepaid or settled, by anyone but you: what was paid is the
@@ -1239,7 +1254,34 @@ def _nothing(part: str) -> bool:
         return says == "nothing"
     if _NONE_DUE_RE.search(folded):
         return not _about_other(folded)
-    return duties_paid(folded)
+    return _duties_paid(folded)
+
+
+# The language of the notice being read, while read_customs, asks_to_pay or
+# duties_paid reads it, when known: in Spanish, "se" is never "if".
+_LANGUAGE: ContextVar[str | None] = ContextVar("parcels_customs_language", default=None)
+
+
+@contextmanager
+def _language(lang: str | None) -> Iterator[None]:
+    """Read the notice as written in ``lang``, within the block."""
+    token = _LANGUAGE.set(lang)
+    try:
+        yield
+    finally:
+        _LANGUAGE.reset(token)
+
+
+def _condition_before(text: str, begin: int, end: int) -> bool:
+    """Return True when a condition comes in ``text[begin:end]`` (see _LATER_RE).
+
+    Not a Spanish "se", which is a pronoun there ("Como se lo indicamos, …").
+    """
+    spanish = _LANGUAGE.get() == "es"
+    return any(
+        not (spanish and found.group(0).startswith("se "))
+        for found in _LATER_RE.finditer(text, begin, end)
+    )
 
 
 def _seller_pays_plainly(text: str, match: re.Match[str]) -> bool:
@@ -1250,7 +1292,7 @@ def _seller_pays_plainly(text: str, match: re.Match[str]) -> bool:
     "De invoerrechten betaalt de afzender niet"), not under a condition or
     a limit before or after it ("Si no los paga el vendedor, …", "…solo si
     lo indicó en el pedido") and not asked ("¿Los aranceles los paga el
-    vendedor?").
+    vendedor?"). In Spanish, "se" is no condition: only "si" is "if".
     """
     begin = max(
         (m.end() for m in _CLAUSE_END_RE.finditer(text, 0, match.start())), default=0
@@ -1260,12 +1302,13 @@ def _seller_pays_plainly(text: str, match: re.Match[str]) -> bool:
     if (and_ := _SELLER_AND_RE.search(text, match.end(), stop)) is not None:
         stop = and_.start()
     cut = _SELLER_CUT_RE.search(text, match.end(), stop)
+    condition = _SELLER_IF_ES_RE if _LANGUAGE.get() == "es" else _SELLER_IF_RE
     return not (
         _negated_before(text, match.start())
         or _SELLER_NOT_RE.search(match.group(0))
         or _SELLER_NOT_RE.search(text, match.end(), cut.start() if cut else stop)
-        or _LATER_RE.search(text, begin, match.start())
-        or _SELLER_IF_RE.search(text, match.end(), stop)
+        or _condition_before(text, begin, match.start())
+        or condition.search(text, match.end(), stop)
         or (end is not None and end.group(0) == "?")
         or "\u00bf" in text[begin : match.start()]
     )
@@ -1340,9 +1383,12 @@ def _asks(part: str) -> bool:
     return any(_clause_asks(clause) for clause in _CLAUSE_SPLIT_RE.split(part))
 
 
-def asks_to_pay(text: str) -> bool:
-    """Return True when a sentence asks to pay customs, or may (see _asks)."""
-    return _asks(text)
+def asks_to_pay(text: str, lang: str | None = None) -> bool:
+    """Return True when a sentence in ``lang`` asks to pay customs, or may
+    (see _asks).
+    """
+    with _language(lang or _LANGUAGE.get()):
+        return _asks(text)
 
 
 def _covered(
@@ -1416,6 +1462,19 @@ def read_customs(
     """
     if carrier not in CUSTOMS_CARRIERS:
         return None
+    with _language(lang):
+        return _read_customs(text, subject, links, reference, tz, lang, carrier)
+
+
+def _read_customs(
+    text: str,
+    subject: str,
+    links: Iterable[Link],
+    reference: datetime,
+    tz: tzinfo,
+    lang: str | None,
+    carrier: str,
+) -> CustomsDue:
     whole = f"{subject}\n{text}"
     lines = [line for line in whole.splitlines() if line.strip()]
     parts = [part for part in _SENTENCE_RE.split(whole) if part.strip()]

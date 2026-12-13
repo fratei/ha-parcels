@@ -7,6 +7,7 @@ import { EXPECTED_FORMAT } from "./facts.ts";
 import { formatDate, formatDateRange, formatDateTime, formatWindow, type LocaleOptions } from "./format.ts";
 import { carrierLabel, customsSettledLabel, leftAtLabel, parcelTitle, statusLabel } from "./labels.ts";
 import { etaRange, isWaiting } from "./parcels.ts";
+import { waitsAfterMiss } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { CustomsHold, Parcel } from "./types.ts";
 
@@ -88,6 +89,10 @@ function newsLine(parcel: Parcel, locale: LocaleOptions): string {
   }
   if (parcel.status === "delivered" && parcel.delivered_at && !parcel.delivered_undated) {
     return `${statusLabel(parcel.status)} · ${formatDateTime(parcel.delivered_at, locale)}`;
+  }
+  if (waitsAfterMiss(parcel)) {
+    // Its point has a line of its own.
+    return `${STRINGS.waitingForPickup} · ${STRINGS.afterMissedDelivery}`;
   }
   const eta = etaRange(parcel);
   if (parcel.status === "out_for_delivery" || isWaiting(parcel) || !eta) {

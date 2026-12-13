@@ -172,6 +172,7 @@ def result_contributions(
                     timeless=timeless,
                     collect_by=shipment.collect_by,
                     next_attempt=shipment.next_attempt,
+                    available_from=shipment.available_from,
                     left_at=shipment.left_at,
                     # What a carrier's customs notice says is due: never the
                     # AI's reading, which a payment link mustn't come from.

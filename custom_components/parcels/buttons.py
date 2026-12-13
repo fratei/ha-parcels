@@ -66,7 +66,7 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_MUTED_SHOPS, ParcelStatus
 from .customs import asks_payment
 from .links import CTT_CUSTOMS_PORTAL, ParcelLinks, parcel_links
-from .models import Parcel, dt_from_str, dt_to_str, merchant_key
+from .models import Parcel, dt_from_str, dt_to_str, shop_key
 from .muting import Muting
 from .views import Viewer, viewer_for
 
@@ -231,7 +231,7 @@ def shop_to_mute(parcel: Parcel) -> str | None:
     """Return the shop Mute this shop mutes: the seller, else the merchant."""
     state = parcel.state
     for name in (state.seller, state.merchant):
-        if name and name.strip() and merchant_key(name):
+        if name and name.strip() and shop_key(name):
             return name.strip()
     return None
 

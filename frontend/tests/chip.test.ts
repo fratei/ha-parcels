@@ -37,6 +37,38 @@ function chip(overrides: Partial<Parcel>): string {
 }
 
 describe("renderChip", () => {
+  test("shows a missed delivery waiting at a point as a pickup", () => {
+    const parcel = makeParcel({
+      merchant: "Loja Exemplo",
+      carrier: "ctt",
+      status: "attempted",
+      waiting: true,
+      pickup_point: "Loja CTT Avenidas Novas, Rua Exemplo 1",
+    });
+    const placement = { kind: "pickup", from: "2026-12-12", to: "2026-12-13" } as const;
+    const text = renderText(
+      renderChip(parcel, { ...OPTIONS, placement, showStatus: true, statusIcon: true }),
+    );
+    assert.match(text, /--chip-color: var\(--purple-color, #926bc7\)/);
+    assert.match(text, /<ha-icon class="status-icon" icon="mdi:storefront" aria-hidden="true">/);
+    assert.match(
+      text,
+      /<span class="chip-meta">CTT · Waiting for pickup at Loja CTT Avenidas Novas · after a missed delivery<\/span>/,
+    );
+    assert.match(
+      text,
+      /aria-label="Loja Exemplo, carrier CTT, waiting for pickup at Loja CTT Avenidas Novas since Sat 12 Dec, after a missed delivery"/,
+    );
+    assert.doesNotMatch(text, /Delivery attempted|alert-circle/);
+
+    // A missed delivery with a next attempt is still one.
+    const missed = renderText(
+      renderChip({ ...parcel, waiting: false }, { ...OPTIONS, showStatus: true, statusIcon: true }),
+    );
+    assert.match(missed, /--chip-color: var\(--error-color, #db4437\)/);
+    assert.match(missed, /CTT · Delivery attempted/);
+  });
+
   test("titles a Parcel-app parcel without a shop with its name", () => {
     const text = chip({ name: "Oak shelf", carrier: "ups" });
     assert.match(text, /<span class="chip-title">Oak shelf<\/span>/);

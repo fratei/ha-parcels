@@ -19,10 +19,12 @@ import {
   customsSettledLabel,
   isCustomsHold,
   parcelStatusLabel,
+  pointName,
 } from "./labels.ts";
 import { diffDays, localDateOf } from "./dates.ts";
 import { etaRange, isActiveParcel } from "./parcels.ts";
 import type { Placement } from "./placement.ts";
+import { waitsAfterMiss } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { Parcel } from "./types.ts";
 
@@ -213,6 +215,9 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
     if (status) {
       parts.push(status);
     }
+    if (options.showStatus && waitsAfterMiss(parcel)) {
+      parts.push(STRINGS.afterMissedDelivery);
+    }
   }
   const packages = packagesText(options.count);
   if (packages) {
@@ -388,9 +393,18 @@ export function describeParcel(parcel: Parcel, context: ChipContext): string {
     case "returned":
       parts.push(fmt(STRINGS.returnedOn, { date: day }));
       break;
-    case "pickup":
-      parts.push(fmt(STRINGS.readyForPickupSince, { date: day }));
+    case "pickup": {
+      const point = waitsAfterMiss(parcel) ? pointName(parcel.pickup_point) : null;
+      parts.push(
+        point
+          ? fmt(STRINGS.waitingForPickupSince, { point, date: day })
+          : fmt(STRINGS.readyForPickupSince, { date: day }),
+      );
+      if (waitsAfterMiss(parcel)) {
+        parts.push(STRINGS.afterMissedDelivery);
+      }
       break;
+    }
     case "status":
       parts.push(
         isCustomsHold(parcel)

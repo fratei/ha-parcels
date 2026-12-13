@@ -10,7 +10,9 @@ import {
   SOURCE_LABELS,
   STATUS_LABELS,
   STRINGS,
+  fmt,
 } from "./strings.ts";
+import { waitsAfterMiss } from "./status.ts";
 import type { CustomsHold, Parcel } from "./types.ts";
 
 function clean(value: unknown): string | null {
@@ -124,12 +126,25 @@ export function boxCustomsLabel(parcel: Pick<Parcel, "status" | "customs">): str
   return parcelStatusLabel(parcel);
 }
 
+/** A pickup point's name, without its address: "Loja CTT Exemplo, Rua Exemplo 1" → "Loja CTT Exemplo". */
+export function pointName(point: string | null | undefined): string | null {
+  const name = (point ?? "").replace(/\s+/g, " ").split(",")[0]?.trim();
+  return name ? name : null;
+}
+
 /**
  * A parcel's status as the page names it: a customs hold says so, as "Pay
  * customs", "Held at customs" or, once its notice says so, "Customs paid" or
- * "No customs to pay".
+ * "No customs to pay"; a missed delivery the carrier took to a pickup point,
+ * as "Waiting for pickup at Loja CTT Exemplo".
  */
-export function parcelStatusLabel(parcel: Pick<Parcel, "status" | "customs">): string {
+export function parcelStatusLabel(
+  parcel: Pick<Parcel, "status" | "customs"> & Partial<Pick<Parcel, "waiting" | "pickup_point">>,
+): string {
+  if (waitsAfterMiss(parcel)) {
+    const point = pointName(parcel.pickup_point);
+    return point ? fmt(STRINGS.waitingForPickupAt, { point }) : STRINGS.waitingForPickup;
+  }
   if (isCustomsHold(parcel)) {
     const settled = customsSettledLabel(parcel.customs);
     if (settled) {

@@ -54,10 +54,12 @@ from .const import (
     CONF_ENTRY_TYPE,
     CONF_OWNER,
     CONF_PURGE_DAYS,
+    CONF_START_TIME,
     CONFIDENCE_APPLY,
     DEFAULT_AI_MODE,
     DEFAULT_ARCHIVE_DAYS,
     DEFAULT_PURGE_DAYS,
+    DEFAULT_START_TIME,
     DOMAIN,
     ENTRY_TYPE_HUB,
     EVENT_DELIVERED,
@@ -173,15 +175,18 @@ from .models import (
     local_date,
     new_id,
     one_day,
+    point_key,
     time_to_str,
 )
 from .news import (
+    TRIGGER_READY_FOR_PICKUP,
     News,
     asked_at,
     async_tell,
     customs_news,
     eta_news,
     event_payload,
+    ready_news,
     status_news,
 )
 from .parcelapp.sync import DATES_REPAIR_KEY, repair_parcel_dates
@@ -619,6 +624,22 @@ def get_engine(hass: HomeAssistant) -> ParcelsEngine | None:
     return None
 
 
+def _latest_news(parcel: Parcel, status: ParcelStatus) -> datetime | None:
+    """Return when the newest dated news of a parcel's status came.
+
+    Not an inferred event's, nor one whose day isn't known.
+    """
+    return max(
+        (
+            event.time
+            for event in parcel.events
+            if event.status is status
+            and not (event.inferred or event.undated or event.dayless)
+        ),
+        default=None,
+    )
+
+
 def _held(parcel: Parcel) -> tuple[Any, ...]:
     """Return what a parcel shows devices: its statuses and when it's due."""
     state = parcel.state
@@ -683,6 +704,12 @@ class ParcelsEngine:
         # When each parcel's customs hold began asking for payment, as
         # automations last heard of it (see news.py).
         self._asked: dict[str, datetime | None] = {}
+        # The point each parcel waiting for pickup was told ready at, and
+        # when it will be told for a day still to come (None once told); the
+        # timer for the next of those days (see _pickup_news()).
+        self._pickups: dict[str, tuple[str, datetime | None]] = {}
+        self._pickup_timer: CALLBACK_TYPE | None = None
+        self._pickup_at: datetime | None = None
 
     # -- Properties -------------------------------------------------------
 
@@ -857,10 +884,16 @@ class ParcelsEngine:
         self._statuses = {pid: p.state.news_status for pid, p in data.parcels.items()}
         self._etas = {pid: _eta_key(p.state.eta) for pid, p in data.parcels.items()}
         self._asked = {pid: asked_at(p.state) for pid, p in data.parcels.items()}
+        self._pickups = {
+            pid: (point_key(p.state.pickup_point), self._pickup_due(p.state, now))
+            for pid, p in data.parcels.items()
+            if p.archived is None and waiting(p.state)
+        }
         self._load_told(now)
         if clear_order_links(data):
             self.store.async_schedule_save()
         self._started = True
+        self._plan_pickup_timer()
         self._run_retention(now)
         self._unsubs.append(
             async_track_time_change(
@@ -888,6 +921,8 @@ class ParcelsEngine:
             with one_day():
                 self._fire_events(dt_util.utcnow())
         self._started = False
+        # After the last events: they may plan it again.
+        self._cancel_pickup_timer()
         await self.store.async_save()
 
     @callback
@@ -1338,6 +1373,8 @@ class ParcelsEngine:
         statuses: dict[str, ParcelStatus] = {}
         told: list[Parcel] = []
         news: list[News] = []
+        # The parcels whose status didn't change: see _pickup_news().
+        steady: set[str] = set()
         for parcel in self.data.parcels.values():
             state = parcel.state
             previous = self._statuses.get(parcel.id)
@@ -1350,6 +1387,8 @@ class ParcelsEngine:
                 continue
             statuses[parcel.id] = state.status
             if previous == state.status or parcel.archived is not None:
+                if previous == state.status and parcel.archived is None:
+                    steady.add(parcel.id)
                 continue
             # A delivery taken back was news: so is what it goes back to.
             taken_back = (
@@ -1392,12 +1431,139 @@ class ParcelsEngine:
                 status_news(parcel, delivered=delivered, workdays=self.workdays)
             )
         news.extend(self._customs_news(now))
+        news = self._pickup_news(news, now, steady)
         self._statuses = statuses
         self._events_waiting = False
         self._taken_back.clear()
         self._note_told(told, now)
         async_tell(self.hass, news)
         self._fire_eta_events(now)
+
+    def _pickup_due(self, state: ParcelState, now: datetime) -> datetime | None:
+        """Return when a missed delivery waiting at a point can be collected.
+
+        The day its notice said, at the hub's start time, while that's still
+        to come; None when it can be collected now.
+        """
+        if state.status is not ParcelStatus.ATTEMPTED or state.available_from is None:
+            return None
+        try:
+            start = time.fromisoformat(
+                str(self.options.get(CONF_START_TIME) or DEFAULT_START_TIME)
+            )
+        except ValueError:
+            start = time.fromisoformat(DEFAULT_START_TIME)
+        due = dt_util.as_utc(
+            datetime.combine(
+                state.available_from, start, tzinfo=dt_util.get_default_time_zone()
+            )
+        )
+        return due if due > now else None
+
+    def _pickup_news(
+        self, news: list[News], now: datetime, steady: Iterable[str] = ()
+    ) -> list[News]:
+        """Tell a parcel ready for pickup once per point, once it can be collected.
+
+        A missed delivery the carrier took to a point is ready for pickup
+        there, and its ready notice for that point isn't news again; another
+        point is. When the missed delivery's notice said the parcel can be
+        collected only from a later day, it's told that day at the start
+        time, or with the ready notice if that comes first. A point not
+        named is any point. A ``steady`` parcel, whose status didn't change,
+        that starts to wait is news too while what it waits by is fresh, as
+        a second missed delivery the carrier took to a point after one with
+        a next attempt; a steady parcel's point that changes isn't, as
+        carriers and trackers name a point in different words.
+        """
+        parcels = self.data.parcels
+        pickups = {
+            pid: told
+            for pid, told in self._pickups.items()
+            if (parcel := parcels.get(pid)) is not None
+            and parcel.archived is None
+            and (waiting(parcel.state) or parcel.state.inferred)
+        }
+        kept: list[News] = []
+        for item in news:
+            if item.key != TRIGGER_READY_FOR_PICKUP:
+                kept.append(item)
+                continue
+            state = item.parcel.state
+            point = point_key(state.pickup_point)
+            told = pickups.get(item.parcel.id)
+            if told is not None and (not told[0] or not point or told[0] == point):
+                point = point or told[0]
+                if told[1] is None or state.status is not ParcelStatus.READY_FOR_PICKUP:
+                    # Told, or it waits for its day: the ready notice tells it.
+                    pickups[item.parcel.id] = (point, told[1])
+                    continue
+            elif (due := self._pickup_due(state, now)) is not None:
+                pickups[item.parcel.id] = (point, due)
+                continue
+            pickups[item.parcel.id] = (point, None)
+            kept.append(item)
+        for pid in steady:
+            parcel = parcels.get(pid)
+            if (
+                parcel is None
+                or pid in pickups
+                or parcel.archived is not None
+                or parcel.state.inferred
+                or not waiting(parcel.state)
+            ):
+                continue
+            state = parcel.state
+            point = point_key(state.pickup_point)
+            since = _latest_news(parcel, state.status)
+            if since is None or now - since > EVENT_MAX_AGE:
+                pickups[pid] = (point, None)
+                continue
+            due = self._pickup_due(state, now)
+            pickups[pid] = (point, due)
+            if due is None:
+                kept.append(ready_news(parcel, self.workdays))
+        for pid, (point, due) in pickups.items():
+            if due is None or due > now:
+                continue
+            parcel = parcels[pid]
+            pickups[pid] = (point_key(parcel.state.pickup_point) or point, None)
+            if waiting(parcel.state) and now - due <= EVENT_MAX_AGE:
+                kept.append(ready_news(parcel, self.workdays))
+        self._pickups = pickups
+        self._plan_pickup_timer()
+        return kept
+
+    def _plan_pickup_timer(self) -> None:
+        """Wake up for the next day a parcel waiting for it can be collected."""
+        due = min((due for _, due in self._pickups.values() if due), default=None)
+        if due == self._pickup_at and (due is None or self._pickup_timer):
+            return
+        self._cancel_pickup_timer()
+        if due is not None and self._started:
+            self._pickup_at = due
+            self._pickup_timer = async_track_point_in_utc_time(
+                self.hass, self._async_pickup_due, due
+            )
+
+    def _cancel_pickup_timer(self) -> None:
+        if self._pickup_timer is not None:
+            self._pickup_timer()
+            self._pickup_timer = None
+        self._pickup_at = None
+
+    @callback
+    def _async_pickup_due(self, _now: datetime) -> None:
+        """Tell the parcels whose day to be collected came, after any mail check."""
+        self._pickup_timer = None
+        self._pickup_at = None
+        if not self._started:
+            return
+        if self.reading_mail:
+            self._events_waiting = True
+            return
+        with one_day():
+            async_tell(self.hass, self._pickup_news([], dt_util.utcnow()))
 
     def _customs_news(self, now: datetime) -> list[News]:
         """Return the customs holds that started asking for payment.

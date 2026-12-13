@@ -3,7 +3,7 @@
 A parcel whose shop or carrier the hub's options mute gets no phone
 notifications: no Live Activity, notification, attention alert, heads-up or
 number reminder. Its shop is its merchant or, on a marketplace, its seller;
-names compare as :func:`.models.merchant_key` does, so "Amazon.es" mutes
+names compare as :func:`.models.shop_key` does, so "Amazon.es" mutes
 "Amazon". The page, the sensors, the calendar and the persistent
 notification still show it, return pickups still notify, and so does a
 return reminder turned on for the parcel.
@@ -27,7 +27,7 @@ from .const import (
     CONF_MUTED_STATUSES,
     ParcelStatus,
 )
-from .models import ParcelState, merchant_key
+from .models import ParcelState, shop_key, shop_keys
 
 # The statuses whose news notifies, which the options can mute, in order.
 MUTABLE_STATUSES = (
@@ -63,7 +63,7 @@ class Muting:
             shops=frozenset(
                 key
                 for name in _strings(options.get(CONF_MUTED_SHOPS))
-                if (key := merchant_key(name))
+                if (key := shop_key(name))
             ),
             carriers=frozenset(
                 name.strip() for name in _strings(options.get(CONF_MUTED_CARRIERS))
@@ -81,10 +81,7 @@ class Muting:
             return True
         if not self.shops:
             return False
-        return any(
-            (key := merchant_key(name)) and key in self.shops
-            for name in (state.merchant, state.seller)
-        )
+        return not self.shops.isdisjoint(shop_keys(state.merchant, state.seller))
 
     def mutes_news(self, state: ParcelState) -> bool:
         """Return True when the news of a parcel's status doesn't notify."""

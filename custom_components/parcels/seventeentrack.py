@@ -358,6 +358,7 @@ def repair_pickups(data: ParcelsData, now: datetime, tz: tzinfo) -> int:
             event.status = status
             event.collect_by = details.get("collect_by")
             event.next_attempt = details.get("next_attempt")
+            event.available_from = details.get("available_from")
             dirty = True
         if dirty:
             parcel.touch(now)

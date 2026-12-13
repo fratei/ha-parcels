@@ -193,10 +193,12 @@ class ParsedShipment:
     # is that day's start.
     timeless: bool = False
     # Read by parsers.details: the last day to collect the parcel at its
-    # pickup point, the day of the next delivery attempt, where it was left.
+    # pickup point, the day of the next delivery attempt, where it was left,
+    # and after a missed attempt the later day it can be collected from.
     collect_by: date | None = None
     next_attempt: date | None = None
     left_at: LeftAt | None = None
+    available_from: date | None = None
     # Read by parsers.return_window from a shop's e-mail: the last day to
     # return the order, or the days to return it in from its delivery.
     return_by: date | None = None

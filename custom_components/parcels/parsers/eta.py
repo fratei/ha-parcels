@@ -661,6 +661,7 @@ _MORNING_BEFORE = frozenset(
     }
 )
 _SENTENCE_START = frozenset(".!?:;-(\n\"'*•")
+_FROM_TOMORROW_RE = re.compile(r"(?<![a-z])a partir de\s+\Z")
 
 _PUNCTUATION = str.maketrans(
     dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d", "-")
@@ -715,6 +716,9 @@ class _Atom:
     low: int = 0
     high: int = 0
     business: bool = False
+    # German "Werktage", Monday to Saturday, where business days are Monday
+    # to Friday: a last day counts its Saturdays (see _expression).
+    saturdays: bool = False
     within: bool = False
     # A number of days with no "in" or "within" before it: a duration.
     bare: bool = False
@@ -868,6 +872,7 @@ def _find_atoms(
                 low=low,
                 high=high,
                 business=business,
+                saturdays=business and match.group("bd").startswith("werktag"),
                 within=match.group("within") is not None,
                 bare=match.group("within") is None and match.group("inside") is None,
             )
@@ -883,8 +888,13 @@ def _find_atoms(
 
 
 def _is_tomorrow(s: str, text: str, match: re.Match[str], lang: str | None) -> bool:
-    """Tell "tomorrow" from "morning" for Spanish manana and German morgen."""
-    if _previous_word(s, match.start()) in _MORNING_BEFORE:
+    """Tell "tomorrow" from "morning" for Spanish manana and German morgen.
+
+    "A partir de mañana" is "from tomorrow".
+    """
+    if _previous_word(s, match.start()) in _MORNING_BEFORE and not (
+        _FROM_TOMORROW_RE.search(s, max(0, match.start() - 20), match.start())
+    ):
         return False
     if match.group("rel") == "morgen" and lang != "nl":
         original = text[match.start()] if match.start() < len(text) else ""
@@ -969,16 +979,18 @@ def days_off(days: frozenset[date]) -> Iterator[None]:
         _DAYS_OFF.reset(token)
 
 
-def add_business_days(start: date, days: int) -> date:
+def add_business_days(start: date, days: int, *, saturdays: bool = False) -> date:
     """Return the date ``days`` business days after start.
 
-    Monday to Friday, without the public holidays of :func:`days_off`.
+    Monday to Friday, or with ``saturdays`` to Saturday, without the public
+    holidays of :func:`days_off`.
     """
     off = _DAYS_OFF.get()
+    last = 5 if saturdays else 4
     current = start
     while days > 0:
         current += timedelta(days=1)
-        if current.weekday() < 5 and current not in off:
+        if current.weekday() <= last and current not in off:
             days -= 1
     return current
 
@@ -1009,17 +1021,22 @@ def _weekday_with_day(atom: _Atom, day: int, ref: date) -> date | None:
 
 
 def _expression(
-    atoms: list[_Atom], index: int, s: str, ref: date
+    atoms: list[_Atom], index: int, s: str, ref: date, *, deadline: bool = False
 ) -> tuple[date, date, int, int] | None:
-    """Build (start, end, span start, span end) from the atom at ``index``."""
+    """Build (start, end, span start, span end) from the atom at ``index``.
+
+    For a ``deadline``, German "Werktage" count Saturdays, as in German: the
+    earlier day. A delivery's count Monday to Friday, as deliveries here go.
+    """
     atom = atoms[index]
     span_start, span_end = atom.start, atom.end
     if atom.kind == "span":
         # "within 5 days" starts tomorrow; "within 3-5 days" on day 3.
         low = 1 if atom.within and atom.low == atom.high else atom.low
         if atom.business:
-            first = add_business_days(ref, low)
-            last = add_business_days(ref, atom.high)
+            saturdays = deadline and atom.saturdays
+            first = add_business_days(ref, low, saturdays=saturdays)
+            last = add_business_days(ref, atom.high, saturdays=saturdays)
         else:
             first = ref + timedelta(days=low)
             last = ref + timedelta(days=atom.high)
@@ -2052,9 +2069,17 @@ class _Located:
 
 
 def _located(
-    text: str, reference: datetime, tz: tzinfo, lang: str | None
+    text: str,
+    reference: datetime,
+    tz: tzinfo,
+    lang: str | None,
+    *,
+    deadline: bool = False,
 ) -> Iterator[_Located]:
-    """Yield the date expressions in ``text`` with the words around each."""
+    """Yield the date expressions in ``text`` with the words around each.
+
+    ``deadline``: they're read for a last day (see _expression).
+    """
     text = text[:MAX_FIND_CHARS]
     s = _prepare(text)
     ref = _reference_date(reference, tz)
@@ -2063,7 +2088,7 @@ def _located(
     for index, atom in enumerate(atoms):
         if atom.start < previous_end:
             continue
-        expression = _expression(atoms, index, s, ref)
+        expression = _expression(atoms, index, s, ref, deadline=deadline)
         if expression is None:
             continue
         first, last, span_start, span_end = expression
@@ -3139,7 +3164,7 @@ def find_collect_by(
     "available until" or deadline is the collect-by date too.
     """
     ref = _reference_date(reference, tz)
-    for found in _located(text, reference, tz, lang):
+    for found in _located(text, reference, tz, lang, deadline=True):
         if not ref <= found.end <= ref + timedelta(days=MAX_COLLECT_DAYS):
             continue
         if _is_other(found.before, found.after, found.atom):
@@ -3275,7 +3300,7 @@ def find_pay_by(
     """
     text = text[:MAX_FIND_CHARS]
     ref = _reference_date(reference, tz)
-    for found in _located(text, reference, tz, lang):
+    for found in _located(text, reference, tz, lang, deadline=True):
         if not ref <= found.end <= ref + timedelta(days=MAX_PAY_DAYS):
             continue
         words = _after_anchor(found.before, paid_for=True)
@@ -3654,6 +3679,52 @@ def find_next_attempt(
             return found.start
     if eta_start is not None and ref <= eta_start <= last:
         return eta_start
+    return None
+
+
+# Words right before a date that make it the first day a missed delivery's
+# parcel can be collected at its point ("disponível para levantamento a partir
+# de amanhã", "ab morgen abholbereit", "vanaf morgen af te halen"), folded;
+# "da" only in Italian, where it isn't "of the".
+_FROM_DAY_RE = re.compile(
+    r"(?<![a-z])(?:a partir d[eoa]|a partire d(?:a|al|alla|ai)|desde(?: el)?|from"
+    r"|as of|starting(?: from| on)?|ab(?: dem| der)?|des(?: le)?|a compter d[eu]"
+    r"|vanaf|met ingang van)\s*[:,]?\s*\Z"
+)
+_FROM_DAY_IT_RE = re.compile(r"(?<![a-z])(?:da|dal|dalla)\s*\Z")
+# A parcel waits to be collected from at most this many days after the e-mail.
+MAX_AVAILABLE_DAYS = 7
+
+
+def find_available_from(
+    text: str, reference: datetime, tz: tzinfo, lang: str | None = None
+) -> date | None:
+    """Return the day a missed delivery's parcel can be collected from, if later.
+
+    "O objeto vai ficar disponível para levantamento a partir de amanhã",
+    "You can collect it from tomorrow", "Ab morgen liegt es zur Abholung
+    bereit": a date right after a word for "from", with a word of collecting
+    the parcel or of its being available in its clause or in the few words
+    after it.
+    Not the e-mail's day or before, when it can be collected at once, nor
+    more than a week after it.
+    """
+    ref = _reference_date(reference, tz)
+    last = ref + timedelta(days=MAX_AVAILABLE_DAYS)
+    for found in _located(text, reference, tz, lang):
+        if found.atom.kind == "span" or not ref < found.start <= last:
+            continue
+        if not (
+            _FROM_DAY_RE.search(found.before)
+            or (lang == "it" and _FROM_DAY_IT_RE.search(found.before))
+        ):
+            continue
+        following = (
+            "" if found.ends_sentence else _first_words(found.after, DEADLINE_MAX_WORDS)
+        )
+        words = (*_purposes(_after_anchor(found.clause)), *_purposes(following))
+        if any(purpose in ("collect", "available") for *_, purpose in words):
+            return found.start
     return None
 
 

@@ -225,15 +225,15 @@ def status_news(
     ``delivered``: its delivery is told (as ``parcels_delivered``). A missed
     delivery is a problem, and when the carrier took the parcel to a point
     it names, without a next attempt, the parcel is ready for pickup there
-    too (see :func:`.pickups.waiting`).
+    too (see :func:`.pickups.waiting`): the engine tells that once per point,
+    once the parcel can be collected (see :func:`ready_news`).
     """
     state = parcel.state
     status = state.status
     if status is S.OUT_FOR_DELIVERY:
         return [News(TRIGGER_OUT_FOR_DELIVERY, parcel, trigger_payload(parcel))]
     if status is S.READY_FOR_PICKUP:
-        payload = trigger_payload(parcel, **pickup_payload(parcel, workdays))
-        return [News(TRIGGER_READY_FOR_PICKUP, parcel, payload)]
+        return [ready_news(parcel, workdays)]
     if status is S.DELIVERED and delivered:
         return [News(TRIGGER_DELIVERED, parcel, trigger_payload(parcel))]
     news: list[News] = []
@@ -247,9 +247,18 @@ def status_news(
             )
         )
     if status is S.ATTEMPTED and waiting(state):
-        payload = trigger_payload(parcel, **pickup_payload(parcel, workdays))
-        news.append(News(TRIGGER_READY_FOR_PICKUP, parcel, payload))
+        news.append(ready_news(parcel, workdays))
     return news
+
+
+def ready_news(parcel: Parcel, workdays: WorkingDaysLike) -> News:
+    """Return the news of a parcel waiting for pickup at its point.
+
+    The engine tells it once per parcel and point, once it can be collected
+    (see ``ParcelsEngine._pickup_news``).
+    """
+    payload = trigger_payload(parcel, **pickup_payload(parcel, workdays))
+    return News(TRIGGER_READY_FOR_PICKUP, parcel, payload)
 
 
 def customs_news(parcel: Parcel) -> News:

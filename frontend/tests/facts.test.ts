@@ -27,6 +27,20 @@ describe("facts of the details dialog", () => {
     assert.equal(statusFact({ ...missed, status_time: null }, GB), "Delivery attempted");
   });
 
+  test("a missed delivery waiting at a point says so, and that it was missed", () => {
+    const waiting = makeParcel({
+      status: "attempted",
+      waiting: true,
+      status_time: "2026-07-14T08:15:00Z",
+      pickup_point: "Loja CTT Exemplo, Rua Exemplo 1",
+    });
+    const at = formatDateTime("2026-07-14T08:15:00Z", GB);
+    assert.equal(
+      statusFact(waiting, GB),
+      `Waiting for pickup at Loja CTT Exemplo · after a missed delivery · since ${at}`,
+    );
+  });
+
   test("a customs hold names its own state", () => {
     const due = { payment: true, amount: "6.75", currency: "EUR", pay_by: null, pay_by_typical: false };
     const held = makeParcel({ status: "exception", status_time: null, customs: due });

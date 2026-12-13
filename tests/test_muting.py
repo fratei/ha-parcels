@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from custom_components.parcels.buttons import shop_to_mute
 from custom_components.parcels.const import CONF_MUTED_CARRIERS, CONF_MUTED_SHOPS
 from custom_components.parcels.models import Origin, Parcel, Source
 from custom_components.parcels.muting import Muting
@@ -61,3 +62,19 @@ def test_nothing_muted_by_default() -> None:
     """Without the options, or with damaged ones, nothing is muted."""
     for options in ({}, {CONF_MUTED_SHOPS: 3, CONF_MUTED_CARRIERS: None}):
         assert not Muting.from_options(options).mutes(parcel("Amazon", "dpd").state)
+
+
+def test_muted_shops_compare_as_the_automation_options_do() -> None:
+    """A website with "www." is its shop's; another script's name matches itself."""
+    muting = Muting.from_options({CONF_MUTED_SHOPS: ["www.zara.com", "Озон", "."]})
+    assert muting.mutes(parcel("Zara").state)
+    assert muting.mutes(parcel("Озон".upper()).state)
+    assert not muting.mutes(parcel("京东").state)
+    assert not muting.mutes(parcel("Amazon").state)
+
+
+def test_mute_this_shop_offers_a_shop_in_any_script() -> None:
+    """The seller, else the merchant, when it names something."""
+    assert shop_to_mute(parcel("Marketplace", seller="Озон")) == "Озон"
+    assert shop_to_mute(parcel("Zara", seller=".")) == "Zara"
+    assert shop_to_mute(parcel("-")) is None

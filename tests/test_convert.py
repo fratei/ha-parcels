@@ -31,6 +31,7 @@ from custom_components.parcels.dedup import Contribution, apply_contribution
 from custom_components.parcels.models import (
     MAX_ITEMS,
     Parcel,
+    ParcelEvent,
     ParcelsData,
     ParcelState,
     Source,
@@ -518,6 +519,7 @@ def test_reference_suggestion_round_trip() -> None:
 
 COLLECT_BY = date(2026, 11, 23)
 NEXT_ATTEMPT = date(2026, 11, 17)
+AVAILABLE_FROM = date(2026, 11, 18)
 
 
 def test_details_reach_the_parcel() -> None:
@@ -562,6 +564,28 @@ def test_details_reach_the_parcel() -> None:
     assert (state.status, state.left_at) == (ParcelStatus.DELIVERED, LeftAt.NEIGHBOUR)
     assert (state.collect_by, state.next_attempt) == (None, None)
     assert not state.status_reported
+
+
+def test_the_day_a_missed_delivery_can_be_collected_reaches_the_parcel() -> None:
+    """ "A partir de amanhã": while the attempt is the parcel's status."""
+    missed = _parsed(
+        MailKind.ATTEMPTED, tracking_number=NUMBER, available_from=AVAILABLE_FROM
+    )
+    [item] = result_contributions(
+        missed, message_hash="h1", time=SENT, source=Source.PARSER
+    )
+    [event] = item.events
+    assert event.available_from == AVAILABLE_FROM
+    assert ParcelEvent.from_dict(event.as_dict()).available_from == AVAILABLE_FROM
+    assert _state(item).available_from == AVAILABLE_FROM
+
+    ready = result_contributions(
+        _parsed(MailKind.READY_FOR_PICKUP, tracking_number=NUMBER),
+        message_hash="h2",
+        time=SENT + timedelta(days=1),
+        source=Source.PARSER,
+    )
+    assert _state(item, *ready).available_from is None
 
 
 def test_a_suggestion_keeps_the_details() -> None:

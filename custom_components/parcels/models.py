@@ -420,14 +420,18 @@ _NAME_TAIL_WORDS = frozenset(
 )
 
 
-def _name_tokens(name: str) -> list[str]:
-    """Split a merchant name into folded words; ``S.à r.l.`` becomes ``sarl``."""
+def _name_tokens(name: str, *, scripts: bool = False) -> list[str]:
+    """Split a merchant name into folded words; ``S.à r.l.`` becomes ``sarl``.
+
+    Only Latin letters and digits count, or with ``scripts`` the letters of
+    any script too ("Озон" is ``озон``).
+    """
     folded = unicodedata.normalize("NFKD", name.casefold())
     folded = "".join(c for c in folded if not unicodedata.combining(c)).strip()
     folded = re.sub(r"\.(com|net|org|shop|store|co)?(\.?[a-z]{2})?$", "", folded)
     tokens: list[str] = []
     letters = ""
-    for token in re.findall(r"[0-9a-z]+", folded):
+    for token in re.findall(r"[^\W_]+" if scripts else r"[0-9a-z]+", folded):
         if len(token) == 1 and token.isalpha():
             letters += token
             continue
@@ -449,9 +453,9 @@ _KNOWN_MERCHANTS: dict[tuple[str, ...], str] = {
 }
 
 
-def _merchant_tokens(name: str) -> list[str]:
+def _merchant_tokens(name: str, *, scripts: bool = False) -> list[str]:
     """Return a merchant name's words without its legal suffix."""
-    tokens = _name_tokens(name)
+    tokens = _name_tokens(name, scripts=scripts)
     for index, token in enumerate(tokens):
         if index and token in _LEGAL_WORDS:
             tokens = tokens[:index]
@@ -474,6 +478,45 @@ def merchant_key(name: str | None) -> str:
         if tuple(tokens[: len(words)]) == words:
             return "".join(words)
     return "".join(tokens)
+
+
+# A website's address: its host, without "www." ("https://www.zara.com/pt/").
+_URL_HOST_RE = re.compile(r"\Ahttps?://([^/?#\s]+)", re.IGNORECASE)
+_WWW_RE = re.compile(r"\Awww\.", re.IGNORECASE)
+
+
+@lru_cache(maxsize=1024)
+def shop_key(name: str | None) -> str:
+    """Return a shop's name as the options of muting, triggers and conditions
+    compare it.
+
+    As :func:`merchant_key`, also without "www." or the rest of a website's
+    address ("www.amazon.es" and "https://www.amazon.es/" are ``amazon``); a
+    name with letters of other scripts keeps them, casefolded ("Озон" is
+    ``озон``). Empty for a name without letters or digits.
+    """
+    if not name:
+        return ""
+    text = name.strip()
+    if host := _URL_HOST_RE.match(text):
+        text = host.group(1)
+    text = _WWW_RE.sub("", text)
+    tokens = _merchant_tokens(text, scripts=True)
+    if all(token.isascii() for token in tokens):
+        return merchant_key(text)
+    return "".join(tokens)
+
+
+def shop_keys(*names: str | None) -> set[str]:
+    """Return the keys a parcel's shop names match options by.
+
+    Each name's :func:`shop_key`, and its :func:`merchant_key`: a name with
+    words of other scripts is also its Latin words, as before ("Zara
+    Ελλάδα" is Zara's too).
+    """
+    keys = {key for name in names for key in (shop_key(name), merchant_key(name))}
+    keys.discard("")
+    return keys
 
 
 def _named(tokens: list[str], keys: Iterable[str]) -> bool:
@@ -868,10 +911,12 @@ class ParcelEvent:
     timeless: bool = False
     # What the source said besides the status: the last day to collect the
     # parcel at its pickup point, the day of the next attempt after a missed
-    # one, and where a delivered parcel was left.
+    # one, where a delivered parcel was left, and the later day a missed
+    # delivery's parcel can be collected from.
     collect_by: date | None = None
     next_attempt: date | None = None
     left_at: LeftAt | None = None
+    available_from: date | None = None
     # What a carrier's customs notice says is due (kind "customs").
     customs: CustomsDue | None = None
     id: str = field(default_factory=lambda: secrets.token_hex(6))
@@ -898,6 +943,7 @@ class ParcelEvent:
                 "collect_by": date_to_str(self.collect_by),
                 "next_attempt": date_to_str(self.next_attempt),
                 "left_at": self.left_at.value if self.left_at else None,
+                "available_from": date_to_str(self.available_from),
                 "customs": customs_to_dict(self.customs),
             }
         )
@@ -924,6 +970,7 @@ class ParcelEvent:
             collect_by=date_from_str(data.get("collect_by")),
             next_attempt=date_from_str(data.get("next_attempt")),
             left_at=left_at_from_str(data.get("left_at")),
+            available_from=date_from_str(data.get("available_from")),
             customs=customs_from_dict(data.get("customs")),
         )
 
@@ -1097,6 +1144,9 @@ class ParcelState:
     collect_by: date | None = None
     # The day of the next attempt, after a missed one.
     next_attempt: date | None = None
+    # After a missed attempt, the later day the parcel can be collected from
+    # at its pickup point, when the carrier said so ("a partir de amanhã").
+    available_from: date | None = None
     # Where the parcel was left, once delivered.
     left_at: LeftAt | None = None
     # What the carrier's customs notice says is due, while customs hold it.
@@ -1867,6 +1917,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     status_reported = False
     collect_by: date | None = None
     next_attempt: date | None = None
+    available_from: date | None = None
     left_at: LeftAt | None = None
     customs: CustomsDue | None = None
     customs_asked: datetime | None = None
@@ -1948,6 +1999,9 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             next_attempt = (
                 event.next_attempt if new_status is ParcelStatus.ATTEMPTED else None
             )
+            available_from = (
+                event.available_from if new_status is ParcelStatus.ATTEMPTED else None
+            )
             left_at = None
             status_inferred = event.inferred
             inferred_by = (
@@ -1995,6 +2049,8 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             collect_by, next_attempt, left_at = _details(
                 status, event, collect_by, next_attempt, left_at
             )
+            if status is ParcelStatus.ATTEMPTED and event.available_from is not None:
+                available_from = event.available_from
             if status is ParcelStatus.EXCEPTION and event.kind is MailKind.CUSTOMS:
                 asked = customs is not None and customs.payment
                 was_settled = customs is not None and customs.settled
@@ -2325,6 +2381,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         seller=next((o.seller for o in reversed(origins) if o.seller), None),
         collect_by=collect_by if status in _COLLECT_STATUSES else None,
         next_attempt=next_attempt if status is ParcelStatus.ATTEMPTED else None,
+        available_from=(available_from if status is ParcelStatus.ATTEMPTED else None),
         left_at=left_at if status is ParcelStatus.DELIVERED else None,
         customs=customs if status is ParcelStatus.EXCEPTION else None,
         customs_asked=(
@@ -2381,6 +2438,17 @@ def _place_key(name: str) -> str:
 
 
 _PLACE_DETAILS_RE = re.compile(r" ?[,;(|\u00b7]| [\u2013\u2014-] ")
+
+
+def point_key(name: str | None) -> str:
+    """Return a pickup point's name as compared, without its address or other
+    details, case or spacing: "Loja CTT Exemplo, Rua Exemplo 1" is
+    ``loja ctt exemplo``. Empty when no point is named.
+    """
+    key = _place_key(name or "")
+    if (details := _PLACE_DETAILS_RE.search(key)) is not None:
+        key = key[: details.start()]
+    return key.strip()
 
 
 def _extends_place(name: str, short: str) -> bool:

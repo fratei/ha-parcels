@@ -1742,16 +1742,29 @@ def _handed_to_user(
     )
 
 
+# A proof of delivery said to be there now, folded: a verb of being, then
+# within a few words one of being available ("Your photo proof of delivery
+# is available in the app", "O comprovativo de entrega está disponível na
+# app", "Ihr Zustellfoto ist in der App verfügbar").
+_PROOF_NOW_RE = re.compile(
+    r"(?<![a-z])(?:is|are|esta|estao|encontra-se|se encuentra|estan|ist|sind|steht"
+    r"|stehen|est|sont|e|sono|zijn)(?: [a-z'-]+){0,4} (?:available|disponivel"
+    r"|disponiveis|disponible|disponibles|verfugbar|zur verfugung|disponibile"
+    r"|disponibili|beschikbaar)(?![a-z])"
+)
+
+
 def _proof_next(s: str, text: str, end: int, lang: str | None) -> bool:
     """Return True when the sentence after ``end`` names a proof of delivery.
 
-    One told as there already: "Delivered by DPD today. Photo proof of
-    delivery attached.", "… Adjuntamos la foto de la entrega.", "… Das
-    Zustellfoto finden Sie im Anhang." Not one asked, under a condition,
-    negated, to come or promised, a forecast's: "You'll receive photo proof
-    of delivery", "Receberá o comprovativo de entrega por e-mail", "Sie
-    erhalten ein Zustellfoto per E-Mail", "Photo proof of delivery available
-    in the app after delivery".
+    One told as there already, or said to be there now: "Delivered by DPD
+    today. Photo proof of delivery attached.", "… Adjuntamos la foto de la
+    entrega.", "… Das Zustellfoto finden Sie im Anhang.", "… Your photo
+    proof of delivery is available in the app." Not one asked, under a
+    condition, negated, to come or promised, a forecast's: "You'll receive
+    photo proof of delivery", "Receberá o comprovativo de entrega por
+    e-mail", "Sie erhalten ein Zustellfoto per E-Mail", "Photo proof of
+    delivery available in the app after delivery".
     """
     start = end + 1
     if start >= len(s) or s[end] == "?":
@@ -1764,7 +1777,10 @@ def _proof_next(s: str, text: str, end: int, lang: str | None) -> bool:
             token in FUTURE_WORDS or token.endswith("'ll")
             for token in _TOKEN_RE.findall(s, start, stop)
         )
-        or not phrase_regex(PROOF_THERE_PHRASES).search(s, start, stop)
+        or not (
+            phrase_regex(PROOF_THERE_PHRASES).search(s, start, stop)
+            or _PROOF_NOW_RE.search(s, start, stop)
+        )
         or phrase_regex(AFTER_DELIVERY_PHRASES).search(s, start, stop)
     ):
         return False
@@ -2549,18 +2565,18 @@ _WITHIN_RE = re.compile(
 )
 
 
-def _duties_settled(s: str, start: int, end: int) -> bool:
+def _duties_settled(s: str, start: int, end: int, lang: str | None) -> bool:
     """Return True when a customs phrase's sentence says its duties are settled.
 
-    See _sentence_settled; worked out once per sentence.
+    See _sentence_settled; worked out once per sentence and language.
     """
     begin = max((m.end() for m in _SENTENCE_END_RE.finditer(s, 0, start)), default=0)
     stop = _SENTENCE_END_RE.search(s, end)
-    return _sentence_settled(s[begin : stop.start() if stop else len(s)])
+    return _sentence_settled(s[begin : stop.start() if stop else len(s)], lang)
 
 
 @lru_cache(maxsize=256)
-def _sentence_settled(sentence: str) -> bool:
+def _sentence_settled(sentence: str, lang: str | None) -> bool:
     """Return True when a folded sentence says its customs duties are settled.
 
     The duties themselves were paid, prepaid or included, or there are
@@ -2580,7 +2596,7 @@ def _sentence_settled(sentence: str) -> bool:
         if paying is not None
         else sentence
     )
-    if asks_to_pay(rest):
+    if asks_to_pay(rest, lang):
         return False
     news = phrase_regex(
         (
@@ -2598,7 +2614,9 @@ def _sentence_settled(sentence: str) -> bool:
         paid_for(sentence, match.start(), match.end()) == "duties"
         for match in _DUTIES_INCLUDED_RE.finditer(sentence)
     ) and not re.search(r"[0-9]", sentence)
-    settled = duties_paid(sentence) or bool(_NO_DUTIES_RE.search(sentence)) or included
+    settled = (
+        duties_paid(sentence, lang) or bool(_NO_DUTIES_RE.search(sentence)) or included
+    )
     return settled and not _DUTIES_PENDING_RE.search(sentence)
 
 
@@ -2614,7 +2632,9 @@ def _match_ok(
 ) -> bool:
     if any(a <= match.start and match.end <= b for a, b in exclusions):
         return False
-    if match.kind is MailKind.CUSTOMS and _duties_settled(s, match.start, match.end):
+    if match.kind is MailKind.CUSTOMS and _duties_settled(
+        s, match.start, match.end, lang
+    ):
         return False
     clause_start, clause_end = _clause(s, text, match.start, match.end, lang)
     if clause_end < len(s) and s[clause_end] == "?":
@@ -5822,7 +5842,15 @@ def parse_with_spec(
     pickup_point: str | None = None
     if kind is not MailKind.CODE:
         eta = _eta(doc, kind, matches)
-        if kind in WEAK_KINDS and eta is not None and eta.start == eta.end == doc.today:
+        # On its way and expected today is out for delivery, unless the
+        # carrier's status label says it's on its way ("Estado: Em
+        # trânsito"): then it's that, expected today.
+        if (
+            kind in WEAK_KINDS
+            and eta is not None
+            and eta.start == eta.end == doc.today
+            and decision.source != "status"
+        ):
             kind = MailKind.OUT_FOR_DELIVERY
         event_time = _event_time(
             doc,

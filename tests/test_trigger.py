@@ -19,9 +19,9 @@ import probatio as p
 import pytest
 from pytest_homeassistant.common import async_fire_time_changed
 
-from custom_components.parcels.const import MailKind, ParcelStatus
+from custom_components.parcels.const import DOMAIN, MailKind, ParcelStatus
 from custom_components.parcels.dedup import apply_contribution
-from custom_components.parcels.engine import ParcelsEngine
+from custom_components.parcels.engine import ParcelsEngine, get_engine
 from custom_components.parcels.models import Parcel, Source
 from custom_components.parcels.news import ATTENTION_KEY
 from custom_components.parcels.parsers.base import CustomsDue, Eta
@@ -94,6 +94,7 @@ def read(
     customs: CustomsDue | None = None,
     point: str | None = None,
     collect_by: date | None = None,
+    available_from: date | None = None,
     **details: Any,
 ) -> Parcel:
     """Read an e-mail sent ``hours`` ago about a parcel; return the parcel."""
@@ -104,10 +105,12 @@ def read(
     mail = contribution(
         origin_id, kind=kind, time=now - timedelta(hours=hours), **details
     )
-    if customs is not None or collect_by is not None:
+    if customs is not None or collect_by is not None or available_from is not None:
         event = dataclasses.replace(
             mail.events[0], customs=customs, collect_by=collect_by
         )
+        if available_from is not None:
+            event = dataclasses.replace(event, available_from=available_from)
         mail = dataclasses.replace(mail, events=[event])
     if point is not None:
         mail = dataclasses.replace(
@@ -439,6 +442,207 @@ async def test_a_missed_delivery_taken_to_a_point_is_ready_for_pickup(
     assert await checked(hass, "expected_today") is False
 
 
+async def test_ready_for_pickup_once_per_point(
+    hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
+) -> None:
+    """A missed delivery taken to a counter, then the carrier's ready notice
+    for it: ready for pickup once. Taken to another point, it's news again.
+    """
+    await automation(hass, "ready_for_pickup")
+    read(engine, "msg:a#0", 6)
+    parcel = read(
+        engine,
+        "msg:a-missed#0",
+        4,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    read(
+        engine,
+        "msg:a-ready#0",
+        3,
+        MailKind.READY_FOR_PICKUP,
+        point="Loja CTT Avenidas Novas",
+    )
+    await hass.async_block_till_done()
+    assert [run["status"] for run in runs(service_calls)] == ["attempted"]
+
+    other = read(engine, "msg:b#0", 6, number=OTHER)
+    read(
+        engine,
+        "msg:b-missed#0",
+        4,
+        MailKind.ATTEMPTED,
+        number=OTHER,
+        point="Loja CTT Avenidas Novas",
+    )
+    read(
+        engine,
+        "msg:b-ready#0",
+        3,
+        MailKind.READY_FOR_PICKUP,
+        number=OTHER,
+        point="Cacifo CTT Saldanha",
+    )
+    await hass.async_block_till_done()
+
+    told = [(run["parcel_id"], run["pickup_point"]) for run in runs(service_calls)]
+    assert told == [
+        (parcel.id, "Loja CTT Avenidas Novas"),
+        (other.id, "Loja CTT Avenidas Novas"),
+        (other.id, "Cacifo CTT Saldanha"),
+    ]
+
+
+async def test_ready_for_pickup_waits_for_the_day_it_can_be_collected(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """CTT's missed delivery, collectable "a partir de amanhã": a problem
+    now, ready for pickup tomorrow at the start time (08:00), once, also
+    after a reload. The ready notice for the same point then isn't news
+    again.
+    """
+    await automation(hass, "ready_for_pickup", "needs_attention")
+    read(engine, "msg:a#0", 5)
+    parcel = read(
+        engine,
+        "msg:a-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas",
+        available_from=TODAY + timedelta(days=1),
+    )
+    await hass.async_block_till_done()
+    assert parcel.state.available_from == TODAY + timedelta(days=1)
+    assert [run["platform"] for run in runs(service_calls)] == [
+        "parcels.needs_attention"
+    ]
+    assert await checked(hass, "waiting_for_pickup") is True
+    hub = hass.config_entries.async_entries(DOMAIN)[0]
+    assert await hass.config_entries.async_reload(hub.entry_id)
+    await hass.async_block_till_done()
+    engine = get_engine(hass)
+    assert engine is not None
+
+    freezer.move_to("2026-12-11 07:59:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 1
+
+    freezer.move_to("2026-12-11 08:00:01+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    ready = runs(service_calls)[1:]
+    assert [(run["platform"], run["parcel_id"]) for run in ready] == [
+        ("parcels.ready_for_pickup", parcel.id)
+    ]
+    assert ready[0]["pickup_point"] == "Loja CTT Avenidas Novas"
+
+    read(
+        engine,
+        "msg:a-ready#0",
+        0.5,
+        MailKind.READY_FOR_PICKUP,
+        point="Loja CTT Avenidas Novas",
+    )
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 2
+
+
+async def test_a_second_missed_delivery_taken_to_a_point_is_ready_for_pickup(
+    hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
+) -> None:
+    """A first missed delivery not taken to a point, then a second taken to
+    one: ready for pickup there, though the status stays a missed delivery.
+    Once: the ready notice for that point doesn't fire it again.
+    """
+    await automation(hass, "ready_for_pickup")
+    read(engine, "msg:a#0", 30)
+    read(engine, "msg:a-missed#0", 26, MailKind.ATTEMPTED, eta=Eta(TODAY, TODAY))
+    await hass.async_block_till_done()
+    assert runs(service_calls) == []
+
+    parcel = read(
+        engine,
+        "msg:a-missed-2#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas",
+    )
+    await hass.async_block_till_done()
+    assert parcel.state.next_attempt is None
+    assert [(run["parcel_id"], run["pickup_point"]) for run in runs(service_calls)] == [
+        (parcel.id, "Loja CTT Avenidas Novas")
+    ]
+
+    read(
+        engine,
+        "msg:a-ready#0",
+        0.5,
+        MailKind.READY_FOR_PICKUP,
+        point="Loja CTT Avenidas Novas",
+    )
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 1
+
+    # Read more than a day late, it isn't news.
+    read(engine, "msg:b#0", 60, number=OTHER)
+    read(engine, "msg:b-missed#0", 50, MailKind.ATTEMPTED, number=OTHER)
+    read(
+        engine,
+        "msg:b-missed-2#0",
+        30,
+        MailKind.ATTEMPTED,
+        number=OTHER,
+        point="Loja CTT Saldanha",
+    )
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 1
+
+
+async def test_the_ready_notice_comes_before_the_day(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Collectable from tomorrow, but the carrier's ready notice comes first:
+    ready for pickup then, and not again the next morning.
+    """
+    await automation(hass, "ready_for_pickup")
+    read(engine, "msg:a#0", 5)
+    parcel = read(
+        engine,
+        "msg:a-missed#0",
+        2,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas",
+        available_from=TODAY + timedelta(days=1),
+    )
+    await hass.async_block_till_done()
+    assert runs(service_calls) == []
+
+    read(
+        engine,
+        "msg:a-ready#0",
+        1,
+        MailKind.READY_FOR_PICKUP,
+        point="Loja CTT Avenidas Novas",
+    )
+    await hass.async_block_till_done()
+    assert [(run["parcel_id"], run["status"]) for run in runs(service_calls)] == [
+        (parcel.id, "ready_for_pickup")
+    ]
+
+    freezer.move_to("2026-12-11 08:00:01+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 1
+
+
 async def test_a_parcel_late_at_midnight_needs_attention_once(
     hass: HomeAssistant,
     engine: ParcelsEngine,
@@ -736,6 +940,7 @@ async def test_needs_attention_for_the_reasons_chosen(
         ("delivered", {"person": "light.kitchen"}),
         ("delivered", {"carrier": "pigeon"}),
         ("delivered", {"shop": ""}),
+        ("delivered", {"shop": ["Loja Exemplo", "."]}),
         ("delivered", {"reason": "late"}),
         ("delivered", {"colour": "blue"}),
         ("needs_attention", {"reason": "bored"}),

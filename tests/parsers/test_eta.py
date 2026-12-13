@@ -11,6 +11,7 @@ from custom_components.parcels.parsers.base import Eta
 from custom_components.parcels.parsers.eta import (
     add_business_days,
     date_expressions,
+    find_available_from,
     find_collect_by,
     find_delivery_eta,
     find_eta,
@@ -267,10 +268,39 @@ def test_day_spans(text: str, expected: tuple[date, date], tz: ZoneInfo) -> None
 
 
 def test_add_business_days() -> None:
-    """Saturdays and Sundays are skipped."""
+    """Saturdays and Sundays are skipped, or only Sundays."""
     assert add_business_days(_day(20), 1) == _day(23)
     assert add_business_days(_day(17), 0) == _day(17)
     assert add_business_days(_day(21), 5) == _day(27)
+    assert add_business_days(_day(20), 1, saturdays=True) == _day(21)
+    assert add_business_days(_day(21), 1, saturdays=True) == _day(23)
+
+
+@pytest.mark.parametrize(
+    ("text", "lang", "expected"),
+    [
+        # German "Werktage" are Monday to Saturday: the earlier last day.
+        ("Ihr Paket liegt 5 Werktage zur Abholung bereit.", "de", _day(26, 12)),
+        ("Ihr Paket liegt 5 Arbeitstage zur Abholung bereit.", "de", _day(28, 12)),
+        ("Disponível para levantamento durante 5 dias úteis.", "pt", _day(28, 12)),
+        ("Je pakket ligt 5 werkdagen klaar om op te halen.", "nl", _day(28, 12)),
+    ],
+)
+def test_german_werktage_count_saturdays_for_a_last_day(
+    text: str, lang: str, expected: date, tz: ZoneInfo
+) -> None:
+    """From Monday 21 December, without holidays: Saturday 26 for German
+    "Werktage", to collect or to pay by, and Monday 28 for working days
+    elsewhere. A delivery's still count Monday to Friday, as deliveries here
+    go.
+    """
+    monday = datetime(2026, 12, 21, 9, 0, tzinfo=UTC)
+    assert find_collect_by(text, monday, tz, lang, pickup=True) == expected
+    pay = "Bitte zahlen Sie die Einfuhrabgaben innerhalb von 5 Werktagen."
+    assert find_pay_by(pay, monday, tz, "de") == _day(26, 12)
+    friday = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+    eta = find_delivery_eta("Lieferung in 1-2 Werktagen.", friday, tz, "de")
+    assert _dates(eta) == (_day(21, 12), _day(22, 12))
 
 
 @pytest.mark.parametrize(
@@ -1246,6 +1276,62 @@ def test_no_next_attempt(text: str, lang: str, tz: ZoneInfo) -> None:
 def test_next_attempt_too_far_ahead(tz: ZoneInfo) -> None:
     """An attempt more than 14 days ahead isn't read."""
     assert find_next_attempt("Next attempt: 3 July.", REF_JUNE, tz, "en") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "lang", "expected"),
+    [
+        (
+            "O objeto vai ficar disponível para levantamento a partir de amanhã, "
+            "16-06-2026, no local indicado abaixo, durante 10 dias úteis.",
+            "pt",
+            _june(16),
+        ),
+        ("Pode levantar a encomenda a partir de quarta-feira.", "pt", _june(17)),
+        (
+            "Your parcel will be available for collection from tomorrow.",
+            "en",
+            _june(16),
+        ),
+        ("You can collect it from Wednesday at the Pickup point.", "en", _june(17)),
+        ("Podrás recoger tu paquete a partir de mañana.", "es", _june(16)),
+        ("Ihr Paket liegt ab morgen zur Abholung bereit.", "de", _june(16)),
+        ("Ab dem 17.06. können Sie Ihr Paket in der Filiale abholen.", "de", _june(17)),
+        ("Votre colis sera disponible en point relais dès demain.", "fr", _june(16)),
+        ("Vous pourrez retirer votre colis à partir de demain.", "fr", _june(16)),
+        ("Potrai ritirare il pacco da domani.", "it", _june(16)),
+        (
+            "Il pacco sarà disponibile per il ritiro a partire da domani.",
+            "it",
+            _june(16),
+        ),
+        ("Je pakket ligt vanaf morgen klaar om op te halen.", "nl", _june(16)),
+        ("Vanaf woensdag kun je je pakket ophalen.", "nl", _june(17)),
+    ],
+)
+def test_find_available_from(
+    text: str, lang: str, expected: date, tz: ZoneInfo
+) -> None:
+    """A missed delivery's parcel collectable from a later day, in 7 languages."""
+    assert find_available_from(text, REF_JUNE, tz, lang) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "lang"),
+    [
+        ("A encomenda já está disponível para levantamento na loja.", "pt"),
+        ("Disponível para levantamento a partir de hoje.", "pt"),
+        ("Faremos nova tentativa de entrega a partir de amanhã.", "pt"),
+        ("Pode acompanhar a encomenda a partir de amanhã.", "pt"),
+        ("Delivery from tomorrow between 9 and 18.", "en"),
+        ("Collect it by Friday.", "en"),
+        ("Te lo entregaremos por la mañana.", "es"),
+        ("Available for collection from 3 July.", "en"),
+    ],
+)
+def test_no_available_from(text: str, lang: str, tz: ZoneInfo) -> None:
+    """Collectable now, a delivery's or a tracking's day, or too far ahead."""
+    assert find_available_from(text, REF_JUNE, tz, lang) is None
 
 
 @pytest.mark.parametrize(

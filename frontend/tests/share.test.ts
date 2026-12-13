@@ -49,6 +49,14 @@ describe("sharing a parcel", () => {
     );
   });
 
+  test("a missed delivery waiting at a point is shared as waiting there", () => {
+    const waiting = { ...READY, carrier: "ctt", carrier_name: "CTT", status: "attempted" as const, waiting: true };
+    assert.equal(
+      shareText(waiting, { number: false, code: null }, GB).split("\n")[1],
+      "Waiting for pickup · after a missed delivery",
+    );
+  });
+
   test("gives the code only when it's chosen", () => {
     assert.doesNotMatch(
       shareText(READY, { number: false, code: null }, GB),

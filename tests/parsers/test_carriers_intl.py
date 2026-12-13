@@ -378,8 +378,10 @@ NOTHING_DUE = CustomsDue(settled=True, nothing_due=True)
 PAID = CustomsDue(settled=True)
 
 
-def _customs(text: str, carrier: str, *links: Link) -> CustomsDue | None:
-    return read_customs(text, "Customs", links, SENT, LISBON, None, carrier)
+def _customs(
+    text: str, carrier: str, *links: Link, lang: str | None = None
+) -> CustomsDue | None:
+    return read_customs(text, "Customs", links, SENT, LISBON, lang, carrier)
 
 
 @pytest.mark.parametrize(
@@ -1178,6 +1180,9 @@ def test_you_paying_them_asks() -> None:
         ("es", "Los aranceles los paga el vendedor solo si lo indicó en el pedido."),
         ("it", "I dazi li paga il venditore solo se previsto dall'ordine."),
         ("it", "I dazi li paga il venditore, ma solo se previsto dall'ordine."),
+        # "Se" is "if" in Italian and Portuguese.
+        ("it", "I dazi li paga il venditore, se lo prevede l'ordine."),
+        ("pt", "O vendedor paga os direitos, se o pedido o indicar."),
         (
             "es",
             "Los aranceles los paga el vendedor, salvo en pedidos de fuera de la UE.",
@@ -1198,11 +1203,12 @@ def test_you_paying_them_asks() -> None:
 def test_the_seller_not_paying_them_asks(lang: str, text: str) -> None:
     """The seller paying them, said negated before or after, under a
     condition or a limit, or asked, isn't nothing due: it asks, whatever
-    its verb.
+    its verb, in its language or another.
     """
-    customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl")
-    assert customs is not None
-    assert customs.payment
+    for read in (lang, None):
+        customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl", lang=read)
+        assert customs is not None
+        assert customs.payment
 
 
 @pytest.mark.parametrize(
@@ -1214,16 +1220,22 @@ def test_the_seller_not_paying_them_asks(lang: str, text: str) -> None:
         ("es", "Los aranceles los paga el vendedor, y si tiene dudas, llámenos."),
         ("nl", "De invoerrechten betaalt de afzender, niet u."),
         ("pt", "O vendedor paga os impostos que se apliquem à encomenda."),
+        # In Spanish, only "si" is "if": "se" is a pronoun.
+        ("es", "Los aranceles los paga el vendedor, como se indica en su pedido."),
+        ("es", "Los aranceles los paga el vendedor, se lo confirmamos."),
     ],
 )
 def test_the_seller_paying_them_not_you_asks_nothing(lang: str, text: str) -> None:
     """ "Not you" after the seller paying them, a condition about something
-    else, or a reflexive "se", is still the seller paying them: nothing
-    asked.
+    else, or a reflexive "se", or a Spanish one, is still the seller paying
+    them: nothing asked, in the notice read whole too.
     """
-    customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl")
+    customs = _customs(f"{CLEARING_IN[lang]}\n{text}", "dhl", lang=lang)
     assert customs is not None
     assert not customs.payment
+    whole = _notice(lang, f"{CLEARING_IN[lang]}\n{text}")
+    assert whole is not None
+    assert not whole.payment
 
 
 @pytest.mark.parametrize(
@@ -3647,6 +3659,42 @@ _ON_ITS_WAY = "Your parcel is on its way"
             " app.",
             _ON_ITS_WAY,
         ),
+        # A proof said to be there now.
+        (
+            "Parcel {n}\nDelivered by DPD today. Your photo proof of delivery is"
+            " available in the app.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje. O comprovativo de entrega está"
+            " disponível na app.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute. Ihr Zustellfoto ist in der App"
+            " verfügbar.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Envío {n}\nEntregado por SEUR hoy. La foto de la entrega está disponible"
+            " en la app.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Colis {n}\nLivré par DPD aujourd'hui. La photo de livraison est disponible"
+            " dans l'appli.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Spedizione {n}\nConsegnato da DPD oggi. La foto della consegna è"
+            " disponibile nell'app.",
+            _ON_ITS_WAY,
+        ),
+        (
+            "Pakket {n}\nBezorgd door DPD vandaag. De bezorgfoto is beschikbaar in de"
+            " app.",
+            _ON_ITS_WAY,
+        ),
         # Portuguese "o" is "the" and English "of" a preposition, not "or".
         (
             "Encomenda {n}\nEntregue pela DPD hoje com o comprovativo de entrega.",
@@ -3775,6 +3823,24 @@ def test_a_handover_today_read_as_to_come_waits_for_review(
         (
             "Parcel {n}\nDelivered by DPD today. Photo proof of delivery available in"
             " the app after delivery.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Parcel {n}\nDelivered by DPD today. Your photo proof of delivery is"
+            " available in the app once your parcel is delivered.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Encomenda {n}\nEntregue pela DPD hoje. O comprovativo de entrega estará"
+            " disponível na app.",
+            _ON_ITS_WAY,
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Sendung {n}\nZugestellt von DPD heute. Ihr Zustellfoto wird in der App"
+            " verfügbar sein.",
             _ON_ITS_WAY,
             MailKind.OUT_FOR_DELIVERY,
         ),

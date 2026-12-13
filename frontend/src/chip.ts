@@ -16,7 +16,7 @@ import { boxParcel } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
 import type { Placement } from "./placement.ts";
 import { RETURN_COLOR, RETURN_ICON, describeReturn, isReturnDone, returnStateLine, returnTitle } from "./returns.ts";
-import { statusColor, statusIcon } from "./status.ts";
+import { shownStatus, statusColor, statusIcon } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { CustomerReturn, Parcel } from "./types.ts";
 import { safeHttpsUrl } from "./url.ts";
@@ -234,12 +234,12 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
     "cont-after": options.continuesAfter === true,
     returned: parcel.status === "returned",
   };
-  const style = { ...options.position, "--chip-color": statusColor(parcel.status) };
+  const style = { ...options.position, "--chip-color": statusColor(shownStatus(parcel)) };
   // The visible parts; the accessible name is the full description instead.
   const row = html`<span class="chip-row" aria-hidden=${parcel.restricted ? "true" : nothing}>
     ${options.continuesBefore ? html`<span class="cont">‹</span>` : nothing}
     ${options.statusIcon
-      ? html`<ha-icon class="status-icon" icon=${statusIcon(parcel.status)} aria-hidden="true"></ha-icon>`
+      ? html`<ha-icon class="status-icon" icon=${statusIcon(shownStatus(parcel))} aria-hidden="true"></ha-icon>`
       : parcel.status === "delivered"
         ? html`<span class="check">✓</span>`
         : nothing}

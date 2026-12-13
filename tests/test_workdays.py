@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from homeassistant.core import HomeAssistant
 import pytest
 
-from custom_components.parcels.workdays import WorkingDays
+from custom_components.parcels.workdays import WorkingDays, portugal_holidays
 
 TODAY = date(2026, 11, 20)
 # Tuesday 1 and Tuesday 8 December 2026 are public holidays in Portugal.
@@ -76,15 +76,44 @@ async def test_monday_to_friday_for_an_unknown_country(
     assert days.next_working_day(date(2026, 11, 20)) == date(2026, 11, 23)
 
 
-async def test_monday_to_friday_without_the_holidays_package(
+async def test_portugal_without_the_holidays_package(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Parcels doesn't require the holidays package."""
+    """Parcels doesn't require the holidays package: it knows Portugal's
+    national holidays itself, and another country counts Monday to Friday.
+    """
     monkeypatch.setitem(sys.modules, "holidays", None)
     hass.config.country = "PT"
     days = WorkingDays(hass)
 
     await days.async_load(TODAY)
 
+    assert days.source == "national:PT"
+    assert days.next_working_day(date(2026, 11, 30)) == date(2026, 12, 2)
+    assert days.next_working_day(date(2026, 12, 24)) == date(2026, 12, 28)
+
+    hass.config.country = "ES"
+    days = WorkingDays(hass)
+    await days.async_load(TODAY)
     assert days.source == "weekdays"
     assert days.next_working_day(date(2026, 11, 30)) == date(2026, 12, 1)
+
+
+def test_portugal_national_holidays() -> None:
+    """The fixed ones, and Good Friday, Easter and Corpus Christi."""
+    assert sorted(portugal_holidays([2026])) == [
+        date(2026, 1, 1),
+        date(2026, 4, 3),
+        date(2026, 4, 5),
+        date(2026, 4, 25),
+        date(2026, 5, 1),
+        date(2026, 6, 4),
+        date(2026, 6, 10),
+        date(2026, 8, 15),
+        date(2026, 10, 5),
+        date(2026, 11, 1),
+        date(2026, 12, 1),
+        date(2026, 12, 8),
+        date(2026, 12, 25),
+    ]
+    assert {date(2027, 3, 26), date(2027, 5, 27)} <= portugal_holidays([2027])

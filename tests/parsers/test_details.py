@@ -258,15 +258,18 @@ def test_fixture_pickups_and_attempts(
                         days=7
                     ), name
                 assert shipment.next_attempt is None, name
+                assert shipment.available_from is None, name
             elif kind is MailKind.ATTEMPTED:
                 attempts += 1
                 if name == "carriers/ctt_attempted_pt.eml":
                     # Collectable for 10 working days from the next day.
                     assert shipment.collect_by == date(2026, 12, 1)
                     assert shipment.next_attempt is None
+                    assert shipment.available_from == date(2026, 11, 18)
                 else:
                     assert shipment.next_attempt == shipment.eta.start, name
                     assert shipment.collect_by is None, name
+                    assert shipment.available_from is None, name
             else:
                 assert shipment.collect_by is None, name
                 assert shipment.next_attempt is None, name

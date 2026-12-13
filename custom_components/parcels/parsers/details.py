@@ -6,7 +6,8 @@ the details and the persistent notification show besides the status:
 - the last day to collect a parcel waiting at a pickup point, from pickup
   notices and missed-attempt e-mails (``eta.find_collect_by``);
 - the day of the next delivery attempt after a missed one
-  (``eta.find_next_attempt``);
+  (``eta.find_next_attempt``), and the later day a missed delivery's parcel
+  can be collected from (``eta.find_available_from``), when it says so;
 - where a delivered parcel was left (``find_left_at``): with a neighbour,
   in the mailbox, at the door, at reception, in the garage or in a locker.
   Only these fixed categories are kept, never names, house numbers or
@@ -30,7 +31,12 @@ from typing import Any
 
 from ..const import LeftAt, MailKind, ParcelStatus
 from .base import MailMessage, ParsedShipment, ParseResult
-from .eta import MAX_FIND_CHARS, find_collect_by, find_next_attempt
+from .eta import (
+    MAX_FIND_CHARS,
+    find_available_from,
+    find_collect_by,
+    find_next_attempt,
+)
 from .lang import MONTHS, WEEKDAYS, detect_language, fold
 
 _LOGGER = logging.getLogger(__name__)
@@ -945,7 +951,8 @@ def add_details(result: ParseResult, message: MailMessage, tz: tzinfo) -> ParseR
 
     Only parcel results with shipments change; each shipment gets the
     details of its own kind (pickup notices a collect-by date, missed
-    attempts a next attempt and a collect-by date, deliveries the place).
+    attempts a next attempt, a collect-by date and the day it can be
+    collected from, deliveries the place).
     """
     if not result.is_parcel or not result.shipments:
         return result
@@ -962,6 +969,7 @@ def _with_details(result: ParseResult, message: MailMessage, tz: tzinfo) -> Pars
     # Shipments of the same kind share the e-mail's details: read them once.
     collect_by: dict[bool, date | None] = {}
     next_attempt: dict[date | None, date | None] = {}
+    available_from: list[date | None] = []
     left_at: list[LeftAt | None] = []
     shipments: list[ParsedShipment] = []
     changed = False
@@ -985,6 +993,9 @@ def _with_details(result: ParseResult, message: MailMessage, tz: tzinfo) -> Pars
                     text, message.date, tz, lang, eta_start=start
                 )
             found["next_attempt"] = next_attempt[start]
+            if not available_from:
+                available_from.append(find_available_from(text, message.date, tz, lang))
+            found["available_from"] = available_from[0]
         if kind is MailKind.DELIVERED:
             if not left_at:
                 left_at.append(
@@ -1029,6 +1040,7 @@ def tracker_details(
             )
             if status is ParcelStatus.ATTEMPTED:
                 found["next_attempt"] = find_next_attempt(text, reference, tz, lang)
+                found["available_from"] = find_available_from(text, reference, tz, lang)
     except Exception as exc:
         _LOGGER.debug("Detail check failed: %s", type(exc).__name__)
         return {}

@@ -10,6 +10,7 @@ import {
   type LocaleOptions,
 } from "./format.ts";
 import { isCustomsHold, leftAtLabel, parcelStatusLabel } from "./labels.ts";
+import { waitsAfterMiss } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { Parcel } from "./types.ts";
 
@@ -28,7 +29,9 @@ export const EXPECTED_FORMAT: Intl.DateTimeFormatOptions = {
  * its receipt, or the notice that nothing was due, came.
  */
 export function statusFact(parcel: Parcel, locale: LocaleOptions): string {
-  const label = parcelStatusLabel(parcel);
+  const label = waitsAfterMiss(parcel)
+    ? `${parcelStatusLabel(parcel)} · ${STRINGS.afterMissedDelivery}`
+    : parcelStatusLabel(parcel);
   const settled = isCustomsHold(parcel) && parcel.customs?.settled ? parcel.customs.settled_at : null;
   if (settled) {
     return `${label} · ${fmt(STRINGS.sinceDate, { date: formatDateTime(settled, locale) })}`;
