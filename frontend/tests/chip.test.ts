@@ -51,9 +51,10 @@ describe("renderChip", () => {
     );
     assert.match(text, /--chip-color: var\(--purple-color, #926bc7\)/);
     assert.match(text, /<ha-icon class="status-icon" icon="mdi:storefront" aria-hidden="true">/);
+    // One line on the cards; its name and the details say it was missed.
     assert.match(
       text,
-      /<span class="chip-meta">CTT · Waiting for pickup at Loja CTT Avenidas Novas · after a missed delivery<\/span>/,
+      /<span class="chip-meta">CTT · Waiting for pickup at Loja CTT Avenidas Novas<\/span>/,
     );
     assert.match(
       text,

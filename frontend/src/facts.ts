@@ -10,6 +10,7 @@ import {
   type LocaleOptions,
 } from "./format.ts";
 import { isCustomsHold, leftAtLabel, parcelStatusLabel } from "./labels.ts";
+import { addDays } from "./dates.ts";
 import { waitsAfterMiss } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import type { Parcel } from "./types.ts";
@@ -23,14 +24,31 @@ export const EXPECTED_FORMAT: Intl.DateTimeFormatOptions = {
 };
 
 /**
+ * From when a parcel waiting after a missed delivery can be collected, while
+ * that's later than `today`: "from tomorrow", or the day.
+ */
+function availableFrom(parcel: Parcel, today: string, locale: LocaleOptions): string | null {
+  const day = parcel.available_from;
+  if (!day || !today || day <= today || !waitsAfterMiss(parcel)) {
+    return null;
+  }
+  return day === addDays(today, 1)
+    ? STRINGS.fromTomorrow
+    : fmt(STRINGS.fromDate, { date: formatDate(day, locale, EXPECTED_FORMAT) });
+}
+
+/**
  * The status and since when. A missed attempt whose e-mail didn't say when it
  * happened says when the e-mail reported it instead, so that the e-mail's time
  * isn't taken for the attempt's. A customs hold that was settled says since
- * its receipt, or the notice that nothing was due, came.
+ * its receipt, or the notice that nothing was due, came. A parcel waiting
+ * after a missed delivery says so, and from when it can be collected while
+ * that's later than `today`.
  */
-export function statusFact(parcel: Parcel, locale: LocaleOptions): string {
+export function statusFact(parcel: Parcel, locale: LocaleOptions, today = ""): string {
+  const later = availableFrom(parcel, today, locale);
   const label = waitsAfterMiss(parcel)
-    ? `${parcelStatusLabel(parcel)} · ${STRINGS.afterMissedDelivery}`
+    ? [parcelStatusLabel(parcel), STRINGS.afterMissedDelivery, ...(later ? [later] : [])].join(" · ")
     : parcelStatusLabel(parcel);
   const settled = isCustomsHold(parcel) && parcel.customs?.settled ? parcel.customs.settled_at : null;
   if (settled) {

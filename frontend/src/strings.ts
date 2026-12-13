@@ -257,6 +257,8 @@ export const STRINGS = {
   waitingForPickup: "Waiting for pickup",
   waitingForPickupAt: "Waiting for pickup at {point}",
   afterMissedDelivery: "after a missed delivery",
+  fromTomorrow: "from tomorrow",
+  fromDate: "from {date}",
   statusOn: "{status} on {date}",
   windowFrom: "from {time}",
   windowUntil: "until {time}",

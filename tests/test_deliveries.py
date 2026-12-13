@@ -66,6 +66,7 @@ def parcel(
     owners: tuple[str, ...] = (),
     next_attempt: date | None = None,
     collect_by: date | None = None,
+    available_from: date | None = None,
     inferred: bool = False,
     **origin: Any,
 ) -> Parcel:
@@ -90,6 +91,7 @@ def parcel(
             eta=eta,
             next_attempt=next_attempt,
             collect_by=collect_by,
+            available_from=available_from,
             inferred=inferred,
         )
     )
@@ -337,10 +339,12 @@ def test_answer_as_data() -> None:
                 "pickup_point": "Cacifo Saldanha, Avenida Exemplo 1",
                 "collect_by": "2026-11-20",
                 "collect_by_typical": False,
+                "available_from": None,
             },
         ],
         "private_parcels": 1,
         "private_by_kind": {"expected": 1},
+        "private_pickups_later": 0,
     }
     with_items = answer_json(found, items=True)
     assert with_items["parcels"][0]["items"] == ["Wool hat"]
@@ -445,3 +449,121 @@ def test_a_missed_delivery_waiting_at_a_point_is_a_pickup() -> None:
         "2026-11-24",
         True,
     )
+
+
+def collect_later(day: date, *, private: bool = False) -> Parcel:
+    """Return CTT's missed delivery, to collect at its point from ``day``."""
+    return parcel(
+        "secret" if private else "missed",
+        S.ATTEMPTED,
+        when=nov(17, 9),
+        carrier="ctt",
+        merchant="Loja Exemplo",
+        pickup_point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+        available_from=day,
+        private=private,
+    )
+
+
+def test_a_missed_delivery_to_collect_later_says_from_when() -> None:
+    """It waits for pickup, with the day it can be collected from while
+    that's later than today; the private ones are counted apart. On that
+    day, it's a pickup as any other.
+    """
+    found = answer(
+        [collect_later(TOMORROW), collect_later(TOMORROW, private=True)],
+        SYSTEM_VIEWER,
+        DAY_UPCOMING,
+        NOW,
+    )
+    data = answer_json(found, items=False)
+    [line] = data["parcels"]
+    assert (line["kind"], line["available_from"]) == ("ready_for_pickup", "2026-11-18")
+    assert data["private_by_kind"] == {"ready_for_pickup": 1}
+    assert data["private_pickups_later"] == 1
+
+    tomorrow = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)
+    found = answer(
+        [collect_later(TOMORROW), collect_later(TOMORROW, private=True)],
+        SYSTEM_VIEWER,
+        DAY_UPCOMING,
+        tomorrow,
+    )
+    data = answer_json(found, items=False)
+    assert data["parcels"][0]["available_from"] is None
+    assert data["private_pickups_later"] == 0
+    assert spoken_answer(found, "en") == (
+        "Waiting for pickup: Loja Exemplo at Loja CTT Avenidas Novas and 1 private"
+        " parcel."
+    )
+
+
+@pytest.mark.parametrize(
+    ("lang", "said"),
+    [
+        (
+            "en",
+            "Waiting for pickup: Loja Exemplo at Loja CTT Avenidas Novas"
+            " (from tomorrow).",
+        ),
+        (
+            "pt",
+            "À espera de levantamento: Loja Exemplo em Loja CTT Avenidas Novas"
+            " (a partir de amanhã).",
+        ),
+        (
+            "es",
+            "Pendientes de recoger: Loja Exemplo en Loja CTT Avenidas Novas"
+            " (a partir de mañana).",
+        ),
+        (
+            "de",
+            "Zur Abholung bereit: Loja Exemplo bei Loja CTT Avenidas Novas"
+            " (ab morgen).",
+        ),
+        (
+            "fr",
+            "À retirer : Loja Exemplo à Loja CTT Avenidas Novas (à partir de demain).",
+        ),
+        (
+            "it",
+            "Da ritirare: Loja Exemplo presso Loja CTT Avenidas Novas (da domani).",
+        ),
+        (
+            "nl",
+            "Klaar om op te halen: Loja Exemplo bij Loja CTT Avenidas Novas"
+            " (vanaf morgen).",
+        ),
+    ],
+)
+def test_speech_says_from_when_a_pickup_can_be_collected(lang: str, said: str) -> None:
+    """Assist and the digest say "from tomorrow", in the 7 languages."""
+    found = answer([collect_later(TOMORROW)], SYSTEM_VIEWER, DAY_UPCOMING, NOW)
+    assert spoken_answer(found, lang) == said
+    today = answer([collect_later(TOMORROW)], SYSTEM_VIEWER, DAY_TODAY, NOW)
+    assert spoken_answer(today, lang).endswith(said)
+
+
+@pytest.mark.parametrize(
+    ("day", "lang", "said"),
+    [
+        (date(2026, 11, 19), "en", "from Thursday"),
+        (date(2026, 11, 19), "pt", "a partir de quinta-feira"),
+        (date(2026, 11, 19), "es", "a partir del jueves"),
+        (date(2026, 11, 19), "de", "ab Donnerstag"),
+        (date(2026, 11, 19), "fr", "à partir de jeudi"),
+        (date(2026, 11, 19), "it", "da giovedì"),
+        (date(2026, 11, 19), "nl", "vanaf donderdag"),
+        (date(2026, 11, 25), "en", "from Wednesday 25"),
+        (date(2026, 11, 25), "pt", "a partir de quarta-feira, dia 25"),
+        (date(2026, 11, 25), "de", "ab Mittwoch, dem 25."),
+    ],
+)
+def test_speech_names_a_later_day_to_collect_from(
+    day: date, lang: str, said: str
+) -> None:
+    """A later day than tomorrow is its weekday, within a week; else with
+    its day of the month.
+    """
+    found = answer([collect_later(day)], SYSTEM_VIEWER, DAY_UPCOMING, NOW)
+    assert f"({said})." in spoken_answer(found, lang)

@@ -2,7 +2,9 @@ blueprint:
   name: "Parcels: pickup reminder when leaving home"
   description: >-
     When a person leaves home while one of their parcels waits for pickup,
-    reminds them on their phones where it waits and until when.
+    reminds them on their phones where it waits and until when. A missed
+    delivery whose notice says it can be collected only from tomorrow ("a
+    partir de amanhã") waits from then.
 
 
     Their parcels are theirs and those of no one, as Parcels' person
@@ -62,10 +64,13 @@ actions:
       person: !input person
     response_variable: found
   - variables:
-      private: "{{ found.private_by_kind.get('ready_for_pickup', 0) }}"
+      private: >-
+        {{ found.private_by_kind.get('ready_for_pickup', 0)
+           - found.get('private_pickups_later', 0) }}
       pickups: >-
         {%- set listed = namespace(items=[]) -%}
-        {%- for line in found.parcels if line.kind == 'ready_for_pickup' -%}
+        {%- for line in found.parcels
+              if line.kind == 'ready_for_pickup' and not line.available_from -%}
           {%- set name = line.shop or line.carrier or 'A parcel' -%}
           {%- set point = (line.pickup_point or '').split(',')[0] | trim -%}
           {%- set text = name ~ (' at ' ~ point if point else '') -%}

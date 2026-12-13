@@ -406,8 +406,14 @@ def parcel_json(
             state.next_attempt.isoformat() if state.next_attempt else None
         ),
         # It waits at a pickup point: ready for pickup, or taken to one after
-        # a missed delivery (see pickups.waiting).
+        # a missed delivery (see pickups.waiting), and from which day it can
+        # be collected when its notice said so (see pickups.collectable_from).
         "waiting": waiting(state),
+        "available_from": (
+            state.available_from.isoformat()
+            if waiting(state) and state.available_from
+            else None
+        ),
         # The last day to collect it; typical when no e-mail gave it, and
         # "collect soon" when no carrier's time is known (see pickups.py).
         "collect_by": pickup.day.isoformat() if pickup else None,

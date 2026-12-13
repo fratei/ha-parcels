@@ -29,7 +29,10 @@ Device kinds
     iPhone gets those notifications too for the parcels of an activity the
     user dismissed (tag ``parcel-<id>-news``; see Live
     Activities), also once they moved to a later day, except news that
-    iPhone's activities already showed that day. When newer news takes a
+    iPhone's activities already showed that day, and for a parcel moved to
+    a later day that no activity of its shows, as one that joined the day
+    already expected another day, or that a combined activity left: with
+    the iPad's text and sound. When newer news takes a
     parcel from out for delivery, ready for pickup or delivered back to
     transit, its notification is replaced with what holds now, since the old
     one would no longer be true. News that brings back what a parcel held
@@ -63,7 +66,8 @@ Live Activities
     day. Updates are sent only when the payload changes, and quietly when the
     status didn't change or the news brings back what the parcel held less than
     ``FLIP_QUIET`` ago; a shared activity's, when every package that changed
-    did that and the iPhone was told of each before. A start always alerts,
+    did that and the iPhone was told of each before, or left for a later day
+    with its news notified. A start always alerts,
     and so do a delivery and its undo on an activity that shows, unless the
     start of a new release made them (see Joined parcels). A delivered parcel
     shows its delivery time at 4/4
@@ -226,7 +230,14 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
@@ -304,6 +315,7 @@ from .models import (
 from .muting import Muting
 from .parsers.base import CustomsDue, Eta
 from .parsers.items import unique_items
+from .pickups import collectable_from
 from .views import shipment_groups
 
 _LOGGER = logging.getLogger(__name__)
@@ -1176,14 +1188,16 @@ def _attempt_tail(
 ) -> list[str]:
     """Return what follows a missed attempt.
 
-    The next attempt; else where the carrier took the parcel and until when
-    it can be collected.
+    The next attempt; else where the carrier took the parcel, from when it
+    can be collected while that's a later day, and until when.
     """
     if state.next_attempt is not None and state.next_attempt >= today:
         return [f"next attempt {day_text(state.next_attempt, today)}"]
     tail: list[str] = []
     if place := place_text(state.pickup_point):
         tail.append(f"taken to {place}")
+    if (later := collectable_from(state, today)) is not None:
+        tail.append(f"from {day_text(later, today)}")
     if state.collect_by is not None:
         tail.append(f"collect by {day_text(state.collect_by, today)}")
     return tail
@@ -2338,8 +2352,9 @@ def _flips_only(
     """Return whether a shared activity changed only for parcels flipping back.
 
     That is, every parcel that changed, joined or left since its last update
-    brings back what it held a moment ago, and no return pickup joined or
-    left. ``flipping`` holds only parcels the iPhone was told of before.
+    brings back what it held a moment ago, or left for another day with its
+    news notified, and no return pickup joined or left. ``flipping`` holds
+    only parcels the iPhone was told of before.
     """
     before: Mapping[str, str] = record["shown"]
     after = dict(content.shows)
@@ -3645,6 +3660,9 @@ class Notifier:
             for key, record in records.items():
                 if key != COMBINED and record["running"]:
                     await self._async_end(device_id, record, REASON_COLLAPSED, ctx.now)
+            # The shared activity doesn't show a parcel moved to another day:
+            # its news comes as on an iPad, and its leaving isn't news again.
+            away = await self._async_moved_news(ctx, day, device, parcels, moved)
             await self._async_combined(
                 ctx,
                 day,
@@ -3656,7 +3674,7 @@ class Notifier:
                 ),
                 possibly=possibly,
                 riding=riding,
-                moved=moved,
+                away=away,
             )
             return
         keep = {
@@ -3675,9 +3693,11 @@ class Notifier:
                 possibly.get(parcel.id, ()),
                 _holds(riding.get(parcel.id, ())),
             )
+        unshown: list[Parcel] = []
         for parcel in moved:
             record = day["activities"].get(device_id, {}).get(parcel.id)
             if record is None:
+                unshown.append(parcel)
                 continue
             content = _parcel_content(parcel, ctx)
             if record["running"]:
@@ -3691,6 +3711,8 @@ class Notifier:
                     quiet=parcel.id in self._flipping
                     or self._merged_news(parcel, device_id),
                 )
+            elif record["end_reason"] != REASON_DISMISSED:
+                unshown.append(parcel)
             await self._async_notify_instead(
                 ctx,
                 day,
@@ -3702,8 +3724,38 @@ class Notifier:
             )
             if record["status"] == content.status:
                 self._up_to_date(parcel.id, device_id)
+        await self._async_moved_news(ctx, day, device, parcels, unshown)
         for item in pickups:
             await self._async_return(ctx, day, device, item)
+
+    async def _async_moved_news(
+        self,
+        ctx: _Context,
+        day: dict[str, Any],
+        device: _Device,
+        parcels: dict[str, Parcel],
+        moved: Sequence[Parcel],
+    ) -> set[str]:
+        """Notify an iPhone of the news of parcels moved to another day.
+
+        Those no activity of its shows: one that joined the day already
+        expected another day, as a missed delivery with a next attempt
+        tomorrow, one whose activity ended, and one the shared activity left.
+        Their news comes as on an iPad, with the same text and the same
+        sound, on the parcel's news tag; news an activity showed isn't sent.
+        Return the parcels whose news the iPhone was notified of.
+        """
+        if not moved:
+            return set()
+        await self._async_key_notifications(
+            ctx, day, device, parcels, among=frozenset(p.id for p in moved)
+        )
+        notified = day["notified"].get(device.device_id, {})
+        return {
+            parcel.id
+            for parcel in moved
+            if notified.get(parcel.id) == parcel.state.status.value
+        }
 
     async def _async_individual(
         self,
@@ -3835,13 +3887,14 @@ class Notifier:
         holds: str | None = None,
         possibly: Mapping[str, Sequence[str]] | None = None,
         riding: Mapping[str, Sequence[Parcel]] | None = None,
-        moved: Sequence[Parcel] = (),
+        away: Collection[str] = frozenset(),
     ) -> None:
         """Start, update, restart or end the combined activity of one iPhone.
 
         ``possibly`` and ``riding`` are what each package may hold, for the
-        notifications that replace the activity once the user dismissed it;
-        those cover the ``moved`` parcels, now expected on a later day, too.
+        notifications that replace the activity once the user dismissed it.
+        ``away`` are parcels moved to another day whose news the iPhone was
+        notified of: their leaving doesn't alert (see _async_moved_news).
         """
 
         def member_content(member: Parcel) -> _Content:
@@ -3890,7 +3943,7 @@ class Notifier:
                     day,
                     device,
                     record,
-                    [*members, *moved],
+                    members,
                     member_content,
                     content.status,
                 )
@@ -3919,7 +3972,7 @@ class Notifier:
         for member in members:
             if self._merged_news(member, device.device_id):
                 flipping |= {member.id, *self._absorbed.get(member.id, ())}
-        quiet = _flips_only(record, content, flipping)
+        quiet = _flips_only(record, content, flipping | set(away))
         if not pending and not probable:
             await self._async_linger(
                 ctx, day, device, record, content, REASON_DELIVERED, quiet=quiet
@@ -3942,7 +3995,7 @@ class Notifier:
             day,
             device,
             record,
-            [*members, *moved],
+            members,
             member_content,
             content.status,
         )
@@ -4613,13 +4666,15 @@ class Notifier:
         pickups: Sequence[_DayReturn] = (),
         *,
         only: ParcelStatus | None = None,
+        among: Collection[str] | None = None,
     ) -> None:
         """Notify a device of key changes of today's parcels.
 
         That is an iPad or an Android phone, and an iPhone after the cut-off,
         once its activities ended: news one of them showed isn't news then.
         Before the start time, an iPhone gets only deliveries (``only``),
-        which no activity shows.
+        which no activity shows, and from it, only the news of the parcels
+        ``among`` those moved to another day that no activity of its shows.
         Each return pickup gets one notification while it waits. An inferred
         delivery isn't news, so it notifies no one. News waits for the end of
         quiet hours, the only times it waits for, and a muted status's news
@@ -4638,11 +4693,15 @@ class Notifier:
         ]
         entries, possibly, riding = _packages(self._host.data, board, ctx.today)
         for parcel in entries:
-            if (only is not None and parcel.state.status is not only) or not (
-                _key_news(day, device.device_id, parcel, shown)
-                or _taken_back(day, device.device_id, parcel)
-                or self._due_again(device.device_id, parcel)
-                or _hold_changed(day, device.device_id, parcel)
+            if (
+                (only is not None and parcel.state.status is not only)
+                or (among is not None and parcel.id not in among)
+                or not (
+                    _key_news(day, device.device_id, parcel, shown)
+                    or _taken_back(day, device.device_id, parcel)
+                    or self._due_again(device.device_id, parcel)
+                    or _hold_changed(day, device.device_id, parcel)
+                )
             ):
                 continue
             owner = _tag_owner(day, device.device_id, parcel.id)

@@ -6,8 +6,9 @@ shop, by name, whatever the case or accents, or its shop's website
 ("amazon.es" or "www.amazon.es" for Amazon), as muting compares shops (see
 :func:`.models.shop_key`): its merchant, or on a marketplace its seller; a
 private parcel never matches a shop, as no one but its owners may know it,
-and a shop needs a letter or a digit. ``carrier``: its carrier. Each takes
-several values, any of which matches; none means any parcel.
+and a shop needs a name, not only "https://", "www" or punctuation.
+``carrier``: its carrier. Each takes several values, any of which matches;
+none means any parcel.
 """
 
 from __future__ import annotations
@@ -33,9 +34,9 @@ MAX_SHOP: Final = 100
 
 
 def _named(value: str) -> str:
-    """Accept a shop that names something: "." or "-" would be no shop."""
+    """Accept a shop that names something: ".", "-" or "https://" is no shop."""
     if not shop_key(value):
-        raise p.Invalid("a shop needs a letter or a digit")
+        raise p.Invalid("a shop needs a name")
     return value
 
 

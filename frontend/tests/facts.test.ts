@@ -41,6 +41,26 @@ describe("facts of the details dialog", () => {
     );
   });
 
+  test("a missed delivery to collect only from a later day says from when", () => {
+    const waiting = makeParcel({
+      status: "attempted",
+      waiting: true,
+      status_time: "2026-07-14T08:15:00Z",
+      pickup_point: "Loja CTT Exemplo",
+      available_from: "2026-07-15",
+    });
+    const at = formatDateTime("2026-07-14T08:15:00Z", GB);
+    const head = "Waiting for pickup at Loja CTT Exemplo · after a missed delivery";
+    assert.equal(statusFact(waiting, GB, TODAY), `${head} · from tomorrow · since ${at}`);
+    const later = formatDate("2026-07-17", GB, EXPECTED_FORMAT);
+    assert.equal(
+      statusFact({ ...waiting, available_from: "2026-07-17" }, GB, TODAY),
+      `${head} · from ${later} · since ${at}`,
+    );
+    assert.equal(statusFact(waiting, GB, "2026-07-15"), `${head} · since ${at}`);
+    assert.equal(statusFact(waiting, GB), `${head} · since ${at}`);
+  });
+
   test("a customs hold names its own state", () => {
     const due = { payment: true, amount: "6.75", currency: "EUR", pay_by: null, pay_by_typical: false };
     const held = makeParcel({ status: "exception", status_time: null, customs: due });

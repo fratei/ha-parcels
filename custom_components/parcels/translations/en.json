@@ -878,7 +878,7 @@
     },
     "waiting_for_pickup": {
       "name": "Parcel waiting for pickup",
-      "description": "Tests if a parcel waits at a pickup point or a locker, also after a missed delivery.",
+      "description": "Tests if a parcel waits at a pickup point or a locker, also after a missed delivery, from the day it can be collected.",
       "fields": {
         "person": {
           "name": "People",

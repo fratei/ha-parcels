@@ -14,6 +14,7 @@ from custom_components.parcels.parsers.base import (
     Eta,
     Link,
     MailMessage,
+    ParseResult,
     SenderVerdict,
 )
 from custom_components.parcels.parsers.carriers import parse_carrier
@@ -4208,3 +4209,200 @@ def test_delivery_at_home_stays_delivered(line: str) -> None:
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.DELIVERED
+
+
+# A carrier's e-mail of Thursday 10 December, by language: who sends it and
+# the number it gives.
+TODAY_FROM = {
+    "pt": ("noreply@ctt.pt", RR),
+    "es": ("notificaciones@seur.com", "0628174539"),
+    "de": ("noreply@dhl.de", "JJD000390001234567890"),
+    "fr": ("noreply@dpd.fr", "09981234567890"),
+    "it": ("noreply@dhl.it", "1234567891"),
+    "nl": ("noreply@dpd.nl", "09981234567890"),
+    "en": ("noreply@dpd.com", "09981234567890"),
+}
+WEAK_LABEL_IN = {
+    "pt": "Estado: Em trânsito",
+    "es": "Estado: En tránsito",
+    "de": "Sendungsstatus: Unterwegs",
+    "fr": "Statut : En transit",
+    "it": "Stato: In transito",
+    "nl": "Status: Onderweg",
+    "en": "Status: In transit",
+}
+EXPECTED_TODAY_IN = {
+    "pt": "Data prevista de entrega: 10/12/2026",
+    "es": "Fecha prevista de entrega: hoy",
+    "de": "Voraussichtliche Zustellung: heute",
+    "fr": "Livraison prévue : aujourd'hui",
+    "it": "Consegna prevista: oggi",
+    "nl": "Verwachte bezorging: vandaag",
+    "en": "Expected delivery: today",
+}
+OUT_TODAY_IN = {
+    "pt": "Boas notícias: a sua encomenda saiu hoje para entrega.",
+    "es": "Buenas noticias: tu envío está en reparto hoy.",
+    "de": "Ihre Sendung ist heute in Zustellung.",
+    "fr": "Votre colis est en cours de livraison aujourd'hui.",
+    "it": "La tua spedizione è in consegna oggi.",
+    "nl": "Je pakket is vandaag in bezorging.",
+    "en": "Good news: your parcel is out for delivery today.",
+}
+LANGS = tuple(TODAY_FROM)
+
+
+def _today(lang: str, text: str, subject: str | None = None) -> ParseResult:
+    """Return the reading of a carrier's e-mail of today, in ``lang``."""
+    sender, number = TODAY_FROM[lang]
+    message = _news(sender, subject or number, f"{text}\n\nTracking number: {number}")
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    return parse_message(message, verdict, LISBON)
+
+
+def _expected_today(result: ParseResult) -> bool:
+    [shipment] = result.shipments
+    return shipment.eta is not None and shipment.eta.start == shipment.eta.end == (
+        date(2026, 12, 10)
+    )
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_weak_status_label_alone_stays_on_its_way_today(lang: str) -> None:
+    """ "Estado: Em trânsito" with today's date and nothing else that says
+    it's out: on its way, expected today, not out for delivery.
+    """
+    result = _today(lang, f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}")
+    assert result.kind is MailKind.IN_TRANSIT
+    assert _expected_today(result)
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "kind"),
+    [
+        ("en", "Status: On the Way\n\nScheduled Delivery: Today", MailKind.IN_TRANSIT),
+        ("en", "Status\n\nIn transit\n\nExpected delivery: today", MailKind.IN_TRANSIT),
+        ("en", "Status: Shipped\n\nExpected delivery: today", MailKind.SHIPPED),
+    ],
+)
+def test_other_weak_status_labels_alone_keep_their_kind(
+    lang: str, text: str, kind: MailKind
+) -> None:
+    """UPS's "On the Way", a label over two cells and "Shipped" too."""
+    if "On the Way" in text:
+        message = _news(
+            "pkginfo@ups.com", "UPS Update", f"{text}\n\n1Z999AA10123456784"
+        )
+        verdict = SenderVerdict(domain="ups.com", authenticated=True, known=True)
+        result = parse_message(message, verdict, LISBON)
+    else:
+        result = _today(lang, text)
+    assert result.kind is kind
+    assert _expected_today(result)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("subject", [None, "Update"])
+def test_out_for_delivery_today_wins_over_a_weak_status_label(
+    lang: str, subject: str | None
+) -> None:
+    """A sentence that says it's out for delivery today, after the label:
+    out for delivery, with its Live Activity, also under "Update".
+    """
+    result = _today(lang, f"{WEAK_LABEL_IN[lang]}\n\n{OUT_TODAY_IN[lang]}", subject)
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The driver, and a window today.
+        "Status: In transit\n\nYour driver will deliver your parcel today between "
+        "13:00 and 14:00.",
+        # A window today in a label.
+        "Status: In transit\n\nExpected delivery: today, 13:00 - 14:00",
+        # A history, oldest first: the newer label says it's out.
+        "Your parcel will be delivered today.\n\nTracking history:\n\nStatus: In "
+        "transit (9 December, 18:00)\n\nStatus: Out for delivery (10 December, 07:00)",
+        # An older history row, then today's delivery.
+        "Your parcel will be delivered today.\n\nTracking history:\n\nStatus: In "
+        "transit (9 December, 18:00)",
+    ],
+)
+def test_a_window_or_a_newer_status_wins_over_a_weak_status_label(text: str) -> None:
+    """In doubt, out for delivery: a Live Activity early beats one missed."""
+    result = _today("en", text)
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("headline", "text"),
+    [
+        (
+            "Informação recebida",
+            "A tua encomenda da Zara chega hoje entre as 14:00 e as 16:00.",
+        ),
+        (
+            "Información recibida",
+            "Tu pedido de Zara llegará hoy entre las 14:00 y las 16:00.",
+        ),
+    ],
+)
+def test_paacks_headline_isnt_a_status_label(headline: str, text: str) -> None:
+    """Paack's "information received" headline decides its kind, but says
+    nothing of today: its arrival today, in a window, is out for delivery.
+    """
+    message = _news(
+        "no-reply@paack.co",
+        "Paack",
+        f"Paack\n\n{headline}\n\n{text}\n\nCódigo de seguimento: PK7311805018",
+    )
+    verdict = SenderVerdict(domain="paack.co", authenticated=True, known=True)
+    result = parse_message(message, verdict, LISBON)
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+def test_an_out_for_delivery_subject_decides_over_a_weak_status_label() -> None:
+    """The subject's out for delivery comes before the label's in transit."""
+    result = _today(
+        "pt",
+        f"{WEAK_LABEL_IN['pt']}\n\n{EXPECTED_TODAY_IN['pt']}",
+        "A sua encomenda saiu para entrega",
+    )
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Tu envío 0628174539 está en camino y se entregará a partir de mañana.",
+            date(2026, 12, 11),
+        ),
+        (
+            "Tu envío 0628174539 está en camino. A partir de mañana, nuestro "
+            "horario de atención cambia.",
+            None,
+        ),
+        (
+            "Tu envío 0628174539 está en camino. Desde mañana, nuestro horario "
+            "de atención cambia.",
+            None,
+        ),
+    ],
+)
+def test_from_tomorrow_dates_only_its_own_sentence(
+    text: str, expected: date | None
+) -> None:
+    """ "A partir de mañana" is from tomorrow: the delivery's, in its own
+    sentence; not when it opens another sentence, of something else.
+    """
+    message = _news("notificaciones@seur.com", "Tu envío está en camino", text)
+    verdict = SenderVerdict(domain="seur.com", authenticated=True, known=True)
+    result = parse_message(message, verdict, LISBON)
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert (shipment.eta.end if shipment.eta else None) == expected

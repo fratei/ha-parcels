@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import time, timedelta
+from datetime import date, time, timedelta
 import logging
 from typing import Any, Final
 import unicodedata
@@ -406,6 +406,12 @@ class Phrases:
     more: str
     unnamed: str
     at: str
+    # A parcel waiting for pickup that can be collected only from a later
+    # day: tomorrow, a weekday within a week, else a weekday and its day.
+    from_tomorrow: str
+    from_day: str
+    from_date: str
+    weekdays: tuple[str, str, str, str, str, str, str]
 
 
 PHRASES: Final[dict[str, Phrases]] = {
@@ -435,6 +441,18 @@ PHRASES: Final[dict[str, Phrases]] = {
         more="{n} more",
         unnamed="a parcel",
         at="{name} at {place}",
+        from_tomorrow="from tomorrow",
+        from_day="from {day}",
+        from_date="from {day} {n}",
+        weekdays=(
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ),
     ),
     "pt": Phrases(
         and_=" e ",
@@ -462,6 +480,18 @@ PHRASES: Final[dict[str, Phrases]] = {
         more="mais {n}",
         unnamed="uma encomenda",
         at="{name} em {place}",
+        from_tomorrow="a partir de amanhã",
+        from_day="a partir de {day}",
+        from_date="a partir de {day}, dia {n}",
+        weekdays=(
+            "segunda-feira",
+            "terça-feira",
+            "quarta-feira",
+            "quinta-feira",
+            "sexta-feira",
+            "sábado",
+            "domingo",
+        ),
     ),
     "es": Phrases(
         and_=" y ",
@@ -489,6 +519,18 @@ PHRASES: Final[dict[str, Phrases]] = {
         more="{n} más",
         unnamed="un paquete",
         at="{name} en {place}",
+        from_tomorrow="a partir de mañana",
+        from_day="a partir del {day}",
+        from_date="a partir del {day} {n}",
+        weekdays=(
+            "lunes",
+            "martes",
+            "miércoles",
+            "jueves",
+            "viernes",
+            "sábado",
+            "domingo",
+        ),
     ),
     "de": Phrases(
         and_=" und ",
@@ -516,6 +558,18 @@ PHRASES: Final[dict[str, Phrases]] = {
         more="{n} weitere",
         unnamed="ein Paket",
         at="{name} bei {place}",
+        from_tomorrow="ab morgen",
+        from_day="ab {day}",
+        from_date="ab {day}, dem {n}.",
+        weekdays=(
+            "Montag",
+            "Dienstag",
+            "Mittwoch",
+            "Donnerstag",
+            "Freitag",
+            "Samstag",
+            "Sonntag",
+        ),
     ),
     "fr": Phrases(
         and_=" et ",
@@ -543,6 +597,18 @@ PHRASES: Final[dict[str, Phrases]] = {
         more="{n} autres",
         unnamed="un colis",
         at="{name} à {place}",
+        from_tomorrow="à partir de demain",
+        from_day="à partir de {day}",
+        from_date="à partir du {day} {n}",
+        weekdays=(
+            "lundi",
+            "mardi",
+            "mercredi",
+            "jeudi",
+            "vendredi",
+            "samedi",
+            "dimanche",
+        ),
     ),
     "it": Phrases(
         and_=" e ",
@@ -570,6 +636,18 @@ PHRASES: Final[dict[str, Phrases]] = {
         more="altri {n}",
         unnamed="un pacco",
         at="{name} presso {place}",
+        from_tomorrow="da domani",
+        from_day="da {day}",
+        from_date="da {day} {n}",
+        weekdays=(
+            "lunedì",
+            "martedì",
+            "mercoledì",
+            "giovedì",
+            "venerdì",
+            "sabato",
+            "domenica",
+        ),
     ),
     "nl": Phrases(
         and_=" en ",
@@ -597,6 +675,18 @@ PHRASES: Final[dict[str, Phrases]] = {
         more="nog {n}",
         unnamed="een pakket",
         at="{name} bij {place}",
+        from_tomorrow="vanaf morgen",
+        from_day="vanaf {day}",
+        from_date="vanaf {day} {n}",
+        weekdays=(
+            "maandag",
+            "dinsdag",
+            "woensdag",
+            "donderdag",
+            "vrijdag",
+            "zaterdag",
+            "zondag",
+        ),
     ),
 }
 
@@ -628,27 +718,52 @@ def _when(line: Line, phrases: Phrases) -> str | None:
     return None
 
 
-def _labels(lines: list[Line], phrases: Phrases, *, windows: bool = True) -> list[str]:
+def _from(day: date | None, today: date | None, phrases: Phrases) -> str | None:
+    """Return from when a parcel waiting for pickup can be collected, or None.
+
+    Only for a day later than ``today``: "from tomorrow", "from Monday"
+    within a week, else "from Monday 28".
+    """
+    if day is None or today is None or day <= today:
+        return None
+    weekday = phrases.weekdays[day.weekday()]
+    if day == today + timedelta(days=1):
+        return phrases.from_tomorrow
+    if day < today + timedelta(days=7):
+        return phrases.from_day.format(day=weekday)
+    return phrases.from_date.format(day=weekday, n=day.day)
+
+
+def _labels(
+    lines: list[Line],
+    phrases: Phrases,
+    *,
+    windows: bool = True,
+    today: date | None = None,
+) -> list[str]:
     """Return what to call each line; alike lines are one, with their packages.
 
-    Without ``windows``, as for parcels of several days, no time windows.
+    Without ``windows``, as for parcels of several days, no time windows. A
+    parcel waiting for pickup that can be collected only from a day later
+    than ``today`` says from when.
     """
-    keys: list[tuple[str, str | None, bool, str | None]] = []
-    packages: dict[tuple[str, str | None, bool, str | None], int] = {}
+    keys: list[tuple[str, str | None, bool, str | None, str | None]] = []
+    packages: dict[tuple[str, str | None, bool, str | None, str | None], int] = {}
     for line in lines:
         name = _clip(spoken_name(line.parcel) or phrases.unnamed)
         place = None
         if line.kind == KIND_PICKUP and line.parcel.state.pickup_point:
             place = _clip(line.parcel.state.pickup_point.split(",", 1)[0])
         when = _when(line, phrases) if windows else None
-        key = (name, when, line.kind == KIND_ATTEMPT, place)
+        since = _from(line.available_from, today, phrases)
+        key = (name, when, line.kind == KIND_ATTEMPT, place, since)
         if key not in packages:
             keys.append(key)
             packages[key] = 0
         packages[key] += line.packages
     labels: list[str] = []
     for key in keys:
-        name, when, attempt, place = key
+        name, when, attempt, place, since = key
         label = phrases.at.format(name=name, place=place) if place else name
         details = []
         if packages[key] > 1:
@@ -657,6 +772,8 @@ def _labels(lines: list[Line], phrases: Phrases, *, windows: bool = True) -> lis
             details.append(when)
         if attempt:
             details.append(phrases.attempt)
+        if since:
+            details.append(since)
         if details:
             label = f"{label} ({', '.join(details)})"
         labels.append(label)
@@ -685,9 +802,10 @@ def _listing(
     lang: str,
     *,
     windows: bool = True,
+    today: date | None = None,
 ) -> str | None:
     """Return the names of some lines and the private parcels, or None for none."""
-    labels = _labels(lines, phrases, windows=windows)
+    labels = _labels(lines, phrases, windows=windows, today=today)
     more = len(labels) - MAX_LISTED
     # "and 1 more" would take the room of the name it stands for.
     if more > 1:
@@ -748,7 +866,11 @@ def _coming(found: Answer, phrases: Phrases, lang: str) -> str:
             _sentence(phrases.also_on_way if parts else phrases.on_way, listing)
         )
     if listing := _listing(
-        found.of(KIND_PICKUP), found.private_of(KIND_PICKUP), phrases, lang
+        found.of(KIND_PICKUP),
+        found.private_of(KIND_PICKUP),
+        phrases,
+        lang,
+        today=found.today,
     ):
         parts.append(_sentence(phrases.pickup, listing))
     return " ".join(parts) or phrases.nothing_coming
@@ -759,7 +881,13 @@ def spoken_answer(found: Answer, lang: str) -> str:
     phrases = PHRASES.get(lang, PHRASES["en"])
 
     def part(template: str, *kinds: str) -> str | None:
-        listing = _listing(found.of(*kinds), found.private_of(*kinds), phrases, lang)
+        listing = _listing(
+            found.of(*kinds),
+            found.private_of(*kinds),
+            phrases,
+            lang,
+            today=found.today,
+        )
         return _sentence(template, listing) if listing else None
 
     if found.ask == DAY_UPCOMING:

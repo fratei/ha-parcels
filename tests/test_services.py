@@ -505,6 +505,7 @@ async def test_get_deliveries(
         "parcels": [],
         "private_parcels": 0,
         "private_by_kind": {},
+        "private_pickups_later": 0,
         "language": "en",
         "speech": "Nothing is expected tomorrow.",
         "voice_language": None,

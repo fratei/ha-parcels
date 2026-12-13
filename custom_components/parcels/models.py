@@ -483,6 +483,8 @@ def merchant_key(name: str | None) -> str:
 # A website's address: its host, without "www." ("https://www.zara.com/pt/").
 _URL_HOST_RE = re.compile(r"\Ahttps?://([^/?#\s]+)", re.IGNORECASE)
 _WWW_RE = re.compile(r"\Awww\.", re.IGNORECASE)
+# Words of an address that name no shop: "https://" or "www" alone.
+_ADDRESS_WORDS = frozenset({"http", "https", "www"})
 
 
 @lru_cache(maxsize=1024)
@@ -493,7 +495,8 @@ def shop_key(name: str | None) -> str:
     As :func:`merchant_key`, also without "www." or the rest of a website's
     address ("www.amazon.es" and "https://www.amazon.es/" are ``amazon``); a
     name with letters of other scripts keeps them, casefolded ("Озон" is
-    ``озон``). Empty for a name without letters or digits.
+    ``озон``). Empty for a name without letters or digits, or with only an
+    address's words ("https://", "www").
     """
     if not name:
         return ""
@@ -502,6 +505,8 @@ def shop_key(name: str | None) -> str:
         text = host.group(1)
     text = _WWW_RE.sub("", text)
     tokens = _merchant_tokens(text, scripts=True)
+    if all(token in _ADDRESS_WORDS for token in tokens):
+        return ""
     if all(token.isascii() for token in tokens):
         return merchant_key(text)
     return "".join(tokens)

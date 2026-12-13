@@ -215,9 +215,6 @@ export function chipMeta(parcel: Parcel, options: MetaOptions): string {
     if (status) {
       parts.push(status);
     }
-    if (options.showStatus && waitsAfterMiss(parcel)) {
-      parts.push(STRINGS.afterMissedDelivery);
-    }
   }
   const packages = packagesText(options.count);
   if (packages) {

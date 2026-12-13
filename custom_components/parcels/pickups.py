@@ -204,6 +204,26 @@ def waiting(state: ParcelState) -> bool:
     )
 
 
+def collectable_from(state: ParcelState, today: date) -> date | None:
+    """Return the later day a waiting parcel can be collected from, or None.
+
+    A missed delivery's notice may say it can be collected only from a later
+    day, as CTT's "a partir de amanhã" (see ``ParcelState.available_from``):
+    that day while it's later than ``today``. None once it can be collected,
+    and for a parcel that doesn't wait.
+    """
+    day = state.available_from
+    return day if waiting(state) and day is not None and day > today else None
+
+
+def collectable(state: ParcelState, today: date) -> bool:
+    """Return True for a parcel waiting at a pickup point, to collect today.
+
+    It waits (see :func:`waiting`), from the day it can be collected.
+    """
+    return waiting(state) and collectable_from(state, today) is None
+
+
 def point_kind(point: str | None) -> PointKind | None:
     """Return the kind of a pickup point from its name, or None without one."""
     if not point:

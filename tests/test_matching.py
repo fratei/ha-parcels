@@ -50,7 +50,9 @@ def test_a_shop_is_its_name_or_website_in_any_script(
     )
 
 
-@pytest.mark.parametrize("shop", [".", "-", "!!", "...", "www."])
+@pytest.mark.parametrize(
+    "shop", [".", "-", "!!", "...", "www.", "www", "https://", "http://www.", "https"]
+)
 def test_a_shop_that_names_nothing_is_refused_and_matches_no_parcel(
     shop: str,
 ) -> None:

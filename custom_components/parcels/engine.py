@@ -31,7 +31,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -39,6 +39,7 @@ from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_time_change,
 )
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
 from .ai_worker import AIWorker, error_location
@@ -424,6 +425,10 @@ RELEASE_KEY = "release"
 # they happened: kept in the store, so that after a restart a delivery told
 # isn't told again, and one that wasn't still can be.
 TOLD_KEY = "told"
+# The parcels automations were told are ready for pickup, while they wait,
+# with the point each was told at: kept in the store, so that a restart
+# tells one at most once (see ParcelsEngine._pickup_news).
+PICKUPS_KEY = "pickups_told"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -557,6 +562,18 @@ def unread_key(entry_id: str, provider_id: str) -> str:
 def is_unread_key(key: str) -> bool:
     """Return True for the key of an e-mail whose headers aren't read."""
     return key.startswith(UNREAD_PREFIX)
+
+
+@dataclass(slots=True)
+class _Pickup:
+    """What automations heard of a parcel waiting for pickup."""
+
+    # Its point, as compared (see point_key).
+    point: str
+    # When it's told, for a day it can be collected from that's still to come.
+    due: datetime | None = None
+    # It was told ready for pickup at this point.
+    told: bool = False
 
 
 @dataclass(slots=True)
@@ -704,10 +721,10 @@ class ParcelsEngine:
         # When each parcel's customs hold began asking for payment, as
         # automations last heard of it (see news.py).
         self._asked: dict[str, datetime | None] = {}
-        # The point each parcel waiting for pickup was told ready at, and
-        # when it will be told for a day still to come (None once told); the
-        # timer for the next of those days (see _pickup_news()).
-        self._pickups: dict[str, tuple[str, datetime | None]] = {}
+        # What automations heard of each parcel waiting for pickup, and the
+        # timer for the next day one can be collected from (see
+        # _pickup_news()).
+        self._pickups: dict[str, _Pickup] = {}
         self._pickup_timer: CALLBACK_TYPE | None = None
         self._pickup_at: datetime | None = None
 
@@ -884,16 +901,14 @@ class ParcelsEngine:
         self._statuses = {pid: p.state.news_status for pid, p in data.parcels.items()}
         self._etas = {pid: _eta_key(p.state.eta) for pid, p in data.parcels.items()}
         self._asked = {pid: asked_at(p.state) for pid, p in data.parcels.items()}
-        self._pickups = {
-            pid: (point_key(p.state.pickup_point), self._pickup_due(p.state, now))
-            for pid, p in data.parcels.items()
-            if p.archived is None and waiting(p.state)
-        }
+        self._pickups = self._load_pickups(now)
         self._load_told(now)
         if clear_order_links(data):
             self.store.async_schedule_save()
         self._started = True
         self._plan_pickup_timer()
+        # What came while Home Assistant was down, once automations listen.
+        self._unsubs.append(async_at_started(self.hass, self._async_pickups_started))
         self._run_retention(now)
         self._unsubs.append(
             async_track_time_change(
@@ -1439,11 +1454,10 @@ class ParcelsEngine:
         async_tell(self.hass, news)
         self._fire_eta_events(now)
 
-    def _pickup_due(self, state: ParcelState, now: datetime) -> datetime | None:
+    def _pickup_moment(self, state: ParcelState) -> datetime | None:
         """Return when a missed delivery waiting at a point can be collected.
 
-        The day its notice said, at the hub's start time, while that's still
-        to come; None when it can be collected now.
+        The day its notice gave, at the hub's start time; None without one.
         """
         if state.status is not ParcelStatus.ATTEMPTED or state.available_from is None:
             return None
@@ -1453,12 +1467,44 @@ class ParcelsEngine:
             )
         except ValueError:
             start = time.fromisoformat(DEFAULT_START_TIME)
-        due = dt_util.as_utc(
+        return dt_util.as_utc(
             datetime.combine(
                 state.available_from, start, tzinfo=dt_util.get_default_time_zone()
             )
         )
-        return due if due > now else None
+
+    def _pickup_due(self, state: ParcelState, now: datetime) -> datetime | None:
+        """Return when a missed delivery waiting at a point is told, if later."""
+        moment = self._pickup_moment(state)
+        return moment if moment is not None and moment > now else None
+
+    def _load_pickups(self, now: datetime) -> dict[str, _Pickup]:
+        """Return what automations heard of the parcels waiting as the engine starts.
+
+        A parcel told before keeps its point. Of the others, news from before
+        the start isn't news, but a day to collect from (see _pickup_moment)
+        is told at its time, or at once when it came while Home Assistant was
+        down, less than EVENT_MAX_AGE ago; an older one isn't, and a later
+        ready notice for its point is told.
+        """
+        stored = self.data.engine.get(PICKUPS_KEY)
+        before = stored if isinstance(stored, dict) else {}
+        found: dict[str, _Pickup] = {}
+        for pid, parcel in self.data.parcels.items():
+            state = parcel.state
+            if parcel.archived is not None or not waiting(state):
+                continue
+            point = point_key(state.pickup_point)
+            told = before.get(pid)
+            if isinstance(told, str) and (not told or not point or told == point):
+                found[pid] = _Pickup(point or told, told=True)
+            elif (moment := self._pickup_moment(state)) is None:
+                found[pid] = _Pickup(point, told=True)
+            elif now - moment > EVENT_MAX_AGE:
+                found[pid] = _Pickup(point)
+            else:
+                found[pid] = _Pickup(point, moment)
+        return found
 
     def _pickup_news(
         self, news: list[News], now: datetime, steady: Iterable[str] = ()
@@ -1474,12 +1520,14 @@ class ParcelsEngine:
         that starts to wait is news too while what it waits by is fresh, as
         a second missed delivery the carrier took to a point after one with
         a next attempt; a steady parcel's point that changes isn't, as
-        carriers and trackers name a point in different words.
+        carriers and trackers name a point in different words. What wasn't
+        told, as news too old, never keeps a later ready notice from being
+        told; what was is kept in the store (see PICKUPS_KEY).
         """
         parcels = self.data.parcels
         pickups = {
-            pid: told
-            for pid, told in self._pickups.items()
+            pid: pickup
+            for pid, pickup in self._pickups.items()
             if (parcel := parcels.get(pid)) is not None
             and parcel.archived is None
             and (waiting(parcel.state) or parcel.state.inferred)
@@ -1489,19 +1537,26 @@ class ParcelsEngine:
             if item.key != TRIGGER_READY_FOR_PICKUP:
                 kept.append(item)
                 continue
+            pid = item.parcel.id
             state = item.parcel.state
             point = point_key(state.pickup_point)
-            told = pickups.get(item.parcel.id)
-            if told is not None and (not told[0] or not point or told[0] == point):
-                point = point or told[0]
-                if told[1] is None or state.status is not ParcelStatus.READY_FOR_PICKUP:
-                    # Told, or it waits for its day: the ready notice tells it.
-                    pickups[item.parcel.id] = (point, told[1])
+            known = pickups.get(pid)
+            if known is not None and (
+                not known.point or not point or known.point == point
+            ):
+                point = point or known.point
+                if known.told:
                     continue
-            elif (due := self._pickup_due(state, now)) is not None:
-                pickups[item.parcel.id] = (point, due)
+                if (
+                    known.due is not None
+                    and state.status is not ParcelStatus.READY_FOR_PICKUP
+                ):
+                    # It waits for its day: the ready notice tells it before.
+                    continue
+            if (due := self._pickup_due(state, now)) is not None:
+                pickups[pid] = _Pickup(point, due)
                 continue
-            pickups[item.parcel.id] = (point, None)
+            pickups[pid] = _Pickup(point, told=True)
             kept.append(item)
         for pid in steady:
             parcel = parcels.get(pid)
@@ -1517,26 +1572,47 @@ class ParcelsEngine:
             point = point_key(state.pickup_point)
             since = _latest_news(parcel, state.status)
             if since is None or now - since > EVENT_MAX_AGE:
-                pickups[pid] = (point, None)
-                continue
-            due = self._pickup_due(state, now)
-            pickups[pid] = (point, due)
-            if due is None:
+                pickups[pid] = _Pickup(point)
+            elif (due := self._pickup_due(state, now)) is not None:
+                pickups[pid] = _Pickup(point, due)
+            else:
+                pickups[pid] = _Pickup(point, told=True)
                 kept.append(ready_news(parcel, self.workdays))
-        for pid, (point, due) in pickups.items():
-            if due is None or due > now:
+        # Automations listen once Home Assistant runs: a day to collect from
+        # that came while it was down waits for that.
+        running = self.hass.state is CoreState.running
+        for pid, pickup in pickups.items():
+            if pickup.due is None or pickup.due > now or not running:
                 continue
             parcel = parcels[pid]
-            pickups[pid] = (point_key(parcel.state.pickup_point) or point, None)
-            if waiting(parcel.state) and now - due <= EVENT_MAX_AGE:
+            fresh = waiting(parcel.state) and now - pickup.due <= EVENT_MAX_AGE
+            point = point_key(parcel.state.pickup_point) or pickup.point
+            pickups[pid] = _Pickup(point, told=fresh)
+            if fresh:
                 kept.append(ready_news(parcel, self.workdays))
         self._pickups = pickups
+        told = {pid: pickup.point for pid, pickup in pickups.items() if pickup.told}
+        if self.data.engine.get(PICKUPS_KEY) != told:
+            self.data.engine[PICKUPS_KEY] = told
+            self.store.async_schedule_save()
         self._plan_pickup_timer()
         return kept
 
     def _plan_pickup_timer(self) -> None:
-        """Wake up for the next day a parcel waiting for it can be collected."""
-        due = min((due for _, due in self._pickups.values() if due), default=None)
+        """Wake up for the next day a parcel waiting for it can be collected.
+
+        One that came already, while Home Assistant was down, is told as it
+        runs (see _async_pickups_started).
+        """
+        now = dt_util.utcnow()
+        due = min(
+            (
+                pickup.due
+                for pickup in self._pickups.values()
+                if pickup.due and pickup.due > now
+            ),
+            default=None,
+        )
         if due == self._pickup_at and (due is None or self._pickup_timer):
             return
         self._cancel_pickup_timer()
@@ -1551,6 +1627,15 @@ class ParcelsEngine:
             self._pickup_timer()
             self._pickup_timer = None
         self._pickup_at = None
+
+    @callback
+    def _async_pickups_started(self, _hass: HomeAssistant) -> None:
+        """Tell what came while Home Assistant was down, once it runs."""
+        if any(
+            pickup.due is not None and pickup.due <= dt_util.utcnow()
+            for pickup in self._pickups.values()
+        ):
+            self._async_pickup_due(dt_util.utcnow())
 
     @callback
     def _async_pickup_due(self, _now: datetime) -> None:

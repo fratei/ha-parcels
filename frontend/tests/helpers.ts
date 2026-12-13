@@ -29,6 +29,7 @@ export function makeParcel(overrides: Partial<Parcel> = {}): Parcel {
     status_reported: false,
     next_attempt: null,
     waiting: false,
+    available_from: null,
     collect_by: null,
     collect_by_typical: false,
     collect_soon: false,

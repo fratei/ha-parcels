@@ -32,7 +32,7 @@ from .models import (
     time_to_str,
 )
 from .parsers.base import Eta
-from .pickups import LastDay, WorkingDaysLike, last_day, waiting
+from .pickups import LastDay, WorkingDaysLike, collectable_from, last_day, waiting
 from .summary import carrier_label, parcel_title
 from .views import Viewer, shipment_groups
 
@@ -153,6 +153,9 @@ class Line:
     packages: int = 1
     # Those packages, the line's parcel first.
     members: tuple[Parcel, ...] = ()
+    # Waiting for pickup: the later day it can be collected from, as a missed
+    # delivery's notice may say (see pickups.collectable_from).
+    available_from: date | None = None
 
 
 @dataclass(slots=True)
@@ -163,6 +166,9 @@ class Answer:
     today: date
     lines: list[Line] = field(default_factory=list)
     private: Counter[str] = field(default_factory=Counter)
+    # Private parcels waiting for pickup that can be collected only from a
+    # later day; private[KIND_PICKUP] counts them too.
+    private_pickups_later: int = 0
 
     def of(self, *kinds: str) -> list[Line]:
         """Return the named parcels of some kinds, in order."""
@@ -178,6 +184,13 @@ class Answer:
         return sum(self.private.values())
 
 
+def _pickup(parcel: Parcel, today: date) -> Line:
+    """Return the line of a parcel waiting at a pickup point."""
+    return Line(
+        parcel, KIND_PICKUP, available_from=collectable_from(parcel.state, today)
+    )
+
+
 def _line(parcel: Parcel, ask: str, today: date, now: datetime) -> Line | None:
     """Return how a parcel answers a question, or None when it doesn't."""
     state = parcel.state
@@ -189,7 +202,7 @@ def _line(parcel: Parcel, ask: str, today: date, now: datetime) -> Line | None:
         if ask == DAY_TODAY and _delivered_on(state, today):
             return Line(parcel, KIND_DELIVERED, today)
         if ask == DAY_TODAY and waiting(state):
-            return Line(parcel, KIND_PICKUP)
+            return _pickup(parcel, today)
         return None
     if ask == OUT_NOW:
         found = arrival(state, today, today)
@@ -201,7 +214,7 @@ def _line(parcel: Parcel, ask: str, today: date, now: datetime) -> Line | None:
     if state.status not in ACTIVE_STATUSES:
         return None
     if waiting(state):
-        return Line(parcel, KIND_PICKUP)
+        return _pickup(parcel, today)
     for day in (today, today + timedelta(days=1)):
         if (found := arrival(state, day, today)) is not None:
             start, end = _window(state, found, day, today, now)
@@ -255,6 +268,8 @@ def answer(
             continue
         if parcel.private:
             result.private[line.kind] += 1
+            if line.available_from is not None:
+                result.private_pickups_later += 1
             continue
         key = (groups.get(parcel.id, parcel.id), line.kind)
         if (first := named.get(key)) is None:
@@ -285,7 +300,8 @@ def line_json(
     the tracking numbers of its packages only with ``number``.
 
     A parcel waiting for pickup has its point and its last day: the
-    e-mail's, or with ``workdays`` the typical one (see :mod:`.pickups`).
+    e-mail's, or with ``workdays`` the typical one (see :mod:`.pickups`);
+    and the day it can be collected from, while that's later than today.
     """
     state = line.parcel.state
     eta = state.eta
@@ -325,6 +341,9 @@ def line_json(
         data["pickup_point"] = _clean(state.pickup_point)
         data["collect_by"] = last.day.isoformat() if last is not None else None
         data["collect_by_typical"] = bool(last and last.typical)
+        data["available_from"] = (
+            line.available_from.isoformat() if line.available_from else None
+        )
     if line.kind == KIND_DELIVERED:
         data["delivered_at"] = dt_to_str(state.delivered_at or state.status_time)
     if items:
@@ -341,7 +360,8 @@ def answer_json(
 ) -> dict[str, Any]:
     """Return an answer as data, for the action and the LLM tool.
 
-    The private parcels are counted, in all and by kind.
+    The private parcels are counted, in all and by kind, and apart those
+    waiting for pickup that can be collected only from a later day.
     """
     day: date | None = None
     if found.ask == DAY_TODAY:
@@ -360,4 +380,5 @@ def answer_json(
         "private_by_kind": {
             kind: found.private[kind] for kind in KIND_ORDER if found.private[kind]
         },
+        "private_pickups_later": found.private_pickups_later,
     }

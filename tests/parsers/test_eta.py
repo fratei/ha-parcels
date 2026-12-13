@@ -1327,10 +1327,18 @@ def test_find_available_from(
         ("Collect it by Friday.", "en"),
         ("Te lo entregaremos por la mañana.", "es"),
         ("Available for collection from 3 July.", "en"),
+        # Something else available from tomorrow, or its availability.
+        ("A partir de amanhã poderá consultar a disponibilidade da encomenda.", "pt"),
+        ("Ab morgen ist unser Kundenservice auch samstags verfügbar.", "de"),
+        ("Da domani il servizio clienti è disponibile anche il sabato.", "it"),
+        ("Vanaf morgen is onze klantenservice ook op zaterdag beschikbaar.", "nl"),
+        ("From tomorrow our customer service is available on Saturdays.", "en"),
     ],
 )
 def test_no_available_from(text: str, lang: str, tz: ZoneInfo) -> None:
-    """Collectable now, a delivery's or a tracking's day, or too far ahead."""
+    """Collectable now, a delivery's or a tracking's day, too far ahead, or
+    something else than the parcel available.
+    """
     assert find_available_from(text, REF_JUNE, tz, lang) is None
 
 

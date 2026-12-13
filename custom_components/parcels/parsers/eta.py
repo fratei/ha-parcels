@@ -3703,11 +3703,10 @@ def find_available_from(
 
     "O objeto vai ficar disponível para levantamento a partir de amanhã",
     "You can collect it from tomorrow", "Ab morgen liegt es zur Abholung
-    bereit": a date right after a word for "from", with a word of collecting
-    the parcel or of its being available in its clause or in the few words
-    after it.
-    Not the e-mail's day or before, when it can be collected at once, nor
-    more than a week after it.
+    bereit": a date right after a word for "from", with words in its clause
+    or the few words after it that say the parcel can be collected then
+    (see :func:`_collectable`). Not the e-mail's day or before, when it can
+    be collected at once, nor more than a week after it.
     """
     ref = _reference_date(reference, tz)
     last = ref + timedelta(days=MAX_AVAILABLE_DAYS)
@@ -3722,10 +3721,37 @@ def find_available_from(
         following = (
             "" if found.ends_sentence else _first_words(found.after, DEADLINE_MAX_WORDS)
         )
-        words = (*_purposes(_after_anchor(found.clause)), *_purposes(following))
-        if any(purpose in ("collect", "available") for *_, purpose in words):
+        if _collectable(_after_anchor(found.clause), following):
             return found.start
     return None
+
+
+# Nouns of availability, folded: they say when something can be looked up,
+# not that the parcel can be collected ("consultar a disponibilidade da
+# encomenda").
+_AVAILABILITY_NOUN_RE = re.compile(
+    r"(?:disponibilidad|disponibilit|availabilit|verfugbarkeit|beschikbaarheid)"
+)
+
+
+def _collectable(*parts: str) -> bool:
+    """Return True when folded words say the parcel can be collected.
+
+    A word of collecting it ("levantar", "recoger", "abholen", "retirer",
+    "ritirare", "ophalen", "collect"), or of its being available with the
+    parcel or a pickup point named ("Votre colis sera disponible en point
+    relais"). Not a noun of availability ("A partir de amanhã poderá
+    consultar a disponibilidade da encomenda"), nor something else
+    available ("Ab morgen ist unser Kundenservice auch samstags verfügbar").
+    """
+    available = False
+    for part in parts:
+        for start, _end, purpose in _purposes(part):
+            if purpose == "collect":
+                return True
+            if purpose == "available" and not _AVAILABILITY_NOUN_RE.match(part, start):
+                available = True
+    return available and any(_PICKUP_CONTEXT_RE.search(part) for part in parts)
 
 
 _TIME = (

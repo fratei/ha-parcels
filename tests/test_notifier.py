@@ -563,6 +563,7 @@ class Env:
         when: datetime | None = None,
         name: str | None = None,
         order_numbers: tuple[str, ...] = (),
+        next_attempt: date | None = None,
     ) -> Parcel:
         """Add a parcel whose only event is its current status."""
         number = next(self._numbers)
@@ -594,6 +595,7 @@ class Env:
                     status=status,
                     eta=eta,
                     force=True,
+                    next_attempt=next_attempt,
                 )
             ],
             private=private,
@@ -617,6 +619,7 @@ class Env:
         next_attempt: date | None = None,
         left_at: LeftAt | None = None,
         label: str = "",
+        available_from: date | None = None,
     ) -> None:
         """Add an event to a parcel and tell the notifier.
 
@@ -655,6 +658,7 @@ class Env:
                 collect_by=collect_by,
                 next_attempt=next_attempt,
                 left_at=left_at,
+                available_from=available_from,
             )
         )
         parcel.touch(moment)
@@ -4841,6 +4845,212 @@ async def test_a_missed_delivery_that_is_first_news_joins_the_day(
     assert tag_of(old) not in str(env.notifier.diagnostics())
 
 
+async def test_a_missed_delivery_to_collect_later_says_from_when(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """CTT's missed delivery that can be collected only from tomorrow says so,
+    on the phones and in the persistent notification.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    parcel = env.parcel(eta=on(), merchant=None, carrier="ctt")
+    await env.start()
+    await env.goto(at(8))
+    iphone.take()
+
+    await env.goto(at(14, 9))
+    env.change(
+        parcel,
+        S.ATTEMPTED,
+        sent=at(14, 9),
+        pickup_point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+        collect_by=DAY + timedelta(days=10),
+        available_from=NEXT_DAY,
+        label="ctt.pt",
+    )
+    await env.settle()
+    missed = (
+        f"Missed{SEP}reported 14:09{SEP}taken to Loja CTT Avenidas Novas"
+        f"{SEP}from tomorrow{SEP}collect by Sun 28"
+    )
+    assert summary(ipad.take()) == [(tag_of(parcel), missed)]
+    assert summary(iphone.take()) == [(tag_of(parcel), missed)]
+    listed = str(persistent(hass))
+    assert (
+        "Delivery attempted, reported 14:09, taken to Loja CTT Avenidas Novas,"
+        " Rua Exemplo 1, from tomorrow, collect by Sun 28 Jun"
+    ) in listed
+
+
+def as_on_an_ipad(told: dict[str, Any], parcel: Parcel) -> dict[str, Any]:
+    """Return an iPad's notification of a parcel as an iPhone gets it."""
+    return told | {"data": told["data"] | {"tag": news_tag(parcel)}}
+
+
+@pytest.mark.parametrize("news", ["first news", "expected today"])
+async def test_a_missed_delivery_moved_to_another_day_reaches_every_phone(
+    env: Env, hass: HomeAssistant, news: str
+) -> None:
+    """A missed delivery that moves the parcel to another day reaches every phone.
+
+    As a parcel's first news, with a next attempt tomorrow, or of one that
+    was expected today and missed before the start time. An iPhone without
+    an activity for it gets the notification iPads get, with the same text
+    and sound, on the parcel's news tag; every phone once.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    if news == "first news":
+        await env.start()
+        await env.goto(at(14, 10))
+        parcel = env.parcel(
+            S.ATTEMPTED,
+            on(NEXT_DAY),
+            when=at(14, 7),
+            merchant=None,
+            carrier="ctt",
+            next_attempt=NEXT_DAY,
+        )
+        env.changed()
+        await env.settle()
+        missed = f"Missed{SEP}reported 14:07{SEP}next attempt tomorrow"
+    else:
+        parcel = env.parcel(eta=on(), merchant=None, carrier="ctt")
+        await env.start()
+        env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+        await env.settle()
+        await env.goto(at(7, 30))
+        env.change(parcel, S.ATTEMPTED, eta=on(NEXT_DAY))
+        await env.settle()
+        assert iphone.take() == ipad.take() == pixel.take() == []
+        await env.goto(at(8))
+        missed = f"Missed 07:30{SEP}Expected tomorrow"
+    [told] = ipad.take()
+    [android] = pixel.take()
+    assert summary([told]) == summary([android]) == [(tag_of(parcel), missed)]
+    assert quiet_keys(told["data"]) == quiet_keys(android["data"]) == set()
+    assert iphone.take() == [as_on_an_ipad(told, parcel)]
+    assert "CTT" in str(persistent(hass))
+
+    await env.goto(at(15))
+    env.changed()
+    await env.settle()
+    assert iphone.take() == ipad.take() == pixel.take() == []
+
+
+@pytest.mark.parametrize("day", ["tomorrow", "none"])
+async def test_last_nights_delivery_corrected_to_a_missed_one(
+    env: Env, day: str
+) -> None:
+    """A correction to a missed delivery replaces the delivery quietly.
+
+    iPads, Android phones and an iPhone without an activity for the parcel,
+    now expected tomorrow, get the same notification, quietly, in the
+    delivery's place. Without a new day the parcel is today's again, and
+    the iPhone starts its Live Activity, which iOS can't start quietly.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    await env.goto(at(23, 20))
+    env.change(parcel, S.DELIVERED, when=at(23, 20))
+    await env.settle()
+    for phone in (iphone, ipad, pixel):
+        phone.take()
+    await env.goto(at(8, 0, NEXT_DAY))
+    delivered = f"Delivered {CHECK} yesterday 23:20{SEP}DPD"
+    assert summary(iphone.take()) == [(news_tag(parcel), delivered)]
+    assert (
+        summary(ipad.take()) == summary(pixel.take()) == [(tag_of(parcel), delivered)]
+    )
+
+    await env.goto(at(9, 0, NEXT_DAY))
+    later = on(NEXT_DAY + timedelta(days=1)) if day == "tomorrow" else None
+    env.change(parcel, S.ATTEMPTED, eta=later)
+    await env.settle()
+    missed = f"Missed 09:00{SEP}Expected tomorrow" if later else "Missed 09:00"
+    [told] = ipad.take()
+    [android] = pixel.take()
+    assert (
+        summary([told]) == summary([android]) == [(tag_of(parcel), f"{missed}{SEP}DPD")]
+    )
+    assert told["data"]["push"] == {"interruption-level": "passive"}
+    assert android["data"]["alert_once"] is True
+    if later:
+        assert iphone.take() == [as_on_an_ipad(told, parcel)]
+    else:
+        assert iphone.take() == [
+            activity(
+                tag_of(parcel), "Zalando", f"{missed}{SEP}DPD", "Missed", 3, ALERT, 0.6
+            ),
+            end(news_tag(parcel)),
+        ]
+
+
+async def test_news_after_an_activity_ended_as_its_parcel_moved(env: Env) -> None:
+    """Once a parcel's activity ended as it moved to tomorrow, news comes as on an iPad."""
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="dpd")
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, eta=on(NEXT_DAY))
+    await env.settle()
+    await env.goto(at(9, 31))
+    assert iphone.take()[-1] == end(tag_of(parcel))
+    assert ipad.take() == []
+
+    await env.goto(at(12))
+    env.change(parcel, S.EXCEPTION, eta=on(NEXT_DAY))
+    await env.settle()
+    [told] = ipad.take()
+    assert summary([told]) == [
+        (tag_of(parcel), f"Delivery problem{SEP}Expected tomorrow{SEP}DPD")
+    ]
+    assert iphone.take() == [as_on_an_ipad(told, parcel)]
+
+
+async def test_a_parcel_moved_off_a_shared_activity_comes_as_on_an_ipad(
+    env: Env,
+) -> None:
+    """A shared activity doesn't show a parcel moved to another day.
+
+    Its missed delivery comes to the iPhone as on an iPad, and the shared
+    activity loses it silently: one alert, as on the iPad.
+    """
+    iphone = env.phone("Alex iPhone", ALEX)
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    env.hub(**{CONF_COLLAPSE_THRESHOLD: 1})
+    parcel = env.parcel(eta=on(), merchant="Decathlon", carrier="ctt")
+    env.parcel(eta=on(), merchant="Zalando", carrier="ctt")
+    await env.start()
+    await env.goto(at(8))
+    assert [payload["data"]["tag"] for payload in iphone.take()] == [COMBINED]
+
+    await env.goto(at(12, 30))
+    env.change(parcel, S.ATTEMPTED, eta=on(NEXT_DAY))
+    await env.settle()
+    [told] = ipad.take()
+    assert summary([told]) == [
+        (tag_of(parcel), f"Missed 12:30{SEP}Expected tomorrow{SEP}CTT")
+    ]
+    told_iphone, update = iphone.take()
+    assert told_iphone == as_on_an_ipad(told, parcel)
+    assert update["data"]["tag"] == COMBINED
+    assert update["data"]["silent"] is True
+    assert update["message"].startswith("0 of 1 delivered")
+
+    env.changed()
+    await env.settle()
+    assert iphone.take() == ipad.take() == []
+
+
 @pytest.mark.parametrize(
     ("details", "message", "listed"),
     [
@@ -7277,7 +7487,9 @@ async def test_news_of_a_moved_parcel_reaches_an_iphone_that_sends_no_token(
 ) -> None:
     """Without the activity's token, a parcel missed and moved to tomorrow says so.
 
-    As for a parcel still expected today, also with a combined activity.
+    As for a parcel still expected today, once its own activity's token
+    didn't come. A shared activity doesn't show a parcel moved to another
+    day, so its news comes at once, as on an iPad.
     """
     env.auto_token = False
     phone = env.phone("Alex iPhone", ALEX)
@@ -7291,12 +7503,13 @@ async def test_news_of_a_moved_parcel_reaches_an_iphone_that_sends_no_token(
     await env.goto(at(8, 2))
     env.change(parcel, S.ATTEMPTED, eta=on(DAY + timedelta(days=1)))
     await env.settle()
-    assert phone.take() == []
-
-    await env.goto(at(8, 6))
-    assert summary(phone.take()) == [
-        (news_tag(parcel), f"Missed 08:02{SEP}Expected tomorrow{SEP}CTT")
-    ]
+    missed = [(news_tag(parcel), f"Missed 08:02{SEP}Expected tomorrow{SEP}CTT")]
+    if threshold == 1:
+        assert summary(phone.take()) == missed
+    else:
+        assert phone.take() == []
+        await env.goto(at(8, 6))
+        assert summary(phone.take()) == missed
     await env.goto(at(8, 10))
     assert phone.take() == []
 

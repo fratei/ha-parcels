@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState, HomeAssistant, ServiceCall
 from homeassistant.helpers import condition as condition_helper
 from homeassistant.helpers.trigger import async_validate_trigger_config
 from homeassistant.setup import async_setup_component
@@ -34,6 +35,7 @@ NOW = "2026-12-10 10:00:00+00:00"
 TODAY = date(2026, 12, 10)
 SHOP = "Loja Exemplo"
 NUMBER = "RR482915732PT"
+POINT = "Loja CTT Avenidas Novas"
 OTHER = "RR123456785PT"
 ALEX = "person.alex"
 SAM = "person.sam"
@@ -503,7 +505,7 @@ async def test_ready_for_pickup_waits_for_the_day_it_can_be_collected(
     """CTT's missed delivery, collectable "a partir de amanhã": a problem
     now, ready for pickup tomorrow at the start time (08:00), once, also
     after a reload. The ready notice for the same point then isn't news
-    again.
+    again. The waiting for pickup condition holds from that day on.
     """
     await automation(hass, "ready_for_pickup", "needs_attention")
     read(engine, "msg:a#0", 5)
@@ -520,7 +522,9 @@ async def test_ready_for_pickup_waits_for_the_day_it_can_be_collected(
     assert [run["platform"] for run in runs(service_calls)] == [
         "parcels.needs_attention"
     ]
-    assert await checked(hass, "waiting_for_pickup") is True
+    assert await checked(hass, "waiting_for_pickup") is False
+    freezer.move_to("2026-12-10 23:59:00+00:00")
+    assert await checked(hass, "waiting_for_pickup") is False
     hub = hass.config_entries.async_entries(DOMAIN)[0]
     assert await hass.config_entries.async_reload(hub.entry_id)
     await hass.async_block_till_done()
@@ -531,6 +535,7 @@ async def test_ready_for_pickup_waits_for_the_day_it_can_be_collected(
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert len(runs(service_calls)) == 1
+    assert await checked(hass, "waiting_for_pickup") is True
 
     freezer.move_to("2026-12-11 08:00:01+00:00")
     async_fire_time_changed(hass)
@@ -550,6 +555,45 @@ async def test_ready_for_pickup_waits_for_the_day_it_can_be_collected(
     )
     await hass.async_block_till_done()
     assert len(runs(service_calls)) == 2
+
+    freezer.move_to("2026-12-12 10:00:00+00:00")
+    assert await checked(hass, "waiting_for_pickup") is True
+
+
+async def test_a_missed_delivery_to_collect_later_waits_from_its_day(
+    hass: HomeAssistant, engine: ParcelsEngine, freezer: FrozenDateTimeFactory
+) -> None:
+    """Waiting for pickup holds for a missed delivery from the day it can be
+    collected, through the days after; without such a day, at once.
+    """
+    read(engine, "msg:a#0", 5)
+    read(
+        engine,
+        "msg:a-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas",
+        available_from=TODAY + timedelta(days=2),
+    )
+    assert await checked(hass, "waiting_for_pickup") is False
+    freezer.move_to("2026-12-11 10:00:00+00:00")
+    assert await checked(hass, "waiting_for_pickup") is False
+    freezer.move_to("2026-12-12 00:00:00+00:00")
+    assert await checked(hass, "waiting_for_pickup") is True
+    freezer.move_to("2026-12-13 10:00:00+00:00")
+    assert await checked(hass, "waiting_for_pickup") is True
+
+    read(engine, "msg:b#0", 5, merchant="Loja Dois", number="RR555555555PT")
+    read(
+        engine,
+        "msg:b-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        merchant="Loja Dois",
+        number="RR555555555PT",
+        point="Loja CTT Saldanha",
+    )
+    assert await checked(hass, "waiting_for_pickup", shop="Loja Dois") is True
 
 
 async def test_a_second_missed_delivery_taken_to_a_point_is_ready_for_pickup(
@@ -601,6 +645,160 @@ async def test_a_second_missed_delivery_taken_to_a_point_is_ready_for_pickup(
     )
     await hass.async_block_till_done()
     assert len(runs(service_calls)) == 1
+
+
+async def restart(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, down: str, up: str
+) -> ParcelsEngine:
+    """Stop Parcels at ``down`` and start it again at ``up``; return its engine."""
+    hub = hass.config_entries.async_entries(DOMAIN)[0]
+    freezer.move_to(down)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(hub.entry_id)
+    await hass.async_block_till_done()
+    freezer.move_to(up)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(hub.entry_id)
+    await hass.async_block_till_done()
+    engine = get_engine(hass)
+    assert engine is not None
+    return engine
+
+
+def missed_until_tomorrow(engine: ParcelsEngine) -> Parcel:
+    """Read CTT's missed delivery, collectable at its point from tomorrow."""
+    read(engine, "msg:a#0", 5)
+    return read(
+        engine,
+        "msg:a-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point=POINT,
+        available_from=TODAY + timedelta(days=1),
+    )
+
+
+async def test_a_day_to_collect_from_that_came_while_down_is_told_at_the_start(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Down at the start time it could be collected from, it's told as
+    Home Assistant starts at 08:30, once: CTT's ready notice at 09:00 isn't
+    news again, nor is a restart.
+    """
+    await automation(hass, "ready_for_pickup")
+    parcel = missed_until_tomorrow(engine)
+    await hass.async_block_till_done()
+    assert runs(service_calls) == []
+
+    engine = await restart(
+        hass, freezer, "2026-12-11 07:00:00+00:00", "2026-12-11 08:30:00+00:00"
+    )
+    assert [(run["parcel_id"], run["pickup_point"]) for run in runs(service_calls)] == [
+        (parcel.id, POINT)
+    ]
+
+    freezer.move_to("2026-12-11 09:00:00+00:00")
+    read(engine, "msg:a-ready#0", 0, MailKind.READY_FOR_PICKUP, point=POINT)
+    await hass.async_block_till_done()
+    await restart(
+        hass, freezer, "2026-12-11 09:10:00+00:00", "2026-12-11 09:20:00+00:00"
+    )
+    assert len(runs(service_calls)) == 1
+
+
+async def test_a_day_to_collect_from_waits_for_home_assistant_to_run(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Home Assistant itself starting at 08:30: told once it runs, when
+    automations listen, not while it starts.
+    """
+    await automation(hass, "ready_for_pickup")
+    missed_until_tomorrow(engine)
+    hass.set_state(CoreState.starting)
+    engine = await restart(
+        hass, freezer, "2026-12-11 07:00:00+00:00", "2026-12-11 08:30:00+00:00"
+    )
+    engine.async_changed()
+    await hass.async_block_till_done()
+    assert runs(service_calls) == []
+
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 1
+
+
+async def test_a_day_to_collect_from_told_isnt_told_again_after_a_restart(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Told at 08:00 as it came, a restart at 08:30 doesn't tell it again."""
+    await automation(hass, "ready_for_pickup")
+    missed_until_tomorrow(engine)
+    freezer.move_to("2026-12-11 08:00:01+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 1
+
+    await restart(
+        hass, freezer, "2026-12-11 08:20:00+00:00", "2026-12-11 08:30:00+00:00"
+    )
+    assert len(runs(service_calls)) == 1
+
+
+async def test_a_restart_before_the_day_tells_it_at_the_start_time(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Down overnight, up at 07:00: told at 08:00, once."""
+    await automation(hass, "ready_for_pickup")
+    missed_until_tomorrow(engine)
+    await restart(
+        hass, freezer, "2026-12-10 22:00:00+00:00", "2026-12-11 07:00:00+00:00"
+    )
+    assert runs(service_calls) == []
+    freezer.move_to("2026-12-11 08:00:01+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    freezer.move_to("2026-12-11 12:00:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(runs(service_calls)) == 1
+
+
+async def test_a_day_to_collect_from_a_day_late_is_quiet_but_the_ready_notice_isnt(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    service_calls: list[ServiceCall],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Up again more than a day after it could be collected from: not told,
+    as news that old isn't; CTT's ready notice for the point then is.
+    """
+    await automation(hass, "ready_for_pickup")
+    parcel = missed_until_tomorrow(engine)
+    engine = await restart(
+        hass, freezer, "2026-12-11 07:00:00+00:00", "2026-12-12 09:00:00+00:00"
+    )
+    assert runs(service_calls) == []
+
+    read(engine, "msg:a-ready#0", 0, MailKind.READY_FOR_PICKUP, point=POINT)
+    await hass.async_block_till_done()
+    assert [(run["parcel_id"], run["status"]) for run in runs(service_calls)] == [
+        (parcel.id, "ready_for_pickup")
+    ]
 
 
 async def test_the_ready_notice_comes_before_the_day(

@@ -28,7 +28,7 @@ from pytest_homeassistant.common import async_fire_time_changed, async_mock_serv
 
 from custom_components.parcels.const import MailKind
 from custom_components.parcels.dedup import apply_contribution
-from custom_components.parcels.engine import ParcelsEngine
+from custom_components.parcels.engine import ParcelsEngine, get_engine
 from custom_components.parcels.models import Parcel
 from custom_components.parcels.parsers.base import Eta
 
@@ -138,6 +138,7 @@ def read(
     *,
     point: str | None = None,
     collect_by: date | None = None,
+    available_from: date | None = None,
     **details: Any,
 ) -> Parcel:
     """Read an e-mail sent ``hours`` ago about a parcel; return the parcel."""
@@ -150,8 +151,10 @@ def read(
     mail = contribution(
         origin_id, kind=kind, time=now - timedelta(hours=hours), **details
     )
-    if collect_by is not None:
-        event = dataclasses.replace(mail.events[0], collect_by=collect_by)
+    if collect_by is not None or available_from is not None:
+        event = dataclasses.replace(
+            mail.events[0], collect_by=collect_by, available_from=available_from
+        )
         mail = dataclasses.replace(mail, events=[event])
     if point is not None:
         mail = dataclasses.replace(
@@ -770,3 +773,137 @@ async def test_leaving_home_with_nothing_waiting_says_nothing(
     hass.states.async_set(ALEX, "Work")
     await hass.async_block_till_done()
     assert written == []
+
+
+async def test_leaving_home_waits_for_the_day_it_can_be_collected(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    written: list[ServiceCall],
+) -> None:
+    """CTT's missed delivery can be collected only from tomorrow ("a partir
+    de amanhã"): leaving home on the day of the miss reminds of nothing, nor
+    counts a private one like it next to a parcel that waits; the next day,
+    both are reminded.
+    """
+    hass.states.async_set(ALEX, "home")
+    await use(hass, ("away_pickup_reminder", {"person": ALEX, "phones": [PHONE]}))
+    tomorrow = TODAY + timedelta(days=1)
+    read(engine, "msg:a#0", 5, eta=Eta(TODAY, TODAY))
+    read(
+        engine,
+        "msg:a-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+        available_from=tomorrow,
+    )
+    await hass.async_block_till_done()
+
+    hass.states.async_set(ALEX, "not_home")
+    await hass.async_block_till_done()
+    assert written == []
+
+    hass.states.async_set(ALEX, "home")
+    secret(engine, "msg:b#0", 5)
+    secret(
+        engine,
+        "msg:b-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Saldanha",
+        available_from=tomorrow,
+    )
+    read(engine, "msg:c#0", 5, merchant="Other Shop", number="RR555555555PT")
+    read(
+        engine,
+        "msg:c-ready#0",
+        1,
+        MailKind.READY_FOR_PICKUP,
+        merchant="Other Shop",
+        number="RR555555555PT",
+        point="Cacifo Locky Exemplo",
+        collect_by=TODAY + timedelta(days=3),
+    )
+    await hass.async_block_till_done()
+    hass.states.async_set(ALEX, "not_home")
+    await hass.async_block_till_done()
+    assert said(written) == [
+        "Waiting for pickup: Other Shop at Cacifo Locky Exemplo, until Sun 13 Dec."
+    ]
+
+    freezer.move_to("2026-12-11 09:30:00+00:00")
+    hass.states.async_set(ALEX, "home")
+    await hass.async_block_till_done()
+    hass.states.async_set(ALEX, "not_home")
+    await hass.async_block_till_done()
+    assert said(written)[1:] == [
+        "Waiting for pickup: Loja Exemplo at Loja CTT Avenidas Novas, until Fri 18"
+        " Dec (typical); Other Shop at Cacifo Locky Exemplo, until Sun 13 Dec;"
+        " 1 private parcel."
+    ]
+    assert_nothing_private(written)
+
+
+async def test_a_day_to_collect_from_passed_while_down_is_said_at_the_start(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    spoken: list[ServiceCall],
+    written: list[ServiceCall],
+) -> None:
+    """Home Assistant was down at the start time of the day CTT's missed
+    delivery could be collected from: the pickup blueprint says it's ready
+    as Parcels starts again at 08:30, once, and not again with CTT's ready
+    notice for the point.
+    """
+    await use(
+        hass,
+        (
+            "pickup_and_delivery_day",
+            {"tts_engine": ENGINE, "speakers": SPEAKERS, "phones": [PHONE]},
+        ),
+    )
+    read(engine, "msg:a#0", 5)
+    read(
+        engine,
+        "msg:a-missed#0",
+        1,
+        MailKind.ATTEMPTED,
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+        available_from=TODAY + timedelta(days=1),
+    )
+    await hass.async_block_till_done()
+    assert written == spoken == []
+
+    hub = hass.config_entries.async_entries("parcels")[0]
+    freezer.move_to("2026-12-11 07:00:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(hub.entry_id)
+    await hass.async_block_till_done()
+    freezer.move_to("2026-12-11 08:30:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(hub.entry_id)
+    await hass.async_block_till_done()
+    ready = [
+        "Ready for pickup: Loja Exemplo at Loja CTT Avenidas Novas, until Friday"
+        " 18 December (typical)."
+    ]
+    assert said(written) == said(spoken) == ready
+
+    freezer.move_to("2026-12-11 09:00:00+00:00")
+    engine = get_engine(hass)
+    assert engine is not None
+    read(
+        engine,
+        "msg:a-ready#0",
+        0,
+        MailKind.READY_FOR_PICKUP,
+        point="Loja CTT Avenidas Novas, Rua Exemplo 1",
+    )
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert said(written) == ready

@@ -6,7 +6,8 @@ parcel it's about holds, among the parcels that aren't archived:
 
 - ``expected_today``: the parcel counts today as the "Arriving today"
   sensor counts it;
-- ``waiting_for_pickup``: it waits at a pickup point;
+- ``waiting_for_pickup``: it waits at a pickup point, from the day it can
+  be collected;
 - ``customs_to_pay``: customs hold it until something is paid.
 
 Their options are the triggers' (see :mod:`.matching`). Without the hub
@@ -34,6 +35,7 @@ from .customs import asks_payment
 from .engine import get_engine
 from .matching import ParcelFilter, filter_options_schema
 from .models import ParcelState, one_day
+from .pickups import collectable
 
 CONDITION_EXPECTED_TODAY: Final = "expected_today"
 CONDITION_WAITING_FOR_PICKUP: Final = "waiting_for_pickup"
@@ -81,7 +83,9 @@ def _expected_today(state: ParcelState, today: date) -> bool:
 
 
 def _waiting_for_pickup(state: ParcelState, today: date) -> bool:
-    return summary.ready_for_pickup(state)
+    # As the Ready for pickup sensor counts it, once it can be collected: a
+    # missed delivery's notice may say only from tomorrow.
+    return collectable(state, today)
 
 
 def _customs_to_pay(state: ParcelState, today: date) -> bool:
@@ -95,7 +99,7 @@ class ExpectedTodayCondition(_ParcelCondition):
 
 
 class WaitingForPickupCondition(_ParcelCondition):
-    """A parcel waits at a pickup point."""
+    """A parcel waits at a pickup point, from the day it can be collected."""
 
     _holds = staticmethod(_waiting_for_pickup)
 

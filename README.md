@@ -1670,6 +1670,14 @@ How they behave:
   [How the day is counted](#how-the-day-is-counted)); so does a package's own
   activity. Return pickups count, and the text counts them: "2 of 3
   delivered · 1 return pickup · next: Amazon via DPD 13–14h".
+- A parcel moved to a later day says so on its activity, which ends 30
+  minutes later. Its news after that comes to the iPhone as a notification,
+  as on an iPad, with the same text and sound, once; so does the news of a
+  parcel that joins the day already expected on a later day, such as a
+  missed delivery that is its first news, with a next attempt tomorrow
+  ("Missed 14:07 · next attempt tomorrow"). A shared activity doesn't count
+  a parcel expected on a later day: its news comes the same way, and the
+  shared activity loses it silently.
 - The icon and the progress bar take the color of the status: blue on the
   way, orange out for delivery, green delivered, purple ready for pickup,
   red for a failed attempt or a problem, and pink for a return pickup. The
@@ -1700,7 +1708,10 @@ How they behave:
   "Ready at Locker 12 · collect by Wed 24", with the pickup point's name up to
   its first comma. A missed delivery says when and what next: "Missed 11:20 ·
   next attempt Mon 22", or "Missed 11:20 · taken to Shop 7 · collect by Thu
-  25" when the carrier took it to a pickup point. When the e-mail doesn't say
+  25" when the carrier took it to a pickup point, with "from tomorrow" before
+  the last day when its notice says it can be collected only from then, as
+  CTT's "a partir de amanhã"; so does the persistent notification. When the
+  e-mail doesn't say
   when the carrier came, the time is the e-mail's, and says so: "Missed ·
   reported 11:50". A delivered parcel says where it was left when the carrier
   said so: "Delivered ✓ 10:25 · with a neighbour". iPad and Android
@@ -2064,13 +2075,19 @@ still holds goes, also what they held before midnight: a parcel that went
 out for delivery and was delivered during them gets one notification, that
 it was delivered, on iPhones too, as no Live Activity shows it. They release
 it once, as they end: last night's delivery e-mail read after that reaches
-no phone, and the Parcels page shows it. A correction that morning of a
-delivery they released reaches no phone when it moves the parcel to another
-day, or makes it a missed delivery without a new day; one that brings it
-back to today replaces it quietly on iPads and
-Android phones, and on an iPhone the parcel's Live Activity takes its
-place. Live Activities keep their own start and cut-off times, and the persistent notification in Home Assistant doesn't
-wait. The heads-up time must be outside quiet hours.
+no phone, and the Parcels page shows it. A missed delivery during them,
+since the last cut-off, reaches every phone once they end and the day has
+started, also when the parcel is then expected another day. A
+correction that morning of a delivery they released, by **Undo** or by the
+carrier, reaches no phone when it takes the parcel back to in transit on
+another day. One that makes it a missed delivery with a new day replaces it
+quietly on every phone, iPhones included. One that brings it back to today,
+or makes it a missed delivery without a new day, replaces it quietly on
+iPads and Android phones, and on an iPhone the parcel's Live Activity takes
+its place, with the alert every start has, as iOS can't start one quietly.
+Live Activities keep their own start and cut-off times, and the persistent
+notification in Home Assistant doesn't wait. The heads-up time must be
+outside quiet hours.
 
 **One alert as they end.** In the first 2 minutes after quiet hours end, the
 first of what they held alerts each phone, and the rest comes quietly,
@@ -2420,8 +2437,14 @@ as not for this home has no return window.
 A parcel waits at a pickup point when it's ready for pickup, or when, after
 a missed delivery, the carrier took it to a point it names, with no next
 attempt. On the Parcels page and its cards, such a missed delivery shows as
-a pickup, in the pickup colour: "Waiting for pickup at Loja CTT Exemplo ·
-after a missed delivery". Its last day to collect it is the day the
+a pickup, in the pickup colour: "Waiting for pickup at Loja CTT Exemplo",
+and its details add "after a missed delivery". When its notice says it can
+be collected only from a later day, as CTT's "a partir de amanhã", the
+details also say "from tomorrow" until then, and so do its notifications,
+Assist and `parcels.get_deliveries`; **Parcel ready for pickup** fires that
+day, and the **Parcel waiting for pickup** condition holds from then (see
+[Automations](#automations)). The sensors, the calendar, the week and the
+cards count it as waiting at once. Its last day to collect it is the day the
 carrier's e-mail gives.
 Without one, Parcels takes the carrier's typical time for that kind of
 point, counted from the day the parcel became ready, or, when its news gave
@@ -2647,7 +2670,12 @@ parcels. `private_parcels` counts the private parcels, and
 after a missed delivery the carrier took to a point, is of kind
 `ready_for_pickup`, with its `pickup_point` and its last day to collect it,
 `collect_by`, the e-mail's or with `collect_by_typical` the typical one (see
-[Pickups](#pickups)). With `tts_engine`, the text-to-speech engine that will
+[Pickups](#pickups)), and `available_from`, the day it can be collected
+from while that's later than today, as when a missed delivery's notice
+says "a partir de amanhã", else `null`; `speech` then says so, as "(from
+tomorrow)" or "(from Thursday)". `private_pickups_later` counts the private
+parcels waiting for pickup that can be collected only from a later day,
+which `private_by_kind` counts too. With `tts_engine`, the text-to-speech engine that will
 speak `speech`, `voice_language` is that engine's own code for the language,
 which `tts.speak` needs: `pt-PT` on Home Assistant Cloud, `pt_PT` on Piper,
 `pt` on Google Translate, as Home Assistant matches languages for Assist,
@@ -3185,13 +3213,15 @@ both a problem (**Parcel needs attention**) and **Parcel ready for
 pickup**. A delivery day change held back by the 10 minutes is lost if the
 Parcels hub reloads meanwhile, as turning on a card sensor does: the next
 change is told. A pickup that waits for the day it can be collected from
-is told that day also after a reload or a restart, unless Home Assistant
-was down when its moment came.
+is told that day also after a reload or a restart; if Home Assistant was
+down when its moment came, it's told once Home Assistant runs again, while
+less than a day late, and otherwise with the carrier's next ready notice
+for it.
 
 | Condition | True when |
 | --- | --- |
 | **Parcel expected today** (`parcels.expected_today`) | A parcel counts today, as the **Arriving today** sensor counts it. |
-| **Parcel waiting for pickup** (`parcels.waiting_for_pickup`) | A parcel waits at a pickup point, as the **Ready for pickup** sensor counts it: ready for pickup, or after a missed delivery taken to a point without a next attempt. |
+| **Parcel waiting for pickup** (`parcels.waiting_for_pickup`) | A parcel waits at a pickup point, as the **Ready for pickup** sensor counts it: ready for pickup, or after a missed delivery taken to a point without a next attempt, from the day it can be collected: a missed delivery whose notice says "a partir de amanhã" waits from tomorrow, the day **Parcel ready for pickup** fires. |
 | **Customs to pay** (`parcels.customs_to_pay`) | Customs hold a parcel until something is paid. |
 
 Each takes these options, all optional, and each takes several values:
@@ -3201,7 +3231,8 @@ Each takes these options, all optional, and each takes several values:
 - **Shops**: a shop's name or website ("amazon.es" and "www.amazon.es" are
   Amazon), whatever the case or accents, and in any script ("Озон"), as
   muting compares shops; on a marketplace, its seller too. A shop needs a
-  letter or a digit, and a private parcel never matches one.
+  name, not only "https://", "www" or punctuation, and a private parcel
+  never matches one.
 - **Carriers**: Parcels' carriers.
 - **Reasons**, for **Parcel needs attention** only.
 
@@ -3275,7 +3306,10 @@ numbers or codes.
   carrier took to a point, their phones say where and until when, as
   "Waiting for pickup: Zalando at Loja CTT Exemplo, until Fri 18 Dec
   (typical).", their private parcels counted. Their parcels are theirs and
-  those of no one.
+  those of no one. A missed delivery that can be collected only from a
+  later day, as CTT's "a partir de amanhã", waits from that day: leaving
+  home on the day of the miss doesn't send anyone to a counter that
+  doesn't have it yet.
 
   [![Open your Home Assistant instance and show the blueprint import dialog with this blueprint.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffratei%2Fha-parcels%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fparcels%2Faway_pickup_reminder.yaml)
 

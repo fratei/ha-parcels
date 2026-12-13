@@ -1408,7 +1408,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
     const delivered = deliveredFact(parcel, locale);
     const returnWindow = parcel.restricted ? null : parcel.return_window;
-    const nextAttempt = nextAttemptFact(parcel, this.snapshot?.settings.today ?? "", locale);
+    const today = this.snapshot?.settings.today ?? "";
+    const nextAttempt = nextAttemptFact(parcel, today, locale);
     const collectBy = collectByFact(parcel, locale);
     const etaSource = etaSourceLabel(parcel);
     const name = parcelAppName(parcel);
@@ -1418,7 +1419,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       ? html`<p class="hint" data-bring-id>${STRINGS.bringId}</p>`
       : nothing;
     return html`<dl class="facts">
-      ${row(STRINGS.status, statusFact(parcel, locale))}
+      ${row(STRINGS.status, statusFact(parcel, locale, today))}
       ${parcel.customs
         ? row(
             STRINGS.customs,

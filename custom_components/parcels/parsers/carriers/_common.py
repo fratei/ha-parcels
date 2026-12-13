@@ -2917,6 +2917,10 @@ class _Decision:
     # number the e-mail names is another parcel's, which the reading
     # leaves out. Empty: all of the e-mail's.
     numbers: frozenset[str] = frozenset()
+    # The kind is a carrier's status label's ("Estado: Em trânsito"), not a
+    # decisive headline's, as Paack's "Informação recebida" (see
+    # ``_weak_label_holds``).
+    labelled: bool = False
 
 
 def _progress_lines(doc: _Doc, matches: list[_KindMatch]) -> set[int]:
@@ -3316,9 +3320,9 @@ def _choose_kind(
     ``sentences`` are the body's matches on lines that read as sentences.
     """
 
-    def decided(match: _KindMatch, source: str) -> _Decision:
+    def decided(match: _KindMatch, source: str, *, labelled: bool = False) -> _Decision:
         line = doc.line_index(match.start) if source != "subject" else None
-        return _Decision(match.kind, source, line)
+        return _Decision(match.kind, source, line, labelled=labelled)
 
     if headlines := [m for m in subject_matches if m.decisive]:
         first = min(headlines, key=lambda m: (m.start, _RANK[m.kind]))
@@ -3334,7 +3338,7 @@ def _choose_kind(
         if subject_kind not in WEAK_KINDS:
             return _with_line(doc, _Decision(subject_kind, "subject"), body)
     if status := _status_match(doc, body):
-        return decided(status, "status")
+        return decided(status, "status", labelled=True)
     if subject_kind is not None:
         if found := _first_line_best(doc, sentences, strong_only=True):
             return decided(found, "body")
@@ -4821,7 +4825,8 @@ def _anchor_eta(
         line_start, line_end = doc.line(index)
         if _skip_eta_line(doc.folded[line_start:line_end]):
             continue
-        eta = parse_eta(doc.text[start:line_end], doc.date, doc.tz, doc.language)
+        stop = _own_words_end(doc, end, line_end)
+        eta = parse_eta(doc.text[start:stop], doc.date, doc.tz, doc.language)
         if eta is None and _label_only(doc, end, line_end):
             following = doc.next_line(index)
             if following is not None:
@@ -4844,6 +4849,32 @@ def _anchor_eta(
             if eta is not None:
                 return eta
     return None
+
+
+# A sentence that opens with "from" and its day, folded: it tells something
+# of its own from that day ("A partir de mañana, nuestro horario de
+# atención cambia").
+_FROM_SENTENCE_RE = re.compile(
+    r"[.!?][^\S\n]+(?:a partir d[eoa]s?|desde|from|starting(?: from| on)?|as of"
+    r"|ab|des|a compter d[eu]|a partire d(?:a|al|alla)|da|dal|dalla|vanaf"
+    r"|met ingang van)[^\S\n]+"
+)
+# How far after "from" its day is looked for.
+_FROM_DAY_CHARS = 30
+
+
+def _own_words_end(doc: _Doc, start: int, end: int) -> int:
+    """Return where the words after a delivery phrase that may date it end.
+
+    At ``end``, its line's end, or before a later sentence that opens with
+    "from" and a day ("Tu envío está en camino. A partir de mañana,
+    nuestro horario de atención cambia."), which isn't the parcel's.
+    """
+    for found in _FROM_SENTENCE_RE.finditer(doc.folded, start, end):
+        opening = doc.text[found.end() : min(end, found.end() + _FROM_DAY_CHARS)]
+        if parse_eta(opening, doc.date, doc.tz, doc.language) is not None:
+            return found.start() + 1
+    return end
 
 
 def _window(doc: _Doc) -> tuple[time | None, time | None] | None:
@@ -5779,6 +5810,32 @@ def _confidence(
     return None
 
 
+def _weak_label_holds(
+    doc: _Doc, decision: _Decision, body: list[_KindMatch], eta: Eta
+) -> bool:
+    """Return True when a carrier's status label keeps its weak kind for today.
+
+    "Estado: Em trânsito" with "Data prevista de entrega" on the e-mail's
+    own day is on its way, expected today. Only when nothing else in the
+    e-mail says it's out for delivery: no phrase of it in the subject or
+    the body, as a sentence ("…saiu hoje para entrega", "Your driver will
+    deliver your parcel today between 13:00 and 14:00") or another status
+    label (a history's newer "Out for delivery"), and no time window today.
+    A decisive headline, as Paack's "Informação recebida", isn't a status
+    label. In doubt, out for delivery: a Live Activity that comes early is
+    better than one missed.
+    """
+    return (
+        decision.labelled
+        and eta.window_start is None
+        and eta.window_end is None
+        and not any(
+            match.kind is MailKind.OUT_FOR_DELIVERY
+            for match in (*body, *_subject_matches(doc))
+        )
+    )
+
+
 def _code_confidence(doc: _Doc, numbers: list[_Number]) -> float:
     """Return the confidence of an e-mail that only gives a code."""
     if any(n.source != "link" for n in numbers):
@@ -5842,14 +5899,13 @@ def parse_with_spec(
     pickup_point: str | None = None
     if kind is not MailKind.CODE:
         eta = _eta(doc, kind, matches)
-        # On its way and expected today is out for delivery, unless the
-        # carrier's status label says it's on its way ("Estado: Em
-        # trânsito"): then it's that, expected today.
+        # On its way and expected today is out for delivery, unless only the
+        # carrier's status label says what it is ("Estado: Em trânsito").
         if (
             kind in WEAK_KINDS
             and eta is not None
             and eta.start == eta.end == doc.today
-            and decision.source != "status"
+            and not _weak_label_holds(doc, decision, matches, eta)
         ):
             kind = MailKind.OUT_FOR_DELIVERY
         event_time = _event_time(

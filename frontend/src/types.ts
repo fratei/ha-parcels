@@ -211,6 +211,11 @@ export interface Parcel {
    */
   waiting: boolean;
   /**
+   * The day it can be collected from ("YYYY-MM-DD") while it waits after a
+   * missed delivery whose notice said so, as "from tomorrow"; else null.
+   */
+  available_from: string | null;
+  /**
    * The last day to collect it at its pickup point ("YYYY-MM-DD"), while it
    * waits there or after a missed attempt; null when not known or restricted.
    */
