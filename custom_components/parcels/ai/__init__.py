@@ -5,7 +5,8 @@ Only an Ollama model on the Home Assistant host may read e-mail text
 untrusted input (``prompt``); its answer is treated as untrusted and only
 checked values are kept, with a confidence computed in code (``validate``).
 ``client`` runs the AI task through the Python API and keeps e-mail text
-and answers out of the log.
+and answers out of the log; it also translates trackers' texts
+(``translate`` in the integration).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from .client import (
     AITimeout,
     AIUnavailable,
     async_extract,
+    async_translate,
     install_log_filter,
 )
 from .safety import AICheck, async_check_ai_task
@@ -32,6 +34,7 @@ __all__ = [
     "Validation",
     "async_check_ai_task",
     "async_extract",
+    "async_translate",
     "install_log_filter",
     "validate_output",
 ]

@@ -1,0 +1,536 @@
+"""A number one parcel has as its tracking number and another as an order (#32).
+
+A shop's e-mail, or the local AI's reading of a carrier's, may give the
+carrier's tracking number as an order number. Made-up shops and numbers.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+import dataclasses
+from datetime import date
+import itertools
+from types import SimpleNamespace
+
+import pytest
+
+from custom_components.parcels.const import MailKind
+from custom_components.parcels.dedup import (
+    NUMBER_REPAIR_KEY,
+    REASON_SAME_NUMBER,
+    Contribution,
+    MergeSuggestion,
+    apply_contribution,
+    join_keys,
+    reconcile,
+    repair_store,
+    split_parcel,
+    tracking_format,
+)
+from custom_components.parcels.models import ParcelsData, Source
+from custom_components.parcels.parsers.base import Eta
+from custom_components.parcels.views import Viewer, suggestion_json
+
+from .factories import T0, at, contribution
+
+GLS_NUMBER = "12345678901"
+OTHER_GLS_NUMBER = "10987654321"
+SHOP_ORDER = "EX-1001"
+CTT_NUMBER = "RR123456785PT"
+# No carrier's format: only the user can tell it's the same parcel.
+LOOSE_NUMBER = "KX20481632"
+TOMORROW = Eta(start=date(2026, 11, 5), end=date(2026, 11, 5))
+
+
+def shop_shipped(**kwargs: object) -> Contribution:
+    """The shop's e-mail: shipped with GLS, with the tracking number."""
+    values: dict[str, object] = {
+        "time": T0,
+        "carrier": "gls",
+        "number": GLS_NUMBER,
+        "merchant": "Exemplo Store",
+        "orders": (SHOP_ORDER,),
+        "source": Source.AI,
+        "label": "exemplostore.com",
+    }
+    values.update(kwargs)
+    return contribution("msg:shop#0", **values)  # type: ignore[arg-type]
+
+
+def carrier_news(
+    name: str = "gls", *, hours: float = 72, **kwargs: object
+) -> Contribution:
+    """The local AI's reading of a carrier's e-mail: the number as an order."""
+    values: dict[str, object] = {
+        "kind": MailKind.IN_TRANSIT,
+        "carrier": "gls",
+        "merchant": "Exemplostore.com",
+        "orders": (GLS_NUMBER,),
+        "eta": TOMORROW,
+        "source": Source.AI,
+        "label": "gls-portugal.com",
+    }
+    values.update(kwargs)
+    return contribution(f"msg:{name}#0", time=at(hours=hours), **values)  # type: ignore[arg-type]
+
+
+def one_parcel(data: ParcelsData) -> None:
+    """Assert the e-mails made one parcel, with the carrier's number."""
+    ((parcel_id, parcel),) = data.parcels.items()
+    assert parcel.id == parcel_id
+    assert parcel.auto_merged is None
+    state = parcel.state
+    assert state.tracking_number == GLS_NUMBER
+    assert state.carrier == "gls"
+    assert state.eta == TOMORROW
+
+
+def test_the_carrier_s_news_joins_the_shop_s_parcel() -> None:
+    """The shop's parcel first: the carrier's news, its number as an order,
+    joins it as by its tracking number, not as a guess."""
+    data = ParcelsData()
+    shop = apply_contribution(data, shop_shipped(), T0)
+
+    applied = apply_contribution(data, carrier_news(), at(hours=72))
+
+    assert applied.parcel_id == shop.parcel_id
+    assert applied.auto_merged is None
+    one_parcel(data)
+    assert not reconcile(data, at(hours=73)).suggestions
+
+
+def test_the_shop_s_news_joins_the_carrier_s_parcel() -> None:
+    """The other order of arrival makes the same parcel."""
+    data = ParcelsData()
+    carrier = apply_contribution(data, carrier_news(hours=0), T0)
+
+    applied = apply_contribution(data, shop_shipped(time=at(hours=1)), at(hours=1))
+
+    assert applied.parcel_id == carrier.parcel_id
+    one_parcel(data)
+
+
+def made_apart(data: ParcelsData, *items: Contribution) -> list[str]:
+    """Give each e-mail a parcel of its own, as earlier releases did."""
+    ids: list[str] = []
+    for item in items:
+        alone = ParcelsData()
+        parcel_id = apply_contribution(alone, item, item.origin.time).parcel_id
+        assert parcel_id is not None
+        data.parcels[parcel_id] = alone.parcels[parcel_id]
+        ids.append(parcel_id)
+    return ids
+
+
+@pytest.mark.parametrize("shop_first", [True, False])
+def test_reconcile_joins_a_pair_made_apart(shop_first: bool) -> None:
+    """A pair an earlier release left apart joins, the younger parcel into
+    the older, and the next reconcile finds nothing more to do."""
+    data = ParcelsData()
+    items = (
+        (shop_shipped(), carrier_news())
+        if shop_first
+        else (carrier_news(hours=0), shop_shipped(time=at(hours=1)))
+    )
+    older, younger = made_apart(data, *items)
+
+    result = reconcile(data, at(hours=73))
+
+    assert result.removed == {younger}
+    assert list(data.parcels) == [older]
+    one_parcel(data)
+    assert not reconcile(data, at(hours=74)).removed
+
+
+def test_the_repair_joins_old_pairs_once() -> None:
+    """Version 8's repair joins pairs of any age, as the e-mails would join
+    now, counts them for the diagnostics, and finds nothing the next time."""
+    data = ParcelsData()
+    made_apart(data, shop_shipped(), carrier_news())
+    # Months ago: too old for reconciling.
+    for parcel in data.parcels.values():
+        for origin in parcel.origins.values():
+            origin.time = origin.time.replace(year=2025)
+        for event in parcel.events:
+            event.time = event.time.replace(year=2025)
+        parcel.touch(at(days=200))
+
+    repair_store(data, at(days=200), since=6)
+
+    assert data.engine[NUMBER_REPAIR_KEY] == {"parcels": 1}
+    assert len(data.parcels) == 1
+    repair_store(data, at(days=201), since=7)
+    assert data.engine[NUMBER_REPAIR_KEY] == {"parcels": 0}
+    assert len(data.parcels) == 1
+
+
+@pytest.mark.parametrize(
+    "news",
+    [
+        # Another carrier's.
+        {"carrier": "dpd"},
+        # The shop's own reference, not the number.
+        {"orders": (), "reference": "EX-2002"},
+        # Another tracking number of its own.
+        {"orders": (GLS_NUMBER,), "number": OTHER_GLS_NUMBER},
+        # Another order besides.
+        {"orders": (GLS_NUMBER, "EX-3003"), "merchant": "Exemplo Store"},
+    ],
+    ids=["other carrier", "other reference", "other number", "other order"],
+)
+def test_nothing_else_may_tell_them_apart(news: dict[str, object]) -> None:
+    """The same number joins nothing when anything else says they differ,
+    neither as the e-mails come nor in the repair."""
+    data = ParcelsData()
+    apply_contribution(data, shop_shipped(), T0)
+    apply_contribution(data, carrier_news(**news), at(hours=72))
+    assert len(data.parcels) == 2
+
+    result = reconcile(data, at(hours=73))
+    repair_store(data, at(hours=74), since=6)
+
+    assert len(data.parcels) == 2
+    assert not result.suggestions
+    assert data.engine[NUMBER_REPAIR_KEY] == {"parcels": 0}
+
+
+def test_a_reference_joins_as_an_order_does() -> None:
+    """A shop's reference for the shipment that is the carrier's number."""
+    data = ParcelsData()
+    apply_contribution(data, shop_shipped(), T0)
+
+    apply_contribution(
+        data, carrier_news(orders=(), reference=GLS_NUMBER), at(hours=72)
+    )
+
+    one_parcel(data)
+
+
+def test_a_number_in_no_carrier_s_format_is_suggested() -> None:
+    """Only the user can say whether a number without a carrier's format is
+    the same parcel's: suggested, and accepted, one parcel."""
+    data = ParcelsData()
+    tracked = apply_contribution(
+        data, shop_shipped(carrier=None, number=LOOSE_NUMBER), T0
+    ).parcel_id
+    ordered = apply_contribution(
+        data, carrier_news(carrier=None, orders=(LOOSE_NUMBER,)), at(hours=72)
+    ).parcel_id
+    assert tracked != ordered
+
+    (suggestion,) = reconcile(data, at(hours=73)).suggestions
+
+    assert suggestion.reason == REASON_SAME_NUMBER
+    assert (suggestion.parcel_id, suggestion.candidates) == (tracked, (ordered,))
+    assert not tracking_format(LOOSE_NUMBER, None)
+    assert tracking_format(GLS_NUMBER, "gls")
+    assert tracking_format(CTT_NUMBER, None)
+
+
+def test_split_keeps_them_apart() -> None:
+    """Joined as by a key, they can still be split, and stay apart: read
+    again, and with more e-mails giving the number as an order."""
+    data = ParcelsData()
+    shop = apply_contribution(data, shop_shipped(), T0).parcel_id
+    news = carrier_news()
+    apply_contribution(data, news, at(hours=72))
+    assert shop is not None
+
+    new = split_parcel(data, shop, [news.origin.id], at(hours=73))
+    apply_contribution(data, carrier_news(), at(hours=74))
+    again = apply_contribution(data, carrier_news("gls2", hours=75), at(hours=75))
+    reconcile(data, at(hours=76))
+
+    assert set(data.parcels) == {shop, new.id}
+    assert again.parcel_id == new.id
+    assert not data.parcels[shop].auto_merged
+
+
+def test_the_number_is_a_join_key_of_the_parcel_with_it_as_an_order() -> None:
+    """So nobody may give a parcel the number of someone else's private
+    parcel that has it as an order (see services.key_check)."""
+    data = ParcelsData()
+    parcel_id = apply_contribution(data, carrier_news(hours=0), T0).parcel_id
+    assert parcel_id is not None
+
+    assert ("number", GLS_NUMBER) in join_keys(data.parcels[parcel_id])
+
+
+JJD_NUMBER = "JJD000390001234567890"
+
+
+def typed(number: str, carrier: str | None) -> Contribution:
+    """A parcel the user adds by hand, with the number and carrier typed."""
+    item = contribution(
+        "man:p_typed",
+        time=at(hours=1),
+        carrier=carrier,
+        number=number,
+        merchant="Exemplo Store",
+        source=Source.MANUAL,
+    )
+    item.origin.message = None
+    item.origin.confirmed = True
+    return item
+
+
+@pytest.mark.parametrize(
+    ("carrier", "joins"),
+    [("dhl", True), ("other", False), (None, False)],
+    ids=["dhl", "other", "none"],
+)
+def test_a_typed_number_joins_only_in_its_carrier_s_format(
+    carrier: str | None, joins: bool
+) -> None:
+    """A typed number joins the parcel of a shop's e-mail that gives it as its
+    order in the carrier's format; with "Other", only in a format whose check
+    digit proves it. Otherwise the user says (#32)."""
+    data = ParcelsData()
+    shop = apply_contribution(
+        data,
+        contribution(
+            "msg:shop#0", time=T0, merchant="Exemplo Store", orders=(JJD_NUMBER,)
+        ),
+        T0,
+    ).parcel_id
+
+    applied = apply_contribution(data, typed(JJD_NUMBER, carrier), at(hours=1))
+    suggestions = reconcile(data, at(hours=2)).suggestions
+
+    assert (applied.parcel_id == shop) is joins
+    assert len(data.parcels) == (1 if joins else 2)
+    if joins:
+        assert not suggestions
+    else:
+        (suggestion,) = suggestions
+        assert suggestion.reason == REASON_SAME_NUMBER
+        assert (suggestion.parcel_id, suggestion.candidates) == (
+            applied.parcel_id,
+            (shop,),
+        )
+
+
+def test_a_typed_number_with_a_check_digit_joins_with_other() -> None:
+    """With "Other", a number whose check digit proves it joins (#32)."""
+    data = ParcelsData()
+    shop = apply_contribution(
+        data,
+        contribution(
+            "msg:shop#0", time=T0, merchant="Exemplo Store", orders=(CTT_NUMBER,)
+        ),
+        T0,
+    ).parcel_id
+
+    applied = apply_contribution(data, typed(CTT_NUMBER, "other"), at(hours=1))
+
+    assert applied.parcel_id == shop
+    assert data.parcels[shop].state.tracking_number == CTT_NUMBER
+
+
+# -- An order in two packages (#32): which one is the user's to say ---------------
+
+
+def two_packages(shop: str = "Loja Exemplo") -> Contribution:
+    """The shop's e-mail, as the local AI reads it: one order sent in two GLS
+    packages, both numbers given as orders."""
+    return contribution(
+        "msg:shop2#0",
+        time=at(hours=2),
+        carrier="gls",
+        merchant=shop,
+        orders=(GLS_NUMBER, OTHER_GLS_NUMBER, SHOP_ORDER),
+        source=Source.AI,
+        label="loja.example",
+    )
+
+
+def package(name: str, number: str, shop: str, hours: float) -> Contribution:
+    """A GLS e-mail with its tracking number, naming the shop that sent it."""
+    return contribution(
+        f"msg:{name}#0",
+        kind=MailKind.IN_TRANSIT,
+        time=at(hours=hours),
+        carrier="gls",
+        number=number,
+        merchant=shop,
+        label="gls-portugal.com",
+    )
+
+
+def origin_sets(data: ParcelsData) -> set[frozenset[str]]:
+    return {frozenset(parcel.origins) for parcel in data.parcels.values()}
+
+
+TRIO_APART = {
+    frozenset({"msg:p1#0"}),
+    frozenset({"msg:p2#0"}),
+    frozenset({"msg:shop2#0"}),
+}
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(("p1", "p2", "shop"))))
+@pytest.mark.parametrize("same_shop", [False, True])
+def test_an_order_in_two_packages_joins_neither_in_any_order(
+    order: tuple[str, ...], same_shop: bool
+) -> None:
+    """An e-mail naming two packages' numbers as its orders may be either:
+    three parcels in every order of arrival, never one. When the carriers
+    name the same shop, the user is asked about each package; when they
+    name different shops, it's neither for sure."""
+    shops = (
+        ("Loja Exemplo", "Loja Exemplo")
+        if same_shop
+        else ("Livros Exemplo", "Moda Exemplo")
+    )
+    items = {
+        "p1": package("p1", GLS_NUMBER, shops[0], 0),
+        "p2": package("p2", OTHER_GLS_NUMBER, shops[1], 1),
+        "shop": two_packages(),
+    }
+    data = ParcelsData()
+    for name in order:
+        apply_contribution(data, items[name], at(hours=3))
+
+    result = reconcile(data, at(hours=4))
+
+    assert origin_sets(data) == TRIO_APART
+    offered = {
+        (
+            frozenset(data.parcels[item.parcel_id].origins),
+            frozenset(o for pid in item.candidates for o in data.parcels[pid].origins),
+        )
+        for item in result.suggestions
+        if item.reason == REASON_SAME_NUMBER
+    }
+    assert offered == (
+        {
+            (frozenset({"msg:p1#0"}), frozenset({"msg:shop2#0"})),
+            (frozenset({"msg:p2#0"}), frozenset({"msg:shop2#0"})),
+        }
+        if same_shop
+        else set()
+    )
+
+
+def test_the_repair_leaves_an_order_in_two_packages_apart() -> None:
+    """Version 8's repair joins what the live rule joins: nothing here."""
+    data = ParcelsData()
+    made_apart(
+        data,
+        package("p1", GLS_NUMBER, "Livros Exemplo", 0),
+        package("p2", OTHER_GLS_NUMBER, "Moda Exemplo", 1),
+        two_packages(),
+    )
+
+    repair_store(data, at(hours=3), since=7)
+
+    assert data.engine[NUMBER_REPAIR_KEY] == {"parcels": 0}
+    assert origin_sets(data) == TRIO_APART
+
+
+def test_one_package_of_an_order_in_two_still_isnt_joined() -> None:
+    """Before the other package's e-mail comes, the order still names two
+    packages: the first isn't joined either, as it wouldn't be later."""
+    data = ParcelsData()
+    apply_contribution(data, two_packages(), at(hours=2))
+    apply_contribution(data, package("p1", GLS_NUMBER, "Loja Exemplo", 3), at(hours=3))
+    reconcile(data, at(hours=4))
+
+    assert origin_sets(data) == {frozenset({"msg:p1#0"}), frozenset({"msg:shop2#0"})}
+
+
+# -- A private parcel and someone else's mailbox (#32) ---------------------------
+
+
+SAM, ALEX = "person.sam", "person.alex"
+
+
+def sams_private_order() -> Contribution:
+    """Sam's shop e-mail giving the GLS number as its order, kept private."""
+    return contribution(
+        "msg:gift#0",
+        time=T0,
+        carrier="gls",
+        merchant="Exemplo Store",
+        orders=(GLS_NUMBER,),
+        owner=SAM,
+        private=True,
+        label="exemplostore.com",
+    )
+
+
+def alexs_gls_news(hours: float = 72) -> Contribution:
+    """The GLS e-mail in Alex's mailbox, with the tracking number."""
+    return contribution(
+        "msg:alexgls#0",
+        kind=MailKind.IN_TRANSIT,
+        time=at(hours=hours),
+        carrier="gls",
+        number=GLS_NUMBER,
+        owner=ALEX,
+        label="gls-portugal.com",
+    )
+
+
+def check_private_apart(
+    data: ParcelsData, suggestions: Iterable[MergeSuggestion]
+) -> None:
+    """Two parcels, and a suggestion only Sam sees: Alex learns nothing."""
+    assert origin_sets(data) == {
+        frozenset({"msg:gift#0"}),
+        frozenset({"msg:alexgls#0"}),
+    }
+    gift = next(p for p in data.parcels.values() if "msg:gift#0" in p.origins)
+    assert gift.private
+    engine = SimpleNamespace(data=data)
+    (item,) = [s for s in suggestions if s.reason == REASON_SAME_NUMBER]
+    sam = Viewer(is_admin=False, persons=frozenset({SAM}))
+    alex = Viewer(is_admin=True, persons=frozenset({ALEX}))
+    assert suggestion_json(engine, item, sam) is not None  # type: ignore[arg-type]
+    assert suggestion_json(engine, item, alex) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("private_first", [True, False])
+def test_a_private_parcel_isnt_joined_to_someone_elses_email(
+    private_first: bool,
+) -> None:
+    """Sam's private parcel gives the number of a GLS e-mail in Alex's mailbox
+    as its order: joined, Alex would see it. Only Sam may join them, from a
+    suggestion only Sam sees, in either order of arrival."""
+    data = ParcelsData()
+    items = (
+        (sams_private_order(), alexs_gls_news())
+        if private_first
+        else (alexs_gls_news(hours=0), sams_private_order())
+    )
+    for item in items:
+        apply_contribution(data, item, at(hours=72))
+
+    check_private_apart(data, reconcile(data, at(hours=73)).suggestions)
+
+
+def test_the_repair_doesnt_join_a_private_parcel_to_someone_elses_email() -> None:
+    """Version 8's repair leaves them apart too, and the next reconcile asks Sam."""
+    data = ParcelsData()
+    made_apart(data, sams_private_order(), alexs_gls_news())
+
+    repair_store(data, at(hours=73), since=7)
+
+    assert data.engine[NUMBER_REPAIR_KEY] == {"parcels": 0}
+    check_private_apart(data, reconcile(data, at(hours=74)).suggestions)
+
+
+def test_a_private_parcel_joins_its_owners_email() -> None:
+    """The GLS e-mail in Sam's own mailbox joins Sam's private parcel."""
+    data = ParcelsData()
+    apply_contribution(data, sams_private_order(), T0)
+    news = dataclasses.replace(
+        alexs_gls_news(),
+        origin=dataclasses.replace(alexs_gls_news().origin, owners=(SAM,)),
+    )
+
+    apply_contribution(data, news, at(hours=72))
+
+    (parcel,) = data.parcels.values()
+    assert parcel.private
+    assert parcel.state.tracking_number == GLS_NUMBER

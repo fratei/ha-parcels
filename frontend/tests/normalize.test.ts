@@ -568,6 +568,32 @@ describe("normalizeParcel", () => {
       assert.equal(normalizeParcel({ id: "p1", home_event_at: bad })?.home_event_at, null);
     }
   });
+
+  test("reads who it's for, a person, and whom to ask about", () => {
+    const parcel = normalizeParcel({
+      id: "p1",
+      recipient: "person.sam",
+      recipient_automatic: true,
+      recipient_answerable: true,
+      recipient_question: "person.alex",
+    });
+    assert.equal(parcel?.recipient, "person.sam");
+    assert.equal(parcel?.recipient_automatic, true);
+    assert.equal(parcel?.recipient_answerable, true);
+    assert.equal(parcel?.recipient_question, "person.alex");
+    for (const bad of ["Sam Example", "sensor.sam", "person.", 3, null]) {
+      const read = normalizeParcel({ id: "p1", recipient: bad, recipient_question: bad });
+      assert.equal(read?.recipient, null);
+      assert.equal(read?.recipient_question, null);
+    }
+  });
+
+  test("counts its trackers' texts the details show translated", () => {
+    assert.equal(normalizeParcel({ id: "p1", translated: 2 })?.translated, 2);
+    for (const bad of [-1, "2", null, undefined, Number.NaN]) {
+      assert.equal(normalizeParcel({ id: "p1", translated: bad })?.translated, 0);
+    }
+  });
 });
 
 describe("normalizeMergeSuggestion", () => {
@@ -745,8 +771,8 @@ describe("normalizeDetails", () => {
         { time: "2026-07-15T10:00:00Z", status: "delivered", source: "inferred_shipment", label: "" },
         { time: "2026-07-16T08:00:00Z", status: "delivered", source: "pigeon", label: "" },
         { time: "2026-07-17T08:00:00Z", status: "delivered", source: "quiet", label: "" },
-        { time: "2026-07-18T08:00:00Z", status: "in_transit", source: "parcelapp", label: "Sorted", undated: true },
-        { time: "2026-07-19T00:00:00.00001Z", status: "delivered", source: "parcelapp", label: "Left", undated: true, timeless: true },
+        { time: "2026-07-18T08:00:00Z", status: "in_transit", source: "parcelapp", label: "Sortiert", translated: "Sorted", undated: true },
+        { time: "2026-07-19T00:00:00.00001Z", status: "delivered", source: "parcelapp", label: "Left", translated: " ", undated: true, timeless: true },
       ],
       orders: [{ id: "o1", number: "ORDER-1", parcel_ids: ["p1"] }],
       origins: [{ id: "m1", label: "E-mail from Example Shop", source: "parser", time: null }, { label: "No id" }],
@@ -769,14 +795,14 @@ describe("normalizeDetails", () => {
     assert.deepEqual(flat?.elsewhere, []);
     assert.equal(flat?.merged_items_differ, false);
     assert.deepEqual(details.timeline, [
-      { time: "2026-07-14T08:00:00Z", status: "delivered", source: "ai", label: "Delivered", undated: false, timeless: false },
-      { time: "2026-07-15T08:00:00Z", status: "delivered", source: "inferred", label: "", undated: false, timeless: false },
-      { time: "2026-07-15T09:00:00Z", status: "delivered", source: "inferred_return", label: "", undated: false, timeless: false },
-      { time: "2026-07-15T10:00:00Z", status: "delivered", source: "inferred_shipment", label: "", undated: false, timeless: false },
-      { time: "2026-07-16T08:00:00Z", status: "delivered", source: "parser", label: "", undated: false, timeless: false },
-      { time: "2026-07-17T08:00:00Z", status: "delivered", source: "quiet", label: "", undated: false, timeless: false },
-      { time: "2026-07-18T08:00:00Z", status: "in_transit", source: "parcelapp", label: "Sorted", undated: true, timeless: false },
-      { time: "2026-07-19T00:00:00.00001Z", status: "delivered", source: "parcelapp", label: "Left", undated: true, timeless: true },
+      { time: "2026-07-14T08:00:00Z", status: "delivered", source: "ai", label: "Delivered", translated: null, undated: false, timeless: false },
+      { time: "2026-07-15T08:00:00Z", status: "delivered", source: "inferred", label: "", translated: null, undated: false, timeless: false },
+      { time: "2026-07-15T09:00:00Z", status: "delivered", source: "inferred_return", label: "", translated: null, undated: false, timeless: false },
+      { time: "2026-07-15T10:00:00Z", status: "delivered", source: "inferred_shipment", label: "", translated: null, undated: false, timeless: false },
+      { time: "2026-07-16T08:00:00Z", status: "delivered", source: "parser", label: "", translated: null, undated: false, timeless: false },
+      { time: "2026-07-17T08:00:00Z", status: "delivered", source: "quiet", label: "", translated: null, undated: false, timeless: false },
+      { time: "2026-07-18T08:00:00Z", status: "in_transit", source: "parcelapp", label: "Sortiert", translated: "Sorted", undated: true, timeless: false },
+      { time: "2026-07-19T00:00:00.00001Z", status: "delivered", source: "parcelapp", label: "Left", translated: null, undated: true, timeless: true },
     ]);
     assert.deepEqual(details.orders, [
       { id: "o1", merchant: null, number: "ORDER-1", placed_at: null, parcel_ids: ["p1"] },
@@ -797,11 +823,11 @@ describe("normalizeDetails", () => {
       ],
     });
     assert.deepEqual(details?.timeline, [
-      { time: "2026-07-14T13:46:00Z", status: "home", source: "home", label: "", undated: false, timeless: false, home: "doorbell" },
-      { time: "2026-07-14T13:47:00Z", status: "home", source: "home", label: "", undated: false, timeless: false, home: "camera" },
-      { time: "2026-07-14T13:48:00Z", status: "home", source: "home", label: "", undated: false, timeless: false, home: "sensor" },
+      { time: "2026-07-14T13:46:00Z", status: "home", source: "home", label: "", translated: null, undated: false, timeless: false, home: "doorbell" },
+      { time: "2026-07-14T13:47:00Z", status: "home", source: "home", label: "", translated: null, undated: false, timeless: false, home: "camera" },
+      { time: "2026-07-14T13:48:00Z", status: "home", source: "home", label: "", translated: null, undated: false, timeless: false, home: "sensor" },
       // Only a note says "home": a status keeps its own row, without a kind.
-      { time: "2026-07-14T13:51:00Z", status: "delivered", source: "home", label: "", undated: false, timeless: false },
+      { time: "2026-07-14T13:51:00Z", status: "delivered", source: "home", label: "", translated: null, undated: false, timeless: false },
     ]);
   });
 

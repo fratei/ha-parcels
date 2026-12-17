@@ -297,7 +297,18 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     return_window: returnWindow(raw.return_window),
     return_reminder: raw.return_reminder === true,
     home_event_at: id(raw.home_event_at),
+    translated:
+      typeof raw.translated === "number" && raw.translated > 0 ? Math.floor(raw.translated) : 0,
+    recipient: personId(raw.recipient),
+    recipient_automatic: raw.recipient_automatic === true,
+    recipient_answerable: raw.recipient_answerable === true,
+    recipient_question: personId(raw.recipient_question),
   };
+}
+
+/** A person entity's ID, or null for anything else. */
+function personId(value: unknown): string | null {
+  return typeof value === "string" && /^person\.[a-z0-9_]+$/.test(value) ? value : null;
 }
 
 export function normalizeSuggestion(raw: unknown): Suggestion | null {
@@ -559,6 +570,7 @@ function timelineEntry(raw: unknown): TimelineEntry | null {
     status: text(raw.status) as ParcelStatus,
     source: timelineSource(raw.source),
     label: text(raw.label),
+    translated: typeof raw.translated === "string" && raw.translated.trim() ? raw.translated : null,
     undated: raw.undated === true,
     timeless: raw.timeless === true,
   };
@@ -567,7 +579,9 @@ function timelineEntry(raw: unknown): TimelineEntry | null {
   }
   // A note of what Home Assistant saw at the door: one of an unknown kind is left out.
   const home = HOME_KINDS.find((kind) => kind === raw.home);
-  return home ? { ...entry, source: "home", label: "", undated: false, timeless: false, home } : null;
+  return home
+    ? { ...entry, source: "home", label: "", translated: null, undated: false, timeless: false, home }
+    : null;
 }
 
 function orderInfo(raw: unknown): OrderInfo | null {

@@ -94,15 +94,17 @@ class WorkingDays:
         self._years: tuple[int, ...] = ()
         self.source = SOURCE_WEEKDAYS
 
-    async def async_load(self, today: date) -> None:
+    async def async_load(self, today: date, since: date | None = None) -> None:
         """Load the holidays of last year, this year and next year.
 
-        Nothing is loaded again until the year changes. Without the holidays
-        package, Portugal has its national holidays, which Parcels knows; for
-        another country, or one the package doesn't know, it's Monday to
-        Friday.
+        With ``since``, of every year from its year: the delivery statistics
+        count the working days of every parcel Parcels keeps. Nothing is
+        loaded again until the years change. Without the holidays package,
+        Portugal has its national holidays, which Parcels knows; for another
+        country, or one the package doesn't know, it's Monday to Friday.
         """
-        years = (today.year - 1, today.year, today.year + 1)
+        first = min(today.year - 1, since.year if since else today.year)
+        years = tuple(range(first, today.year + 2))
         if years == self._years:
             return
         self._years = years

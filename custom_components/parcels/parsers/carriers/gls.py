@@ -18,6 +18,7 @@ SPEC: Final = CarrierSpec(
         "gls-group.eu",
         "gls-group.com",
         "gls-portugal.pt",
+        "gls-portugal.com",
         "gls-spain.es",
         "gls-italy.com",
         "gls-info.nl",

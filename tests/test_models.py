@@ -34,6 +34,7 @@ from custom_components.parcels.models import (
     merchant_key,
     one_day,
     order_key,
+    shop_key,
     shown_items,
 )
 from custom_components.parcels.parsers.base import CustomsDue, Eta
@@ -2159,6 +2160,38 @@ def test_keys() -> None:
     assert order_key("Example Shop", "#1001") == "ord:exampleshop:1001"
     assert order_key(None, "#1001") is None
     assert order_key("Example Shop", "#") is None
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Exemplostore.com", "Exemplo Store"),
+        ("www.exemplostore.pt", "Exemplo Store"),
+        ("https://www.exemplostore.pt/pt/", "exemplostore.com"),
+        ("EXEMPLO-STORE", "Exemplo Store"),
+        ("Loja Exemplo, Lda.", "loja-exemplo.pt"),
+    ],
+)
+def test_a_shop_s_names_and_sites_are_one_shop(first: str, second: str) -> None:
+    """A shop's name and its website compare alike, in dedup and in the
+    options, without the address's ending, spaces and punctuation (#32)."""
+    assert merchant_key(first) == merchant_key(second) != ""
+    assert shop_key(first) == shop_key(second) == merchant_key(first)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Exemplo", "Exemplo Store"),
+        ("Loja Exemplo", "Exemplo"),
+        ("Exemplo Outlet", "exemplo.pt"),
+        ("Exemplo.store", "Exemplo Store"),
+    ],
+)
+def test_other_shops_never_share_a_key(first: str, second: str) -> None:
+    """The whole name counts: a shorter or longer name is another shop."""
+    assert merchant_key(first) != merchant_key(second)
+    assert shop_key(first) != shop_key(second)
 
 
 def test_merchant_display() -> None:

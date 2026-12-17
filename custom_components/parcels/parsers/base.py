@@ -87,6 +87,14 @@ class MailMessage:
     # were renamed Authentication-Results-Original by the provider.
     auth_headers: tuple[str, ...] = ()
     auth_originals: int = 0
+    # The text without what the HTML quotes in blockquotes (an earlier e-mail
+    # a reply or a forward holds), when it quotes something.
+    unquoted: str | None = None
+
+    @property
+    def own_text(self) -> str:
+        """Return the text without what the HTML quotes."""
+        return self.text if self.unquoted is None else self.unquoted
 
     @property
     def sender_domain(self) -> str:
@@ -236,6 +244,9 @@ class ParseResult:
     language: str | None = None
     source: str = "parser"
     notes: tuple[str, ...] = ()
+    # What the e-mail's recipient fields say, as a code: never the name (see
+    # recipients.py). Set by the engine, which knows Home Assistant's people.
+    recipient: str | None = None
 
     @property
     def is_parcel(self) -> bool:

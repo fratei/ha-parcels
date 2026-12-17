@@ -20,23 +20,31 @@ from homeassistant.util.language import Dialect, matches
 import probatio as p
 
 from .assist import PHRASES, spoken_answer
-from .const import CARRIER_NAMES, CONF_ITEM_NAMES, DOMAIN
+from .const import CARRIER_NAMES, CONF_ITEM_NAMES, DOMAIN, ParcelStatus
 from .customer_returns import linked_parcels, order_index
 from .dedup import JoinKey, join_keys
 from .deliveries import DAY_UPCOMING, DAYS, answer, answer_json
 from .engine import KeyCheck, ParcelsEngine, get_engine, validation_error
+from .export import SEPARATORS, ExportFilter, export_rows, to_csv
 from .matching import ParcelFilter
 from .models import Parcel
 from .return_window import RETURN_REMINDER
-from .views import SYSTEM_VIEWER, Viewer, async_viewer
+from .statistics import statistics_json
+from .views import NO_PRIVATE_VIEWER, SYSTEM_VIEWER, Viewer, async_viewer
 
+ATTR_ARCHIVED = "archived"
 ATTR_CARRIER = "carrier"
 ATTR_DAY = "day"
 ATTR_DEVICE_ID = "device_id"
 ATTR_DOMAIN = "domain"
 ATTR_FILTERED_ID = "filtered_id"
+ATTR_FORMAT = "format"
+ATTR_FROM_DATE = "from_date"
 ATTR_LANGUAGE = "language"
+ATTR_LIMIT = "limit"
 ATTR_MERCHANT = "merchant"
+ATTR_MONTHS = "months"
+ATTR_OFFSET = "offset"
 ATTR_ORIGINS = "origins"
 ATTR_PARCEL_ID = "parcel_id"
 ATTR_PARCEL_IDS = "parcel_ids"
@@ -46,12 +54,17 @@ TTS_DOMAIN = "tts"
 ATTR_PRIVATE = "private"
 ATTR_RETURN_ID = "return_id"
 ATTR_REVIEW_ID = "review_id"
+ATTR_SEPARATOR = "separator"
+ATTR_STATUS = "status"
+ATTR_TO_DATE = "to_date"
 ATTR_TRACKING_NUMBER = "tracking_number"
 ATTR_USE_AI = "use_ai"
 
 SERVICE_ADD = "add"
 SERVICE_ARCHIVE = "archive"
+SERVICE_EXPORT = "export"
 SERVICE_GET_DELIVERIES = "get_deliveries"
+SERVICE_GET_STATISTICS = "get_statistics"
 SERVICE_IGNORE_SENDER = "ignore_sender"
 SERVICE_MARK_DELIVERED = "mark_delivered"
 SERVICE_MARK_RETURN_PICKED_UP = "mark_return_picked_up"
@@ -171,6 +184,35 @@ GET_DELIVERIES_SCHEMA = p.Schema(
         ),
         p.Optional(ATTR_TTS_ENGINE): clearable(cv.entity_domain(TTS_DOMAIN)),
     }
+)
+
+
+# What parcels.export returns at most at once; offset gives the rest.
+MAX_EXPORT_ROWS = 1000
+EXPORT_FORMATS = ("json", "csv")
+EXPORT_SCHEMA = p.Schema(
+    {
+        p.Optional(ATTR_FROM_DATE): clearable(cv.date),
+        p.Optional(ATTR_TO_DATE): clearable(cv.date),
+        p.Optional(ATTR_STATUS): clearable(
+            p.All(cv.ensure_list, [p.In([status.value for status in ParcelStatus])])
+        ),
+        p.Optional(ATTR_ARCHIVED, default=True): cv.boolean,
+        p.Optional(ATTR_FORMAT, default="json"): p.In(EXPORT_FORMATS),
+        p.Optional(ATTR_SEPARATOR, default=","): p.In(SEPARATORS),
+        p.Optional(ATTR_LIMIT, default=MAX_EXPORT_ROWS): p.All(
+            p.Coerce(int), p.Range(min=1, max=MAX_EXPORT_ROWS)
+        ),
+        p.Optional(ATTR_OFFSET, default=0): p.All(p.Coerce(int), p.Range(min=0)),
+    }
+)
+
+
+# The months parcels.get_statistics and the page may ask for, today's included.
+MAX_STATISTICS_MONTHS = 24
+STATISTICS_MONTHS = p.All(p.Coerce(int), p.Range(min=1, max=MAX_STATISTICS_MONTHS))
+GET_STATISTICS_SCHEMA = p.Schema(
+    {p.Optional(ATTR_MONTHS, default=12): STATISTICS_MONTHS}
 )
 
 
@@ -407,6 +449,53 @@ async def _async_get_deliveries(call: ServiceCall) -> ServiceResponse:
     }
 
 
+async def _async_export(call: ServiceCall) -> ServiceResponse:
+    """Return the parcels as rows, as the page's Export does.
+
+    The caller's parcels as the Parcels page shows them, someone else's
+    private ones left out. Run by an automation or a script, every private
+    parcel is left out: the leniency of the helpers above for calls without
+    a user doesn't apply here (research-070-ai-stats-export.md, E). At most
+    ``limit`` rows from ``offset``, newest day first; ``total`` counts them
+    all. With ``format`` csv, the rows as CSV text instead.
+    """
+    engine = _engine(call.hass)
+    viewer = await _caller(call)
+    if viewer is None:
+        viewer = NO_PRIVATE_VIEWER
+    chosen = ExportFilter(
+        start=call.data.get(ATTR_FROM_DATE),
+        end=call.data.get(ATTR_TO_DATE),
+        statuses=frozenset(ParcelStatus(s) for s in call.data.get(ATTR_STATUS) or ()),
+        archived=call.data[ATTR_ARCHIVED],
+    )
+    rows = export_rows(engine.data.parcels.values(), viewer, chosen)
+    offset, limit = call.data[ATTR_OFFSET], call.data[ATTR_LIMIT]
+    page = rows[offset : offset + limit]
+    result: dict[str, Any] = {
+        "total": len(rows),
+        "offset": offset,
+        "count": len(page),
+    }
+    if call.data[ATTR_FORMAT] == "csv":
+        result["csv"] = to_csv(page, call.data[ATTR_SEPARATOR], bom=False)
+    else:
+        result["parcels"] = page
+    return result
+
+
+async def _async_get_statistics(call: ServiceCall) -> ServiceResponse:
+    """Return the delivery statistics of the last months, today's included.
+
+    The same for everyone: private parcels are only counted (see
+    statistics.py).
+    """
+    engine = _engine(call.hass)
+    return statistics_json(
+        engine.data, engine.workdays, dt_util.now().date(), call.data[ATTR_MONTHS]
+    )
+
+
 async def _async_test_live_activity(call: ServiceCall) -> None:
     engine = _engine(call.hass)
     if engine.notifier is None:
@@ -468,6 +557,16 @@ def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_GET_DELIVERIES,
         _async_get_deliveries,
         GET_DELIVERIES_SCHEMA,
+        SupportsResponse.ONLY,
+    )
+    register(
+        DOMAIN, SERVICE_EXPORT, _async_export, EXPORT_SCHEMA, SupportsResponse.ONLY
+    )
+    register(
+        DOMAIN,
+        SERVICE_GET_STATISTICS,
+        _async_get_statistics,
+        GET_STATISTICS_SCHEMA,
         SupportsResponse.ONLY,
     )
     async_register_admin_service(

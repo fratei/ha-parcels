@@ -49,7 +49,15 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - **Each parcel once**: e-mails about the same order or shipment are merged,
   also across mailboxes, so a parcel appears once however many e-mails you
   get. An order e-mail creates a provisional parcel that the shipping e-mail
-  later completes, also when the carrier's e-mail names only the shop. An
+  later completes, also when the carrier's e-mail names only the shop. A
+  number that one e-mail gives as a parcel's tracking number, and another as
+  an order number or a shipment reference, as a shop's e-mail may give GLS's
+  number, makes them one parcel, in whatever order they arrive, when their
+  carriers agree and the number is in its carrier's documented format, or,
+  when no e-mail says whose number it is, in a format with a check digit.
+  That join isn't marked as a guess: **Split…** in the parcel's details moves
+  it apart again, and it stays apart. A number in no such format is
+  suggested in **Needs review** instead. An
   order e-mail that fits several of the order's packages joins the one last
   heard of before it was sent, or else the first heard of after it. A
   later e-mail about the same order and items updates that order's parcel,
@@ -138,7 +146,12 @@ api.parcel.app, which Parcels contacts itself with your API key.
   such a number, or typing it in a parcel's details, joins the order's only
   open parcel, also one with the carrier's tracking number. Such a join isn't
   marked as a guess, since you typed the number: **Split…** in the parcel's
-  details moves it apart again. When the order has several open parcels, even
+  details moves it apart again. A shop's e-mail that gives a tracking number
+  you typed as its order number is about that parcel too: it joins it, and
+  the number stays its tracking number, with the carrier you typed, when the
+  number is in that carrier's documented format, or, with "Other", in a
+  format with a check digit. Otherwise Parcels suggests the merge in **Needs
+  review**. When the order has several open parcels, even
   if you kept it apart from all but one, or you add it as private and the
   order's parcel is someone else's, it stays a parcel of its own, and Parcels
   suggests the merge in **Needs review** with each one you didn't keep it
@@ -765,6 +778,18 @@ api.parcel.app, which Parcels contacts itself with your API key.
   everyone's parcels** is on. The key and the postcode are kept in Home
   Assistant's configuration, like the mailbox tokens, are never logged, and
   are redacted in diagnostics.
+- **Who a parcel is for.** Parcels reads the recipient's name in memory, while
+  it reads an e-mail, and keeps only the person it matched, never the name or
+  the address; the diagnostics only count. See
+  [Who a parcel is for](#who-a-parcel-is-for).
+- **Tests and samples of e-mails.** **Test this e-mail** and its samples are
+  for administrators, made in memory and never stored. A sample is a made-up
+  e-mail to review before you share it, not an anonymous one. See
+  [Test an e-mail](#test-an-e-mail).
+- **Translations.** With **Translate tracking events**, the news 17TRACK and
+  the Parcel app give goes to the local AI task, without its numbers, codes
+  and links; the translations are stored, never logged. See
+  [Translated tracking events](#translated-tracking-events).
 - **Revoking access.** Delete the mailbox entry in Home Assistant, then remove
   the app in your
   [Microsoft account](https://account.live.com/consent/Manage) or
@@ -978,6 +1003,7 @@ entry.
 | Delete delivered parcels after | 90 days | Must be more than the archive period. |
 | Local AI task | none | See [Local AI](#local-ai). |
 | AI mode | Suggest | Off, Suggest (review every result) or Automatic (known or trusted senders). |
+| Translate tracking events | off | Shows the news that 17TRACK and the Parcel app give in another language in Home Assistant's, in a parcel's details, with the original one tap away. Needs the local AI task. See [Translated tracking events](#translated-tracking-events). |
 
 ### Mailbox
 
@@ -1264,14 +1290,17 @@ For a month view, add Home Assistant's own calendar card with
 `calendar.parcels`. It has no week grid, which is why Parcels brings its own.
 The calendar keeps late parcels on the days they were expected.
 
-A parcel marked private shows in full only to its owners. Others see
-"Private parcel" on its day, with its status and time window, but not its
+A parcel marked private shows in full only to its owners, the people whose
+mailboxes its e-mails came from or who added it: not even to the person it's
+for, as for a gift (see [Who a parcel is for](#who-a-parcel-is-for)). Only
+its owners may change it. Others see "Private parcel" on its day, with its status and time window, but not its
 shop, carrier, items, pickup point, the last day to collect it or where it
 was left, and can't open its details. A return of a private parcel
 is private too: others see only "Private return" on its day. Parcels never
 guesses that someone else's e-mail or parcel goes with a private parcel, by
-its shop and date for example, since they would then see it: it suggests the
-merge instead. Merging shares the parcel with the owners of both, and it
+its shop and date for example, nor joins them because one gives the other's
+tracking number as an order number, since they would then see it: it
+suggests the merge instead, to the private parcel's owners only. Merging shares the parcel with the owners of both, and it
 stays private: anyone else who saw the other parcel then sees "Private
 parcel". Parcels then archives the packages it added at 17TRACK for them,
 and doesn't add the parcel to the Parcel app, though a delivery it added
@@ -1519,6 +1548,172 @@ Administrators can also use the `parcels.trust_sender`,
 `parcels.ignore_sender` and `parcels.unignore_sender` actions, which trust
 or ignore a sender Parcels knows only by its domain, not from one of its
 e-mails under review.
+
+### Search and export
+
+The magnifier at the top of the week searches every parcel the page holds:
+all those Parcels keeps, archived ones included, until they're deleted after
+the **Delete delivered parcels after** days in the options (90 by default).
+Type a shop, a carrier, an item, a tracking or order number, or a pickup
+point. Case and accents don't matter, and numbers match with or without
+spaces and dashes. Parcels archived as not for this home are found too,
+labelled as on the page. Someone else's private parcel matches only by what
+the page shows of it, its status and days: never by its shop, numbers or
+items. Screen readers hear how many parcels were found; the arrow keys,
+**Home** and **End** move through them, and **Enter** opens one.
+[Delivery statistics](#delivery-statistics) keep their totals of parcels
+after they're deleted.
+
+The export button next to it makes a file of the same parcels: a CSV for
+spreadsheets, or a JSON with the exact values. Each row holds the parcel's
+ID, shop, carrier, tracking and order numbers, status, days (ordered,
+shipped, expected, delivered), items, and whether it's private, archived or
+not for this home; never a PIN, a pickup code or a link. Someone else's
+private parcels aren't in it. The CSV is UTF-8 with a byte order mark, so
+Excel reads accents right; for Excel in a language that writes decimals
+with a comma, as Portuguese or German, choose a semicolon as the separator
+(the default follows your browser's language). A cell that starts with `=`,
+`+`, `-`, `@`, a tab or a line break gets an apostrophe in front, so a
+spreadsheet doesn't run it as a formula; the JSON keeps the values exact.
+**Download** saves the file. **Share** opens the share sheet where the
+browser can share files, as in the iPhone app. **Copy** copies the text
+where the browser lets a page copy: over https, in a browser or the
+companion apps. On plain http, as `http://homeassistant.local:8123`, the
+companion apps included, **Show as text** shows it for you to select and
+copy.
+
+The `parcels.export` action returns the same rows to automations and
+scripts, a page at a time: `from_date` and `to_date` (by the parcel's day:
+its delivery, else its expected day, else its status's), `status`,
+`archived` (included by default), `format` (`json` or `csv`), `separator`,
+`limit` (up to 1,000) and `offset`, with the `total` count. Called without
+a user, as by an automation, it leaves out every private parcel. Automation
+traces keep the response, items included.
+
+### Delivery statistics
+
+The chart button at the top of the week shows how carriers and shops did in
+the last 3 or 12 months: how many parcels were delivered, the typical and
+the slowest number of working days from shipped to delivered, how many came
+on time, early or late, how many missed a delivery, and how many were picked
+up at a point or locker. Select a column's heading to sort by it. Everyone
+sees the same figures.
+
+- **On time** counts deliveries by the end of the first day or time window
+  that the carrier or the shop promised and Parcels saw, early ones
+  included; **Early** and **Late** show apart too. The shop may have
+  promised another day before Parcels saw the parcel. The latest promise is
+  counted apart, in the `parcels.get_statistics` action. Parcels' own
+  estimates and days you typed are never promises.
+- **Typical** is the median, and **Slowest** the time that 9 in 10
+  deliveries took or less. Working days leave out weekends and Home
+  Assistant's holidays, and the day it shipped; a delivery on a later day
+  counts at least one, even a Friday's parcel delivered on Saturday.
+- A parcel collected at a point or locker counts up to when it got there:
+  when it was ready to collect, or the missed delivery that took it there.
+  When you collected it doesn't make the carrier slow or late.
+- Counts always show, as "4 of 5". A percentage shows from 20 parcels with
+  a promise, and **Slowest** from 30, marked approximate.
+- Deliveries Parcels inferred count, but not for days or on time. Parcels
+  marked **Not mine** don't count, nor cancelled or returned ones. Private
+  parcels are only counted, apart from every carrier and shop.
+
+The totals stay after Parcels deletes the parcels, for the last 24 months,
+as many as can be shown. They aren't Home Assistant's long-term statistics,
+whose hourly means can't give a median.
+
+### Who a parcel is for
+
+When an e-mail says who a parcel is for, Parcels looks for that person among
+Home Assistant's people. Only an explicit recipient field counts: the name
+that opens the delivery address ("Shipping address", "Morada de entrega",
+"Lieferadresse"…), or the name after a recipient label ("Recipient:",
+"Destinatário:", "Empfänger:", "Destinataire :"…). Greetings never count, a
+shop's or a carrier's, since a shop greets the buyer and some carriers write
+to the sender too. Nor do the e-mail's **To**, the sender, the seller, who
+signed or received the parcel, a neighbour, the driver, a pickup point or
+locker, a company alone, or "c/o". FedEx's English e-mails name the
+recipient after a bare "To", too common a word to tell apart; its e-mails in
+other languages count. A quoted or forwarded e-mail's fields don't count
+either: what follows a forwarded message's divider, or a "From:" line with a
+"Sent:" line under it ("De:" and "Enviado:"…), is an earlier e-mail's, so a
+shipping notice that writes such lines of its own names no one. Nor does a
+name with a word that is also a street's or a service's, such as "Plaza",
+"Lane", "van der Laan", "Piazza", "Calle" or "Corso".
+
+- **For Alex**: the field gives the full name of exactly one person, as
+  Home Assistant has it (the person's name, or their user's), of two words
+  or more, exactly as written apart from case and spacing. The parcel's
+  details say "Alex · named in its e-mail".
+- **For Alex?**: the field fits one person less surely: by the first name,
+  as "Alex Example" for a person called Alex, or only with its accents left
+  out, as "Ines Exemplo" for "Inês Exemplo". The details ask, and
+  nothing changes until you select **Yes**. **No** is remembered for the
+  parcel, also when later e-mails give the same name.
+- **No one**: the name fits several people, or no one, or the parcel's
+  e-mails name different people.
+
+A parcel for someone counts among their parcels: the person options of
+[triggers and conditions](#automations), of `parcels.get_deliveries` and of
+the Today card find it. A private parcel stays its owners' alone, as a gift
+should: its details show them who it's for, and they answer its question,
+but the person it's for doesn't see it, isn't asked, doesn't export it and
+isn't found by those person options. To share it, its owners make it not
+private. Notifications and Live Activities don't change: they go by whose
+mailboxes the e-mails came from. Administrators and the parcel's people can
+select **Not for Alex** in the details. Parcels keeps only the person, never the name or the address it
+read, and its diagnostics only count the parcels with a recipient, asked
+about or declined. It checks the e-mails it reads from 0.7.0 on: a parcel
+from before learns who it's for when an e-mail of it arrives or is read
+again.
+
+### Test an e-mail
+
+Administrators can see how Parcels reads an e-mail, and why, without
+changing anything. **Test this e-mail** is on each e-mail of a parcel's
+**E-mails**, and on each e-mail in **Needs review** and **Filtered**; it
+downloads the e-mail again from its mailbox. **Test an .eml file**, at the
+bottom of the review card, reads an e-mail you saved from your mailbox, of
+up to 1 MB. The dialog shows:
+
+- how Parcels reads it: the reader, the kind of e-mail, the confidence, the
+  shop, order numbers, items, how its recipient fields match your people
+  (never who), and each shipment's carrier, number, status, days, time
+  window and pickup point, and whether it has a code, never the code;
+- why: whether the sender is verified, and how, and the reader's notes;
+- what Parcels would do with it now: a parcel of its own or join which
+  parcel, wait in **Needs review** or for the local AI, or nothing, and why.
+
+A file's sender is checked with the `Authentication-Results` that Gmail's or
+Outlook.com's server wrote at its top, as they are in the file. Nothing
+proves a file's headers, and the dialog says so; a file without them can't
+be verified. **Read with the local AI** also asks the AI task and says how
+long it took; that call doesn't count in the AI's daily limit or totals.
+Nothing changes: no parcel, **Needs review** or **Filtered** entry,
+notification, event, statistic or "seen" mark. The e-mail stays in memory
+for the request; the diagnostics count the tests.
+
+**Make a sample** makes a copy of the e-mail to share in a bug report, with
+its personal data replaced: names, addresses, postcodes, phone numbers and
+e-mail addresses; tracking, order and customer numbers, by made-up ones of
+the same format and check digit; codes and PINs; items; pickup points; and
+the personal parts of links. A forward, by its subject's "Fwd:", "Enc:",
+"WG:"… or a forwarded message's divider, comes from who forwarded it: their
+name, address and sign-off are replaced too. The shop's own name, address
+and domain stay where they're written whole, also when a word of your
+people's names is in them, as Alex in "Alex Store"; anywhere else that word
+is replaced. Images, attachments and the headers Parcels doesn't need are
+removed. Parcels reads the sample, and makes none unless it reads the same
+as the e-mail, and none of the values it replaced, your people's names or
+any word of them of 3 letters or more, with or without accents, or your
+mailboxes' addresses is left in it outside the shop's own name and address.
+A first name of one or two letters on its own ("Jo") isn't replaced or
+checked: too many words are spelt alike. The dialog shows
+the e-mail and the sample side by side, with what was replaced by kind and
+count, and **Download .eml**. A sample is a made-up test e-mail that still
+needs your review, not an anonymous one: dates, the shop and what was
+bought can still identify an order, and the check only proves that the
+values Parcels knew are gone. Nothing is stored.
 
 ## Delivery day
 
@@ -3161,7 +3356,16 @@ the carrier or the shipper, as "Envios Exemplo" in "your Envios Exemplo
 package". A number given both as a tracking number and as an order number
 is the tracking number when its format names its carrier, as YunExpress's
 `YT…` numbers do, unless the e-mail calls it the order number. Otherwise,
-as a shop's order number of digits, it stays the order number.
+as a shop's order number of digits, it stays the order number. Only a format
+with a check digit, such as UPU's (`AB123456785PT`) and UPS's (`1Z…`), makes
+a number the AI gives as an order number a tracking number. GLS numbers have
+none: one read as an order number stays one, and its parcel joins the one
+with that tracking number as **Each parcel once** in
+[What it does](#what-it-does) says. When the AI also read the shop's own
+order number in a format the carrier could use, as an 8-digit order number
+for GLS, Parcels suggests that join in **Needs review** instead of making it
+itself, since the order number may be another package's. A parser's
+reading joins as before.
 Paack's order IDs are kept as the e-mail writes them, and in Paack's own
 e-mails the part before `_`, given alone as the order number, becomes the
 shipment reference. [docs/ai-benchmark.md](docs/ai-benchmark.md) lists the
@@ -3196,6 +3400,47 @@ instead. After restoring a backup, check the AI task's settings again.
 
 [docs/ai-benchmark.md](docs/ai-benchmark.md) explains how to measure a model
 with made-up e-mails before you rely on it.
+
+### Translated tracking events
+
+17TRACK and the Parcel app pass on what the carrier wrote, often in the
+carrier's language, as "Objeto em trânsito". With **Translate tracking
+events** on in the hub's options, the local AI task translates that news into
+Home Assistant's language, for a parcel's details: the timeline shows the
+translation, marked **Translated**, with **Show original** one tap away.
+Entities, events, automations, the calendar and Assist keep the original,
+since automations may match on it. E-mails give no such text: the page names
+their news in Parcels' own words.
+
+- The AI translates only when no e-mail is due for it, a few texts of one
+  parcel at a time, at most 30 batches a day, each within 2 minutes.
+  Parcels in progress go first; archived ones aren't translated.
+- Translations give way to e-mails: when an e-mail only the AI can read
+  comes while a batch is translating, the batch stops at once, keeping
+  nothing, and comes again later, so the e-mail's Live Activity and
+  notifications don't wait.
+- Numbers, codes, tracking numbers, dates, times, e-mail addresses and
+  links never reach the AI: placeholders stand in for them, and they're put
+  back after. A text with braces of its own, or longer than 300
+  characters, isn't translated.
+- Parcels checks every answer, as Home Assistant doesn't: one translation
+  per text, plain text without markup or links, of a sane length, with each
+  placeholder kept. Otherwise the original stays, and the text is tried
+  again after 6 hours.
+- Text already in Home Assistant's language isn't sent, when an exact
+  carrier phrase or words that only one language uses say so. When they
+  don't, the AI gets the text and returns it unchanged if it's already in
+  that language.
+- Translations are kept in Home Assistant's storage, up to 2,000, the least
+  recently used going first, and never logged; the diagnostics count them.
+  One no page showed for longer than **Delete delivered parcels after**
+  (90 days by default) is forgotten, as a carrier's text may name someone
+  ("Entregue a Maria Silva"), and turning **Translate tracking events** off
+  forgets them all.
+
+As with e-mails, the texts stay in Home Assistant's memory in the AI task's
+conversation for up to 10 minutes, where administrators can watch it, and
+may show in a conversation trace that's running at the time.
 
 ## Automations
 
@@ -3233,8 +3478,10 @@ for it.
 
 Each takes these options, all optional, and each takes several values:
 
-- **People**: their parcels and those of no one, as the Today card's person
-  filter; a private parcel counts only for its owners.
+- **People**: their parcels, those they own or that are for them (see
+  [Who a parcel is for](#who-a-parcel-is-for)), and those of no one, as the
+  Today card's person filter; a private parcel counts only for its owners and
+  who it's for.
 - **Shops**: a shop's name or website ("amazon.es" and "www.amazon.es" are
   Amazon), whatever the case or accents, and in any script ("Озон"), as
   muting compares shops; on a marketplace, its seller too. A shop needs a
@@ -3435,7 +3682,9 @@ downloaded or read, headers included, doesn't turn it on.
 | `parcels.undo_delivery` | Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. A parcel that only the mark was left of, after a re-read found that its e-mails weren't about a parcel, shows no owner or shop, and taking the mark back removes it. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. A delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back. |
 | `parcels.mark_return_picked_up` | Marks a return picked up now (see [Return pickups](#return-pickups)). Its `return_id` is in the return's details on the Parcels page. |
 | `parcels.undo_return_picked_up` | Takes back marking a return picked up. |
-| `parcels.get_deliveries` | Returns what arrives `today` or `tomorrow`, or every parcel still to come (`upcoming`, the default), as the caller may see them on the Parcels page: private parcels are only counted. `person` gives what some people own or no one does, `speech` says it as Assist does, in `language`, and with `tts_engine`, `voice_language` is that engine's code for the language. See [Assist](#assist). |
+| `parcels.export` | Returns the parcels the caller may see, as the page's export does, as JSON rows or CSV text, a page at a time (see [Search and export](#search-and-export)). Called without a user, as from an automation, it leaves out private parcels. |
+| `parcels.get_statistics` | Returns the delivery statistics of the last `months` (1 to 24, 12 by default) by carrier and by shop, as the page's statistics, with the latest promises too (see [Delivery statistics](#delivery-statistics)). |
+| `parcels.get_deliveries` | Returns what arrives `today` or `tomorrow`, or every parcel still to come (`upcoming`, the default), as the caller may see them on the Parcels page: private parcels are only counted. `person` gives what some people own or is for them, or what no one owns, `speech` says it as Assist does, in `language`, and with `tts_engine`, `voice_language` is that engine's code for the language. See [Assist](#assist). |
 | `parcels.refresh` | Checks all mailboxes, and 17TRACK and the Parcel app when they're on, now. The Parcel app is read at most every 10 minutes. |
 | `parcels.reprocess` | Reads a parcel's or review item's e-mails again with the current parsers, optionally with the AI. The parcel stays the same one: its ID, privacy, merges and kept-apart parcels stay, and it isn't announced again. While a new reading waits under **Needs review** or for the AI, the parcel stays as it was; dismissing it there keeps the parcel. Administrators only. |
 | `parcels.trust_sender` | Trusts a sender's domain, so its e-mails are read as shipping e-mails. Give the domain, or the ID of an e-mail under review from a sender Parcels doesn't know. A sender that was ignored isn't any more, and its e-mails are read again as with `parcels.unignore_sender`. Administrators only. |

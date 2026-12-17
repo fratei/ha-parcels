@@ -70,6 +70,11 @@ export function makeParcel(overrides: Partial<Parcel> = {}): Parcel {
     return_window: null,
     return_reminder: false,
     home_event_at: null,
+    translated: 0,
+    recipient: null,
+    recipient_automatic: false,
+    recipient_answerable: false,
+    recipient_question: null,
     ...overrides,
   };
 }

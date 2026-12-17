@@ -171,11 +171,14 @@ KNOWN_SENDERS: dict[str, SenderInfo] = {
         "dpd",
         "dpd",
     ),
+    # GLS Portugal sends from both its domains (TEXT:
+    # https://gls-group.com/PT/en/gls-informs/security-advice/).
     **_entries(
         (
             "gls-group.eu",
             "gls-group.com",
-            "gls-portugal.pt",  # unverified
+            "gls-portugal.pt",
+            "gls-portugal.com",
             "gls-spain.es",  # unverified
             "gls-pakete.de",
             "gls-italy.com",

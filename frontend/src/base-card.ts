@@ -31,6 +31,8 @@ import type { ParcelsReturnDialog } from "./return-dialog.ts";
 import { REVIEW_DONE_EVENT, type ReviewDone } from "./review-state.ts";
 import { SnapshotController } from "./snapshot-controller.ts";
 import { STRINGS, fmt } from "./strings.ts";
+import "./test-email-dialog.ts";
+import type { ParcelsTestEmailDialog, TestEmailRequest } from "./test-email-dialog.ts";
 import type { CustomerReturn, HomeAssistant, Parcel, Snapshot } from "./types.ts";
 import { readDeepLink, withoutDeepLink } from "./url.ts";
 
@@ -176,6 +178,27 @@ export abstract class ParcelsCardBase extends LitElement {
         target()?.focus();
       }
     });
+  }
+
+  /** Test this e-mail, for administrators: over the details, or from the review card. */
+  protected renderTestEmailDialog(): TemplateResult {
+    return html`<parcels-test-email-dialog
+      .hass=${this.hass}
+      .locale=${this.locale}
+    ></parcels-test-email-dialog>`;
+  }
+
+  /** The Test this e-mail dialog, once rendered. */
+  protected testEmailDialog(): ParcelsTestEmailDialog | null {
+    return this.renderRoot.querySelector<ParcelsTestEmailDialog>("parcels-test-email-dialog");
+  }
+
+  /** Gives focus back to `opener` when a dialog closes, or to the card once it's gone. */
+  protected returnFocusTo(opener: HTMLElement | null): () => void {
+    return () => {
+      const target = opener?.isConnected ? opener : this.messageFocusTarget();
+      target?.focus();
+    };
   }
 
   private _dismissActionError(): void {
@@ -513,7 +536,14 @@ export abstract class ParcelsChipCard extends ParcelsCardBase {
       .locale=${this.locale}
       @parcels-error=${this._onDialogError}
       @parcels-open-return=${this._onOpenReturn}
-    ></parcels-details-dialog>`;
+      @parcels-test-email=${this._onTestEmail}
+    ></parcels-details-dialog>${this.renderTestEmailDialog()}`;
+  }
+
+
+  private _onTestEmail(event: CustomEvent<TestEmailRequest>): void {
+    const { pick, opener } = event.detail;
+    void this.testEmailDialog()?.open(pick, this.returnFocusTo(opener));
   }
 
   protected renderReturnDialog(): TemplateResult {

@@ -25,6 +25,9 @@ export const OPEN_PARCEL_EVENT = "parcels-open-parcel";
 /** Asks the card to show a customer return; the detail is the return's id. */
 export const OPEN_RETURN_EVENT = "parcels-open-return";
 
+/** Asks the card to open Test this e-mail over the dialog; the detail is a TestEmailRequest. */
+export const TEST_EMAIL_EVENT = "parcels-test-email";
+
 /** Moves focus back to where it was before the dialog opened. */
 export type ReturnFocus = () => void;
 

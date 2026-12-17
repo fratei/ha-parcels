@@ -19,9 +19,13 @@ from custom_components.parcels.parsers.base import (
 )
 from custom_components.parcels.parsers.carriers import parse_carrier
 from custom_components.parcels.parsers.customs import read_customs
-from custom_components.parcels.parsers.normalize import html_to_text
+from custom_components.parcels.parsers.normalize import (
+    html_to_text,
+    message_from_bytes,
+)
 
 from .test_carriers_common import (
+    FIXTURES,
     LISBON,
     Case,
     Loader,
@@ -4775,6 +4779,16 @@ DELIVERED_IN_GENERAL_IN = {
             "Tu envío está en camino. A partir de mañana, los envíos entregados se "
             "pueden valorar en la app.",
         ),
+        (
+            "en",
+            "Your parcel is on its way. Delivered goods can be returned within 30 days.",
+        ),
+        (
+            "en",
+            "Your parcel is on its way. Delivered parcels and returns can be tracked "
+            "in the app.",
+        ),
+        ("en", "Your parcel is on its way. Delivered parcels: rate them in the app."),
     ],
 )
 def test_delivered_parcels_in_general_tell_no_delivery(lang: str, text: str) -> None:
@@ -4796,3 +4810,221 @@ def test_a_delivery_before_delivered_parcels_in_general_reads_delivered() -> Non
         "in the app.",
     )
     assert result.kind is MailKind.DELIVERED
+
+
+# News that the parcel is on its way, by language.
+ON_ITS_WAY_IN = {
+    "pt": "A sua encomenda está a caminho.",
+    "es": "Tu envío está en camino.",
+    "de": "Ihre Sendung ist unterwegs.",
+    "fr": "Votre colis est en route.",
+    "it": "La tua spedizione è in viaggio.",
+    "nl": "Je pakket is onderweg.",
+    "en": "Your parcel is on its way.",
+}
+# Delivered things in general that aren't this parcel's delivery, by #31's
+# shapes: returns and statistics footers, possessive general sentences,
+# hand-overs to a carrier, a point's footer, and the e-mail's own delivered
+# parcels somewhere that isn't a place. Made up.
+NOT_A_DELIVERY_IN = (
+    (
+        "pt",
+        "As encomendas que foram entregues podem ser devolvidas no prazo de 30 dias.",
+    ),
+    ("es", "Los pedidos que han sido entregados se pueden devolver durante 30 días."),
+    ("fr", "Les colis qui ont été livrés peuvent être retournés sous 30 jours."),
+    (
+        "it",
+        "Gli ordini che sono stati consegnati possono essere restituiti entro 30 giorni.",
+    ),
+    ("pt", "Em 2025 foram entregues mais de 100 milhões de encomendas pelos CTT."),
+    ("es", "En 2025 fueron entregados más de 50 millones de envíos."),
+    ("fr", "En 2025, 50 millions de colis ont été livrés par DPD."),
+    ("it", "Nel 2025 sono state consegnate oltre 50 milioni di spedizioni."),
+    ("pt", "As suas encomendas entregues podem ser avaliadas na app."),
+    ("es", "Tus envíos entregados se pueden valorar en la app."),
+    ("fr", "Vos colis livrés peuvent être notés dans l'app."),
+    ("it", "Le tue spedizioni consegnate possono essere valutate nell'app."),
+    ("en", "Your delivered parcels can be rated in the app."),
+    ("pt", "As suas encomendas foram entregues à transportadora e chegam amanhã."),
+    (
+        "es",
+        "Tus envíos han sido entregados a la agencia de transporte y llegarán mañana.",
+    ),
+    ("fr", "Vos colis ont été livrés au transporteur et arriveront demain."),
+    ("it", "I tuoi pacchi sono stati consegnati al corriere e arriveranno domani."),
+    ("pt", "As encomendas entregues em Cacifo ficam disponíveis durante 3 dias."),
+    ("es", "Los envíos entregados en un Punto Pickup se guardan durante 7 días."),
+    ("fr", "Les colis livrés en Relais Pickup sont conservés 10 jours."),
+    ("it", "Le spedizioni consegnate in un Fermopoint restano in giacenza 10 giorni."),
+    ("en", "Your 2 delivered parcels are now in your account history."),
+    ("en", "Your 2 delivered parcels can be found in the app."),
+)
+
+
+@pytest.mark.parametrize(("lang", "text"), NOT_A_DELIVERY_IN)
+def test_delivered_things_that_arent_this_parcels_delivery(
+    lang: str, text: str
+) -> None:
+    """A footer, a statistic, parcels in general or handed to a carrier tell
+    no delivery and no pickup of this parcel, which is on its way. In doubt,
+    not delivered (#31).
+    """
+    assert _today(lang, f"{ON_ITS_WAY_IN[lang]} {text}").kind is MailKind.IN_TRANSIT
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        ("en", "No worries: out for delivery today!"),
+        ("en", "You can relax: out for delivery today."),
+        ("pt", "Não se preocupe: em distribuição hoje."),
+        ("pt", "Pode ficar descansado: em distribuição hoje."),
+        ("es", "No te preocupes: en reparto hoy."),
+        ("de", "Kein Stress: heute in Zustellung."),
+        ("fr", "Pas de souci : en cours de livraison aujourd'hui."),
+        ("it", "Non preoccuparti: in consegna oggi."),
+        ("nl", "Niet vergeten: vandaag in bezorging."),
+        ("en", "In case you missed it your parcel is out for delivery today."),
+        ("pt", "Caso ainda não saiba a sua encomenda saiu hoje para entrega."),
+        ("es", "Por si no lo sabías tu envío ya está en reparto."),
+    ],
+)
+def test_a_short_statement_after_a_lead_in_wins_over_a_weak_status_label(
+    lang: str, text: str
+) -> None:
+    """A statement without a subject after a lead-in with a negation or
+    "can", or a lead-in without its comma, says it's out (#31).
+    """
+    result = _today(
+        lang, f"{WEAK_LABEL_IN[lang]}\n\n{EXPECTED_TODAY_IN[lang]}\n\n{text}"
+    )
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("lang", "text"),
+    [
+        (
+            "en",
+            "Your parcel is on its way. From tomorrow, we deliver on Saturdays too.",
+        ),
+        (
+            "en",
+            "Your parcel is on its way. Our deliveries will be made from tomorrow on "
+            "Saturdays too.",
+        ),
+        (
+            "en",
+            "Your parcel is on its way. From tomorrow, you can receive parcels at our "
+            "lockers too.",
+        ),
+        (
+            "en",
+            "Your parcel is on its way. From tomorrow, parcels arrive at our new "
+            "Exemplo depot.",
+        ),
+        (
+            "pt",
+            "A sua encomenda está a caminho. A partir de amanhã, as encomendas também "
+            "são entregues ao sábado.",
+        ),
+        (
+            "pt",
+            "A sua encomenda está a caminho. A partir de amanhã, passamos a entregar "
+            "também ao sábado.",
+        ),
+        (
+            "es",
+            "Tu envío está en camino. A partir de mañana, los envíos también se "
+            "entregarán los sábados.",
+        ),
+        ("de", "Ihre Sendung ist unterwegs. Ab morgen wird auch samstags zugestellt."),
+        (
+            "fr",
+            "Votre colis est en route. Dès demain, vous pourrez recevoir vos colis en "
+            "point relais.",
+        ),
+        (
+            "it",
+            "La tua spedizione è in viaggio. Da domani consegneremo anche il sabato.",
+        ),
+        (
+            "nl",
+            "Je pakket is onderweg. Vanaf morgen wordt er ook op zaterdag bezorgd.",
+        ),
+        (
+            "en",
+            "Your parcel is on its way. From Monday, we also deliver on Saturdays.",
+        ),
+        ("en", "Your parcel is on its way. From today, we also deliver on Saturdays."),
+        (
+            "pt",
+            "A sua encomenda está a caminho. A partir de hoje, as encomendas também "
+            "são entregues ao sábado.",
+        ),
+        ("de", "Ihre Sendung ist unterwegs. Ab heute liefern wir auch samstags."),
+        ("en", "Your parcel will be delivered. From Monday, our opening hours change."),
+    ],
+)
+def test_a_sentence_about_the_service_dates_nothing(lang: str, text: str) -> None:
+    """ "From tomorrow, we deliver on Saturdays too" and other news of the
+    service give the parcel no day, and "from today" doesn't make it out for
+    delivery (#31).
+    """
+    result = _today(lang, text)
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.eta is None
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "day"),
+    [
+        ("en", "It will also arrive on Saturday, 12 December.", 12),
+        (
+            "en",
+            "Good news: we also deliver on Saturdays, so it arrives on Saturday 12 "
+            "December.",
+            12,
+        ),
+        ("pt", "Também entregamos ao sábado: chega no sábado, 12 de dezembro.", 12),
+        ("de", "Sie wird auch am Samstag, 12.12., zugestellt.", 12),
+        ("en", "It will be delivered tomorrow, Friday, as well.", 11),
+        ("es", "También llegará el lunes 14/12.", 14),
+    ],
+)
+def test_the_parcels_own_day_with_also_dates_it(lang: str, text: str, day: int) -> None:
+    """ "It will also arrive on Saturday, 12 December" is the parcel's day,
+    not news of the service: the parcel is its subject (#31).
+    """
+    result = _today(lang, f"{ON_ITS_WAY_IN[lang]} {text}")
+    assert result.kind is MailKind.IN_TRANSIT
+    [shipment] = result.shipments
+    assert shipment.eta is not None
+    assert shipment.eta.start == date(2026, 12, day)
+
+
+@pytest.mark.parametrize("domain", ["gls-portugal.pt", "gls-portugal.com"])
+def test_gls_portugal_sends_from_both_its_domains(
+    domain: str, verdict_for: VerdictFor
+) -> None:
+    """GLS Portugal sends from both domains its security advice names: each
+    is a verified GLS sender, read by GLS's reader (#32)."""
+    raw = (FIXTURES / "gls_flex_pt.eml").read_bytes()
+    message = message_from_bytes(
+        raw.replace(b"gls-portugal.pt", domain.encode()),
+        mailbox="alex@example.com",
+        provider_id="gls_flex_pt",
+        provider="google",
+    )
+    verdict = verdict_for(message)
+    assert verdict.verified
+
+    result = parse_message(message, verdict, LISBON)
+
+    assert result.parser == "gls"
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    [shipment] = result.shipments
+    assert (shipment.carrier, shipment.tracking_number) == ("gls", "620417393436")

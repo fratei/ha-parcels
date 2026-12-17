@@ -57,9 +57,11 @@ from custom_components.parcels.const import (
     REASON_UNKNOWN_FORMAT,
     REASON_UNKNOWN_SENDER,
     SIGNAL_AI_UPDATED,
+    TRANSLATE_DAILY_LIMIT,
     MailKind,
 )
 from custom_components.parcels.convert import fill_origin_id, message_origin_id
+from custom_components.parcels.dedup import Contribution, apply_contribution
 from custom_components.parcels.engine import (
     FILL_CHECK_KEY,
     LEROYMERLIN_CHECK_KEY,
@@ -70,6 +72,8 @@ from custom_components.parcels.engine import (
 from custom_components.parcels.mail.errors import MailError
 from custom_components.parcels.models import (
     MessageState,
+    Origin,
+    ParcelEvent,
     ParcelStatus,
     ReviewItem,
     Source,
@@ -80,7 +84,18 @@ from custom_components.parcels.parsers.base import (
     ParseResult,
     SenderVerdict,
 )
-from custom_components.parcels.views import SYSTEM_VIEWER, Viewer, settings_json
+from custom_components.parcels.translate import (
+    BEGIN_MARKER as TEXTS_BEGIN,
+    END_MARKER as TEXTS_END,
+    RETRY_AFTER,
+)
+from custom_components.parcels.views import (
+    SYSTEM_VIEWER,
+    Viewer,
+    details,
+    settings_json,
+    snapshot,
+)
 
 from ..common import (
     OTHER_OWNER,
@@ -215,6 +230,7 @@ async def async_setup(
     *messages: MailMessage,
     mode: str = "suggest",
     model: str = LOCAL_MODEL,
+    **options: Any,
 ) -> ParcelsEngine:
     """Load the hub with a local AI task and a mailbox holding ``messages``."""
     for message in messages:
@@ -222,7 +238,7 @@ async def async_setup(
     entity_id = add_ai_task(hass, model=model)
     hass.config.components.add("ai_task")
     hass.states.async_set(entity_id, "2026-11-17T09:00:00+00:00")
-    add_hub(hass, ai_task_entity=entity_id, ai_mode=mode)
+    add_hub(hass, ai_task_entity=entity_id, ai_mode=mode, **options)
     add_mailbox(hass)
     return await async_setup_parcels(hass)
 
@@ -2287,6 +2303,302 @@ async def test_update_reads_rejected_leroy_merlin_emails_again(
     assert engine.data.messages[message.hash].state is MessageState.APPLIED
     assert not engine.ai.queue
     assert engine.data.engine[LEROYMERLIN_CHECK_KEY]
+
+
+# -- Translations -------------------------------------------------------------
+
+PT_ACCEPTED = "Objeto RR123456785PT aceite em LISBOA às 14:35"
+PT_DELIVERED = "Objeto entregue ao destinatário"
+EN_ARRIVED = "Arrived at the sorting center"
+# What the stand-in model makes of each text it gets; others come back as sent.
+TRANSLATIONS = {
+    "Objeto {1} aceite em LISBOA às {2}": "Item {1} accepted in LISBOA at {2}",
+    "Objeto entregue ao destinatário": "Item delivered to the recipient",
+}
+
+
+def tracked(engine: ParcelsEngine, *labels: str) -> str:
+    """Add a parcel 17TRACK follows, its news in ``labels``; return its id."""
+    now = dt_util.utcnow()
+    origin = Origin(
+        id="17track:RR123456785PT",
+        source=Source.SEVENTEENTRACK,
+        time=now - timedelta(hours=6),
+        carrier="ctt",
+        tracking_number="RR123456785PT",
+    )
+    events = [
+        ParcelEvent(
+            time=now - timedelta(hours=len(labels) - index),
+            source=Source.SEVENTEENTRACK,
+            status=ParcelStatus.IN_TRANSIT,
+            label=label,
+        )
+        for index, label in enumerate(labels)
+    ]
+    applied = apply_contribution(
+        engine.data, Contribution(origin=origin, events=events), now
+    )
+    engine.async_changed()
+    assert applied.parcel_id is not None
+    return applied.parcel_id
+
+
+async def translating(_hass: HomeAssistant, **kwargs: Any) -> FakeResult:
+    """Answer a batch as a model would: one translation per numbered text."""
+    instructions = kwargs["instructions"]
+    if TEXTS_BEGIN not in instructions:
+        return result(kind="in_transit")
+    body = instructions.split(TEXTS_BEGIN)[1].split(TEXTS_END)[0]
+    data = {}
+    for line in body.strip().splitlines():
+        name, text = line.split(": ", 1)
+        data[name] = TRANSLATIONS.get(text, text)
+    return FakeResult("conversation-1", data)
+
+
+def shown(engine: ParcelsEngine, parcel_id: str) -> dict[str, str | None]:
+    """Return the trackers' texts the details show, with their translations."""
+    rows = details(engine, engine.data.parcels[parcel_id], SYSTEM_VIEWER)["timeline"]
+    return {row["label"]: row.get("translated") for row in rows if row["label"]}
+
+
+async def test_trackers_news_is_translated_for_the_page(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    """Numbers and codes never reach the AI; the page shows the translation."""
+    engine = await async_setup(hass, client, translate_events=True)
+    parcel_id = tracked(engine, PT_ACCEPTED, PT_DELIVERED, EN_ARRIVED)
+    generate.side_effect = translating
+
+    assert await engine.ai._async_step() == 0
+
+    generate.assert_awaited_once()
+    call = generate.call_args.kwargs
+    prompt = call["instructions"]
+    assert prompt.splitlines()[0].endswith("into English.")
+    assert "RR123456785PT" not in prompt
+    assert "14:35" not in prompt
+    # Already in English: not sent.
+    assert EN_ARRIVED not in prompt
+    assert call["structure"]({"t1": "a", "t2": "b"})
+    assert shown(engine, parcel_id) == {
+        PT_ACCEPTED: "Item RR123456785PT accepted in LISBOA at 14:35",
+        PT_DELIVERED: "Item delivered to the recipient",
+        EN_ARRIVED: None,
+    }
+    (parcel,) = snapshot(engine, SYSTEM_VIEWER)["parcels"]
+    assert parcel["translated"] == 2
+    # Entities, events and Assist keep the original.
+    labels = {event.label for event in engine.data.parcels[parcel_id].events}
+    assert {PT_ACCEPTED, PT_DELIVERED} <= labels
+
+    # Nothing is left to translate.
+    assert await engine.ai._async_step() > 0
+    generate.assert_awaited_once()
+    translations = engine.ai.diagnostics()["translations"]
+    assert translations["cached"] == 2
+    assert translations["totals"] == {
+        "batches": 1,
+        "translated": 2,
+        "kept": 0,
+        "rejected": 0,
+        "failed": 0,
+        "yielded": 0,
+    }
+
+
+async def test_translations_wait_for_emails(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    """An e-mail due for the AI goes first; translations come after."""
+    engine = await async_setup(hass, client, ctt_message(), translate_events=True)
+    tracked(engine, PT_DELIVERED)
+    generate.side_effect = translating
+
+    assert await engine.ai._async_step() == 0
+    assert engine.ai.queue_size == 0
+    assert TEXTS_BEGIN not in generate.call_args.kwargs["instructions"]
+
+    assert await engine.ai._async_step() == 0
+    assert TEXTS_BEGIN in generate.call_args.kwargs["instructions"]
+    assert generate.await_count == 2
+
+
+async def test_an_email_doesnt_wait_for_a_running_translation(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    """A batch is translating when an e-mail only the AI can read comes: the
+    batch gives way at once, the e-mail goes first, and the batch comes again
+    later, as if it hadn't run (#24)."""
+    engine = await async_setup(hass, client, translate_events=True)
+    parcel_id = tracked(engine, PT_DELIVERED)
+    started = asyncio.Event()
+    batches = 0
+
+    async def answer(hass_: HomeAssistant, **kwargs: Any) -> FakeResult:
+        nonlocal batches
+        if TEXTS_BEGIN in kwargs["instructions"]:
+            batches += 1
+            if batches == 1:
+                started.set()
+                # A slow model: until the batch gives way.
+                await asyncio.Event().wait()
+        return await translating(hass_, **kwargs)
+
+    generate.side_effect = answer
+    step = hass.async_create_task(engine.ai._async_step())
+    await started.wait()
+
+    client.add(ctt_message())
+    await async_sync_again(hass, engine)
+
+    assert step.done()
+    assert step.result() == 0
+    assert engine.ai.queue_size == 1
+    assert shown(engine, parcel_id) == {PT_DELIVERED: None}
+    today = engine.ai.translate_today()
+    assert (today["batches"], today["yielded"], today["failed"]) == (0, 1, 0)
+
+    assert await engine.ai._async_step() == 0
+    assert engine.ai.queue_size == 0
+    assert await engine.ai._async_step() == 0
+    assert shown(engine, parcel_id) == {PT_DELIVERED: "Item delivered to the recipient"}
+    assert engine.ai.translate_today()["batches"] == 1
+
+
+async def test_the_translation_cache_is_forgotten(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    """Entries no page used for longer than parcels are kept go, and all of
+    them once translations are turned off (#24)."""
+    engine = await async_setup(hass, client, translate_events=True)
+    parcel_id = tracked(engine, PT_DELIVERED)
+    generate.side_effect = translating
+    assert await engine.ai._async_step() == 0
+    entries = engine.translator.entries
+    assert len(entries) == 1
+    entries["old"] = ["Antigo", "2026-07-01"]
+    entries["legacy"] = "Texto de antes"
+    now = dt_util.utcnow()
+
+    assert engine.translator.prune(now, 90)
+
+    assert set(entries) == {next(iter(engine.translator.entries)), "legacy"}
+    assert "old" not in entries
+    assert shown(engine, parcel_id) == {PT_DELIVERED: "Item delivered to the recipient"}
+    hass.config_entries.async_update_entry(
+        engine.entry, options={**engine.entry.options, "translate_events": False}
+    )
+    await hass.async_block_till_done()
+    assert engine.data.translations == {}
+    assert not engine.translator.prune(now, 90)
+    assert engine.ai.diagnostics()["translations"]["paused"] is False
+
+
+async def test_no_translation_unless_turned_on(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    engine = await async_setup(hass, client, mode="off", translate_events=False)
+    parcel_id = tracked(engine, PT_DELIVERED)
+
+    assert await engine.ai._async_step() > 0
+
+    generate.assert_not_awaited()
+    assert shown(engine, parcel_id) == {PT_DELIVERED: None}
+    assert "translated" not in snapshot(engine, SYSTEM_VIEWER)["parcels"][0]
+
+
+async def test_translating_doesnt_need_ai_reading_of_emails(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    """With the AI mode off, the AI task still translates when asked to."""
+    engine = await async_setup(hass, client, mode="off", translate_events=True)
+    parcel_id = tracked(engine, PT_DELIVERED)
+    generate.side_effect = translating
+
+    assert await engine.ai._async_step() == 0
+
+    assert shown(engine, parcel_id) == {PT_DELIVERED: "Item delivered to the recipient"}
+
+
+async def test_an_answer_that_fails_the_checks_keeps_the_original(
+    hass: HomeAssistant,
+    client: FakeMailClient,
+    generate: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """And the text waits before it's tried again."""
+    engine = await async_setup(hass, client, translate_events=True)
+    parcel_id = tracked(engine, PT_DELIVERED)
+    generate.return_value = result(data={"t1": "<b>Item delivered</b>"})
+
+    assert await engine.ai._async_step() == 0
+    assert shown(engine, parcel_id) == {PT_DELIVERED: None}
+    assert await engine.ai._async_step() > 0
+    generate.assert_awaited_once()
+
+    freezer.tick(RETRY_AFTER + timedelta(minutes=1))
+    generate.side_effect = translating
+    assert await engine.ai._async_step() == 0
+    assert shown(engine, parcel_id) == {PT_DELIVERED: "Item delivered to the recipient"}
+    assert engine.ai.diagnostics()["translations"]["totals"]["rejected"] == 1
+
+
+async def test_a_failing_or_refused_ai_task_pauses_translations(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    engine = await async_setup(hass, client, translate_events=True)
+    tracked(engine, PT_DELIVERED)
+    generate.side_effect = ServiceValidationError("down")
+
+    assert await engine.ai._async_step() == 0
+    assert await engine.ai._async_step() > 0
+    generate.assert_awaited_once()
+    assert engine.ai.diagnostics()["translations"]["paused"] is True
+    assert engine.ai.diagnostics()["translations"]["totals"]["failed"] == 1
+
+
+async def test_a_cloud_model_never_gets_a_text(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    engine = await async_setup(hass, client, model=CLOUD_MODEL, translate_events=True)
+    tracked(engine, PT_DELIVERED)
+
+    await engine.ai._async_step()
+    await engine.ai._async_step()
+
+    generate.assert_not_awaited()
+    assert engine.ai.diagnostics()["translations"]["totals"]["failed"] == 1
+
+
+async def test_translations_have_a_daily_limit(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    engine = await async_setup(hass, client, translate_events=True)
+    tracked(engine, PT_DELIVERED)
+    engine.ai.translate_today()["batches"] = TRANSLATE_DAILY_LIMIT
+
+    assert await engine.ai._async_step() > 0
+
+    generate.assert_not_awaited()
+
+
+async def test_translations_follow_home_assistants_language(
+    hass: HomeAssistant, client: FakeMailClient, generate: AsyncMock
+) -> None:
+    engine = await async_setup(hass, client, translate_events=True)
+    hass.config.language = "de"
+    tracked(engine, PT_DELIVERED, EN_ARRIVED)
+    generate.side_effect = translating
+
+    assert await engine.ai._async_step() == 0
+
+    prompt = generate.call_args.kwargs["instructions"]
+    assert prompt.splitlines()[0].endswith("into German.")
+    assert "zugestellt" in prompt
+    # English isn't German: sent too.
+    assert EN_ARRIVED in prompt
 
 
 # -- Diagnostics and counters -------------------------------------------------

@@ -57,8 +57,12 @@ describe("dialogs on phones", () => {
     assert.deepEqual(dialogs.sort(), [
       "add-dialog.ts",
       "details-dialog.ts",
+      "export-dialog.ts",
       "feed-dialog.ts",
       "return-dialog.ts",
+      "search-dialog.ts",
+      "stats-dialog.ts",
+      "test-email-dialog.ts",
     ]);
     for (const name of dialogs) {
       const text = source(name);

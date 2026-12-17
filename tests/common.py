@@ -36,7 +36,7 @@ from custom_components.parcels.const import (
 )
 from custom_components.parcels.engine import MailboxRuntime, ParcelsEngine, get_engine
 from custom_components.parcels.mail import MessageMeta, SyncResult
-from custom_components.parcels.mail.errors import MailNotFound
+from custom_components.parcels.mail.errors import MailNotFound, MailServerError
 from custom_components.parcels.parsers.base import MailMessage
 from custom_components.parcels.parsers.normalize import message_from_bytes
 
@@ -87,6 +87,8 @@ class FakeMailClient:
         self.provider = provider
         self.address = address
         self.messages: dict[str, MailMessage] = {}
+        # The e-mails as sent, for the fixtures delivered by path.
+        self.raw: dict[str, bytes] = {}
         self.pending: list[MessageMeta] = []
         self.sync_error: Exception | None = None
         self.fetch_errors: dict[str, Exception] = {}
@@ -100,7 +102,9 @@ class FakeMailClient:
         self, message: MailMessage | str, *, provider_id: str | None = None
     ) -> MessageMeta:
         """Deliver an e-mail, or the ``.eml`` fixture at a relative path."""
+        raw: bytes | None = None
         if isinstance(message, str):
+            raw = (EMAIL_FIXTURES / message).read_bytes()
             message = load_message(message, mailbox=self.address)
         message = dataclasses.replace(
             message,
@@ -109,6 +113,8 @@ class FakeMailClient:
             provider=self.provider,
         )
         self.messages[message.provider_id] = message
+        if raw is not None:
+            self.raw[message.provider_id] = raw
         meta = meta_for(message)
         self.pending.append(meta)
         return meta
@@ -165,6 +171,18 @@ class FakeMailClient:
             return self.messages[provider_id]
         except KeyError:
             raise MailNotFound("the e-mail was deleted") from None
+
+    async def async_fetch_raw(self, provider_id: str) -> bytes:
+        """Return one e-mail as sent: a fixture delivered by path."""
+        self.fetches.append(provider_id)
+        if (error := self.fetch_errors.get(provider_id)) is not None:
+            raise error
+        if provider_id not in self.messages:
+            raise MailNotFound("the e-mail was deleted")
+        try:
+            return self.raw[provider_id]
+        except KeyError:
+            raise MailServerError("no raw content") from None
 
 
 def add_hub(hass: HomeAssistant, **options: Any) -> MockConfigEntry:

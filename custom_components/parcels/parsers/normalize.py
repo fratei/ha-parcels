@@ -612,6 +612,9 @@ class _TextExtractor(HTMLParser):
     ) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
+        # The parts emitted inside a blockquote: an earlier e-mail a reply
+        # or a forward quotes.
+        self.quoted: list[int] = []
         self.size = 0
         self.links: list[Link] = []
         self._skip: list[str] = []
@@ -679,6 +682,8 @@ class _TextExtractor(HTMLParser):
         if self._line_start and not self._pre and not text.strip():
             return
         self.parts.append(text)
+        if self._open.get("blockquote"):
+            self.quoted.append(len(self.parts) - 1)
         self.size += len(text)
         self._line_start = text.endswith("\n")
         if self._href is not None:
@@ -1422,6 +1427,17 @@ class _TextExtractor(HTMLParser):
 def html_to_text(html: str) -> tuple[str, tuple[Link, ...]]:
     """Convert HTML to plain text and the links it contains. Never fetches.
 
+    See ``html_to_texts``, which also gives the text without its quotes.
+    """
+    text, _unquoted, links = html_to_texts(html)
+    return text, links
+
+
+def html_to_texts(html: str) -> tuple[str, str | None, tuple[Link, ...]]:
+    """Convert HTML to plain text, without its quotes too, and its links.
+
+    The text without what blockquotes hold is None when there are none.
+
     Only what a reader sees is kept. Scripts, styles, the head and similar
     elements are dropped, and so is text that inline styles or the ``hidden``
     attribute hide: ``display:none``, ``visibility:hidden``, ``font-size:0``
@@ -1435,7 +1451,15 @@ def html_to_text(html: str) -> tuple[str, tuple[Link, ...]]:
         # A later html or body tag's style also applies to the text before it,
         # so read the HTML again with the page's final root attributes.
         parser = _extract(html, parser.root_attrs)
-    return _clean_text("".join(parser.parts)), tuple(parser.links)
+    unquoted = None
+    if parser.quoted:
+        quoted = set(parser.quoted)
+        unquoted = _clean_text(
+            "".join(
+                part for index, part in enumerate(parser.parts) if index not in quoted
+            )
+        )
+    return _clean_text("".join(parser.parts)), unquoted, tuple(parser.links)
 
 
 def _extract(
@@ -1506,8 +1530,12 @@ def _decode_payload(part: Message) -> str:
         return payload.decode("latin-1", errors="replace")
 
 
-def _body(message: Message) -> tuple[str, tuple[Link, ...]]:
-    """Return the text and links of the best body part."""
+def _body(message: Message) -> tuple[str, str | None, tuple[Link, ...]]:
+    """Return the text, without its quotes too, and the links of the best body part.
+
+    The text without quotes is None when the part quotes nothing (see
+    ``html_to_texts``).
+    """
     part: Message | None = None
     if isinstance(message, EmailMessage):
         with contextlib.suppress(Exception):
@@ -1519,12 +1547,12 @@ def _body(message: Message) -> tuple[str, tuple[Link, ...]]:
     ):
         part = message
     if part is None:
-        return "", ()
+        return "", None, ()
     content = _decode_payload(part)
     if part.get_content_subtype() == "html":
-        return html_to_text(content)
+        return html_to_texts(content)
     text = _clean_text(content[:MAX_HTML_CHARS])
-    return text, links_from_text(text)
+    return text, None, links_from_text(text)
 
 
 def _raw_headers(message: Message) -> list[tuple[str, str]]:
@@ -1637,7 +1665,7 @@ def message_from_bytes(
     sender_name, sender = _address(message, "From", first("from"))
     _, reply_to = _address(message, "Reply-To", first("reply-to"))
     subject = _decoded_header(message, "Subject", first("subject"))
-    text, links = _body(message)
+    text, unquoted, links = _body(message)
     auth_header = headers.get("authentication-results")
     return MailMessage(
         message_id=first("message-id").strip(),
@@ -1649,6 +1677,7 @@ def message_from_bytes(
         subject=subject,
         date=_date(message, raw_headers),
         text=text,
+        unquoted=unquoted,
         links=links,
         reply_to=reply_to or None,
         auth=parse_authentication_results(auth_header) if auth_header else None,
@@ -1707,8 +1736,9 @@ def message_from_graph(item: Mapping[str, Any], *, mailbox: str) -> MailMessage:
     body = body if isinstance(body, Mapping) else {}
     content = body.get("content")
     content = content if isinstance(content, str) else ""
+    unquoted = None
     if str(body.get("contentType") or "html").lower() == "html":
-        text, links = html_to_text(content)
+        text, unquoted, links = html_to_texts(content)
     else:
         text = _clean_text(content[:MAX_HTML_CHARS])
         links = links_from_text(text)
@@ -1725,6 +1755,7 @@ def message_from_graph(item: Mapping[str, Any], *, mailbox: str) -> MailMessage:
         subject=subject,
         date=sent or datetime.now(UTC),
         text=text,
+        unquoted=unquoted,
         links=links,
         reply_to=reply_to or None,
         auth=parse_authentication_results(auth_header) if auth_header else None,

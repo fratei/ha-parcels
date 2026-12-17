@@ -213,6 +213,27 @@ describe("todayView", () => {
     assert.equal(everyone.returns.length, 2);
   });
 
+  test("a parcel for someone is theirs too, as triggers count it", () => {
+    const parcels = [on("for-sam", TODAY, { owners: [ALEX], recipient: SAM })];
+    assert.deepEqual(
+      todayView(snapshot(parcels), SAM).boxes.map((box) => box.parcel.id),
+      ["for-sam"],
+    );
+    assert.deepEqual(
+      todayView(snapshot(parcels), ALEX).boxes.map((box) => box.parcel.id),
+      ["for-sam"],
+    );
+  });
+
+  test("a private parcel for someone stays its owners', as a gift", () => {
+    const parcels = [on("gift", TODAY, { owners: [ALEX], recipient: SAM, private: true })];
+    assert.deepEqual(todayView(snapshot(parcels), SAM).boxes, []);
+    assert.deepEqual(
+      todayView(snapshot(parcels), ALEX).boxes.map((box) => box.parcel.id),
+      ["gift"],
+    );
+  });
+
   test("an estimate is no delivery day", () => {
     const estimated = makeParcel({
       id: "est",

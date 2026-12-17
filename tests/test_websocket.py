@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import AsyncIterator
+import csv
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
+import io
+import json
 import logging
 import re
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.auth.models import User
@@ -26,6 +30,7 @@ from pytest_homeassistant.common import (
 )
 from pytest_homeassistant.typing import MockHAClientWebSocket, WebSocketGenerator
 
+from custom_components.parcels.ai.validate import Validation
 from custom_components.parcels.attention import REASON_LATE, REASON_STUCK, Concern
 from custom_components.parcels.const import (
     DOMAIN,
@@ -48,6 +53,7 @@ from custom_components.parcels.dedup import (
 )
 from custom_components.parcels.engine import RELIST_KEY, ParcelsEngine
 from custom_components.parcels.estimates import Estimate
+from custom_components.parcels.export import BOM, FIELDS
 from custom_components.parcels.mail.errors import MailError, MailServerError
 from custom_components.parcels.models import (
     FINAL_ATTEMPTS,
@@ -68,7 +74,12 @@ from custom_components.parcels.models import (
     order_key,
 )
 from custom_components.parcels.parsers.auth import parse_authentication_results
-from custom_components.parcels.parsers.base import Eta, MailMessage, message_hash
+from custom_components.parcels.parsers.base import (
+    Eta,
+    MailMessage,
+    ParseResult,
+    message_hash,
+)
 from custom_components.parcels.return_window import ReturnWindow
 from custom_components.parcels.services import MAX_LIST
 from custom_components.parcels.views import (
@@ -83,6 +94,7 @@ from custom_components.parcels.websocket import OVERRIDES_SCHEMA, UPDATE_DELAY
 
 from .common import (
     ADDRESS,
+    EMAIL_FIXTURES,
     OTHER_OWNER,
     OWNER,
     FakeMailClient,
@@ -891,6 +903,307 @@ async def test_viewer_for(
     assert await async_viewer(hass, "deleted-user") == Viewer(is_admin=False)
 
 
+# -- Export -------------------------------------------------------------------
+
+
+async def test_export(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    sam_ws: MockHAClientWebSocket,
+    sam: User,
+) -> None:
+    """The page's Export: a CSV that starts with the byte order mark, or a
+    JSON, named after today, of the parcels the user may see.
+    """
+    (alex_parcel,) = engine.data.parcels
+    await call(hass, "update", {"parcel_id": alex_parcel, "pickup_code": "4711"})
+    sam_parcel = await add(hass, DHL_NUMBER, user=sam, carrier="dhl", private=True)
+
+    table = await result(ws, "parcels/export")
+
+    assert (table["filename"], table["mime"]) == ("parcels-2026-11-17.csv", "text/csv")
+    assert table["content"].startswith(BOM)
+    assert "4711" not in table["content"]
+    header, *rows = csv.reader(
+        io.StringIO(table["content"].removeprefix(BOM), newline="")
+    )
+    assert header == list(FIELDS)
+    assert [row[0] for row in rows] == [alex_parcel]
+    assert table["count"] == 1
+    semicolons = await result(ws, "parcels/export", separator=";")
+    assert semicolons["content"].startswith(f'{BOM}"id";"shop";')
+
+    data = await result(sam_ws, "parcels/export", format="json")
+    assert (data["filename"], data["mime"]) == (
+        "parcels-2026-11-17.json",
+        "application/json",
+    )
+    assert {row["id"] for row in json.loads(data["content"])["parcels"]} == {
+        alex_parcel,
+        sam_parcel,
+    }
+
+    await call(hass, "archive", {"parcel_id": alex_parcel})
+    assert (await result(ws, "parcels/export", archived=False))["count"] == 0
+    assert (await result(ws, "parcels/export"))["count"] == 1
+    await error(ws, "parcels/export", separator="|")
+
+
+async def test_statistics(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    sam_ws: MockHAClientWebSocket,
+) -> None:
+    """The page's Statistics: the action's figures, the same for everyone."""
+    (parcel_id,) = engine.data.parcels
+    await call(hass, "mark_delivered", {"parcel_id": parcel_id})
+
+    shown = await result(ws, "parcels/statistics", months=3)
+
+    assert shown == await result(sam_ws, "parcels/statistics", months=3)
+    assert (shown["months"], shown["total"]["delivered"]) == (3, 1)
+    assert [row["carrier"] for row in shown["carriers"]] == ["ctt"]
+    assert (await result(ws, "parcels/statistics"))["months"] == 12
+    await error(ws, "parcels/statistics", months=0)
+
+
+# -- Owner tools ----------------------------------------------------------------
+
+
+def _eml(path: str, **replace: str) -> str:
+    """Return a fixture as the page sends a chosen file: base64."""
+    raw = (EMAIL_FIXTURES / path).read_bytes()
+    for old, new in replace.items():
+        raw = raw.replace(old.encode(), new.encode())
+    return base64.b64encode(raw).decode()
+
+
+async def test_test_email_reads_an_email_and_changes_nothing(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    review: dict[str, str],
+) -> None:
+    """A parcel's e-mail, one under review, a filtered one or a file: how
+    Parcels reads it, why, and what it would do now. Nothing changes: the
+    store, the lists and the events stay as they were.
+    """
+    (parcel_id,) = engine.data.parcels
+    origin_id = next(
+        o.id for o in engine.data.parcels[parcel_id].origins.values() if o.message
+    )
+    (filtered_id,) = engine.data.filtered
+    before = engine.data.as_dict()
+    added = async_capture_events(hass, EVENT_PARCEL_ADDED)
+    changed = async_capture_events(hass, EVENT_STATUS_CHANGED)
+
+    shown = await result(
+        ws, "parcels/test_email", parcel_id=parcel_id, origin_id=origin_id
+    )
+
+    assert (shown["source"], shown["checked_as"], shown["ai"]) == (
+        "mailbox",
+        None,
+        None,
+    )
+    reading = shown["reading"]
+    assert (reading["reader"], reading["kind"]) == ("ctt", "in_transit")
+    assert reading["shipments"][0]["tracking_number"] == CTT_NUMBER
+    assert reading["shipments"][0]["has_code"] is False
+    sender = shown["why"]["sender"]
+    assert (sender["domain"], sender["verified"]) == ("ctt.pt", True)
+    # Read again, it stays a parcel of its own.
+    assert shown["would"] == {
+        "action": "apply",
+        "shipments": [{"tracking_number": CTT_NUMBER, "parcels": []}],
+    }
+    under_review = await result(ws, "parcels/test_email", review_id=review[SHOP])
+    assert under_review["would"]["action"] == "review"
+    filtered = await result(ws, "parcels/test_email", filtered_id=filtered_id)
+    assert filtered["would"]["action"] == "filtered"
+    # Another e-mail of the same parcel, from a file, joins it.
+    other = await result(
+        ws,
+        "parcels/test_email",
+        eml=_eml(
+            "carriers/ctt_in_transit_pt.eml", **{"Message-ID: <": "Message-ID: <x"}
+        ),
+    )
+    assert (other["source"], other["checked_as"]) == ("file", "google")
+    [joined] = other["would"]["shipments"]
+    assert [p["id"] for p in joined["parcels"]] == [parcel_id]
+    assert joined["parcels"][0]["title"]
+    # A file whose checks no mailbox wrote: its sender can't be verified.
+    forged = await result(
+        ws,
+        "parcels/test_email",
+        eml=_eml(
+            "carriers/ctt_in_transit_pt.eml",
+            **{
+                "Authentication-Results: mx.google.com;": "Authentication-Results: mx.example.net;"
+            },
+        ),
+    )
+    assert forged["checked_as"] is None
+    assert forged["would"] == {"action": "review", "reason": "untrusted_authserv"}
+
+    await hass.async_block_till_done()
+    assert engine.data.as_dict() == before
+    assert not added
+    assert not changed
+    assert engine.owner_counts["tested"] == 5
+
+
+async def test_test_email_with_the_local_ai(
+    hass: HomeAssistant, engine: ParcelsEngine, ws: MockHAClientWebSocket
+) -> None:
+    """Only when asked, timed; the AI's totals don't count it."""
+    (parcel_id,) = engine.data.parcels
+    origin_id = next(
+        o.id for o in engine.data.parcels[parcel_id].origins.values() if o.message
+    )
+    pick = {"parcel_id": parcel_id, "origin_id": origin_id}
+    shown = await result(ws, "parcels/test_email", **pick, use_ai=True)
+    assert shown["ai"] == {"error": "not_configured", "seconds": None}
+
+    reading = ParseResult(parser="ai", kind=MailKind.SHIPPED, merchant="Worten")
+    before = engine.data.as_dict()
+    with (
+        patch.object(
+            ParcelsEngine,
+            "ai_entity",
+            new_callable=PropertyMock,
+            return_value="ai_task.local",
+        ),
+        patch(
+            "custom_components.parcels.owner_tools.async_extract",
+            return_value=Validation(reading),
+        ) as extract,
+    ):
+        shown = await result(ws, "parcels/test_email", **pick, use_ai=True)
+    extract.assert_awaited_once()
+    assert shown["ai"]["error"] is None
+    assert isinstance(shown["ai"]["seconds"], float)
+    assert shown["ai"]["reading"]["merchant"] == "Worten"
+    assert engine.data.as_dict() == before
+
+
+async def test_test_email_refuses(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    sam_ws: MockHAClientWebSocket,
+    review: dict[str, str],
+) -> None:
+    """One e-mail at a time, a readable file of at most 1 MB, administrators only."""
+    await refused(ws, "parcels/test_email", "choose_one_email")
+    await refused(
+        ws,
+        "parcels/test_email",
+        "choose_one_email",
+        review_id=review[SHOP],
+        filtered_id="f_x",
+    )
+    await refused(ws, "parcels/test_email", "choose_one_email", parcel_id="p_x")
+    await refused(ws, "parcels/test_email", "unknown_message", review_id="r_missing")
+    await refused(ws, "parcels/test_email", "file_unreadable", eml="not base64!")
+    too_large = base64.b64encode(b"x" * (1024 * 1024 + 1)).decode()
+    await refused(ws, "parcels/test_email", "file_too_large", eml=too_large)
+    for command in ("parcels/test_email", "parcels/test_email/sample"):
+        err = await error(sam_ws, command, review_id=review[SHOP])
+        assert err["code"] == "unauthorized"
+
+
+async def test_test_email_of_a_deleted_email(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    client: FakeMailClient,
+) -> None:
+    """Gone from its mailbox: said, and nothing is noted, unlike reading it again."""
+    (parcel_id,) = engine.data.parcels
+    origin = next(
+        o for o in engine.data.parcels[parcel_id].origins.values() if o.message
+    )
+    record = engine.data.messages[origin.message]
+    refs = dict(record.refs)
+    for provider_id in refs.values():
+        client.delete(provider_id)
+    for command in ("parcels/test_email", "parcels/test_email/sample"):
+        await refused(
+            ws, command, "message_gone", parcel_id=parcel_id, origin_id=origin.id
+        )
+    assert engine.data.messages[origin.message].refs == refs
+
+
+async def test_an_anonymised_sample_of_an_email(
+    hass: HomeAssistant, engine: ParcelsEngine, ws: MockHAClientWebSocket
+) -> None:
+    """Made in memory, for review: the original's text and the sample's, what
+    was replaced by kind and count; nothing is kept.
+    """
+    (parcel_id,) = engine.data.parcels
+    origin_id = next(
+        o.id for o in engine.data.parcels[parcel_id].origins.values() if o.message
+    )
+    before = engine.data.as_dict()
+
+    shown = await result(
+        ws, "parcels/test_email/sample", parcel_id=parcel_id, origin_id=origin_id
+    )
+
+    assert shown["ok"] is True
+    assert shown["reason"] is None
+    assert shown["filename"] == "parcels-sample-2026-11-17.eml"
+    assert CTT_NUMBER in shown["original_text"]
+    assert CTT_NUMBER not in shown["sample_text"]
+    assert CTT_NUMBER not in shown["eml"]
+    assert "alex@example.com" not in shown["eml"].lower()
+    kinds = {entry["kind"]: entry for entry in shown["replaced"]}
+    assert kinds["tracking_number"]["formats"] == [{"before": "S10", "after": "S10"}]
+    from_file = await result(
+        ws, "parcels/test_email/sample", eml=_eml("carriers/ctt_in_transit_pt.eml")
+    )
+    assert from_file["ok"] is True
+    assert engine.data.as_dict() == before
+    assert engine.owner_counts["sample_made"] == 2
+
+
+async def test_owner_tools_need_the_parcel_shown(
+    hass: HomeAssistant, engine: ParcelsEngine, ws: MockHAClientWebSocket
+) -> None:
+    """An administrator doesn't test the e-mail of a parcel private to someone
+    else, nor sample it: as its details, it isn't theirs to see (#28)."""
+    (parcel_id,) = engine.data.parcels
+    parcel = engine.data.parcels[parcel_id]
+    origin = next(o for o in parcel.origins.values() if o.message)
+    parcel.private = True
+    origin.owners = ("person.someone_else",)
+    parcel.touch(parcel.updated)
+    for command in ("parcels/test_email", "parcels/test_email/sample"):
+        await refused(
+            ws, command, "not_allowed", parcel_id=parcel_id, origin_id=origin.id
+        )
+
+
+async def test_a_sample_replaces_the_numbers_the_ai_read(
+    hass: HomeAssistant, engine: ParcelsEngine, ws: MockHAClientWebSocket
+) -> None:
+    """A code no reader reads stays, unless the page sends it as a number the
+    local AI read in the test (#28)."""
+    eml = _eml("carriers/ctt_in_transit_pt.eml", Olá="Ref. QZ4471. Olá")
+    kept = await result(ws, "parcels/test_email/sample", eml=eml)
+    assert kept["ok"] is True
+    assert "QZ4471" in kept["eml"]
+
+    shown = await result(ws, "parcels/test_email/sample", eml=eml, numbers=["QZ4471"])
+
+    assert shown["ok"] is True
+    assert "QZ4471" not in shown["eml"]
+
+
 # -- Subscribing --------------------------------------------------------------
 
 
@@ -1411,6 +1724,38 @@ async def test_review_accept(
     )
     assert state.pickup_point == "Locker 12"
     assert review[UPS] not in engine.data.review
+
+
+async def test_review_accept_joins_the_parcel_with_its_number(
+    engine: ParcelsEngine, ws: MockHAClientWebSocket, review: dict[str, str]
+) -> None:
+    """An accepted reading that gives a parcel's tracking number as its order
+    number joins that parcel, as by its number (#32)."""
+    number = "12345678901"
+    parcel_id = apply_contribution(
+        engine.data,
+        contribution(
+            "msg:shop#0",
+            carrier="gls",
+            number=number,
+            merchant="Exemplo Store",
+            orders=("EX-1001",),
+        ),
+        dt_util.utcnow(),
+    ).parcel_id
+    engine.async_changed()
+
+    accepted = await result(
+        ws,
+        "parcels/review/accept",
+        review_id=review[UPS],
+        overrides={"carrier": "gls", "tracking_numbers": [], "order_numbers": [number]},
+    )
+
+    assert accepted["parcel_ids"] == [parcel_id]
+    parcel = engine.data.parcels[parcel_id]
+    assert (parcel.state.tracking_number, parcel.state.carrier) == (number, "gls")
+    assert parcel.auto_merged is None
 
 
 async def test_review_accept_reference(

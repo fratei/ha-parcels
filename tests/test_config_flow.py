@@ -94,6 +94,7 @@ HUB_INPUT: dict[str, Any] = {
     "archive_days": 7,
     "purge_days": 30,
     "ai_mode": "off",
+    "translate_events": False,
 }
 
 
@@ -509,6 +510,7 @@ async def test_hub_options(
         "test_device": "phone-device-id",
         "ai_task_entity": "ai_task.local_ollama",
         "ai_mode": "auto",
+        "translate_events": True,
     }
 
     result = await hass.config_entries.options.async_init(hub_entry.entry_id)
@@ -628,6 +630,7 @@ async def test_hub_options_doorstep(
         ({"test_mode": True}, {"test_device": "test_device_required"}),
         ({"cutoff_time": "07:30:00"}, {"cutoff_time": "cutoff_before_start"}),
         ({"archive_days": 30}, {"purge_days": "purge_before_archive"}),
+        ({"translate_events": True}, {"translate_events": "translate_needs_ai_task"}),
         ({"heads_up_time": "21:00:00"}, {"heads_up_time": "heads_up_in_quiet_hours"}),
         ({"heads_up_time": "07:00:00"}, {"heads_up_time": "heads_up_in_quiet_hours"}),
     ],

@@ -155,3 +155,12 @@ def test_table_is_consistent() -> None:
 def test_is_shop_domain(domain: str, expected: bool) -> None:
     """Shops ship through carriers; carriers, Amazon and free mail aren't shops."""
     assert is_shop_domain(domain) is expected
+
+
+@pytest.mark.parametrize("domain", ["gls-portugal.pt", "gls-portugal.com"])
+def test_gls_portugal_s_domains_are_gls(domain: str) -> None:
+    """Both domains GLS Portugal sends from are GLS's, for its reader and
+    its tracking links (#32)."""
+    info = lookup(f"noreply.{domain}")
+    assert info is not None
+    assert (info.kind, info.carrier, info.parser) == ("carrier", "gls", "gls")

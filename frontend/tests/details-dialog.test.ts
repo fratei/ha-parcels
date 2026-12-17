@@ -10,7 +10,9 @@ import {
   type DetailsOpenOptions,
 } from "../src/details-dialog.ts";
 import type { LocaleOptions } from "../src/format.ts";
+import { TEST_EMAIL_EVENT } from "../src/dialog-base.ts";
 import { normalizeDetails, normalizeSnapshot } from "../src/normalize.ts";
+import type { TestEmailRequest } from "../src/test-email-dialog.ts";
 import type {
   Concern,
   Estimate,
@@ -1402,6 +1404,151 @@ describe("an e-mail of a parcel", () => {
       renderText(host._renderOriginBody(row, true)),
       /data-email-link/,
     );
+  });
+
+  test("an administrator can test it: the card opens Test this e-mail over the details", () => {
+    const host = dialog() as PickupHost & {
+      _renderRowActions(row: unknown, movable: boolean): TemplateResult;
+      dispatchEvent(event: Event): boolean;
+    };
+    const row = {
+      ids: ["m1", "m1:ai"],
+      lead: "m1",
+      header: "CTT",
+      when: "",
+      said: "",
+      facts: [],
+      items: [],
+      ai: null,
+      email: true,
+      emailUrl: null,
+      edits: false,
+      splitBlocked: null,
+      sender: "email:CTT",
+    };
+    assert.doesNotMatch(renderText(host._renderRowActions(row, false)), /data-test-email/);
+
+    host.snapshot = { ...host.snapshot!, settings: { ...host.snapshot!.settings, user_is_admin: true } };
+    const actions = host._renderRowActions(row, false);
+    assert.match(
+      renderText(actions),
+      /data-test-email aria-label="Test this e-mail: CTT" aria-haspopup="dialog"> Test this e-mail </,
+    );
+    const sent: CustomEvent<TestEmailRequest>[] = [];
+    host.dispatchEvent = (event: Event) => sent.push(event as CustomEvent<TestEmailRequest>) > 0;
+    const button = { focus() {} };
+    (listener(actions, "data-test-email") as (event: MouseEvent) => void)({
+      currentTarget: button,
+    } as unknown as MouseEvent);
+    assert.equal(sent[0]?.type, TEST_EMAIL_EVENT);
+    assert.deepEqual(sent[0]?.detail, {
+      pick: { parcel_id: MARKED.id, origin_id: "m1" },
+      opener: button,
+    });
+  });
+});
+
+describe("who a parcel is for", () => {
+  const SAM_NAME = { "person.sam": { attributes: { friendly_name: "Sam Example" } } };
+
+  function answering(parcel: Parcel): {
+    host: DetailsHost & { _renderFacts(parcel: Parcel): TemplateResult };
+    sent: Record<string, unknown>[];
+  } {
+    const host = dialog(parcel) as DetailsHost & { _renderFacts(parcel: Parcel): TemplateResult };
+    const sent: Record<string, unknown>[] = [];
+    host.hass = {
+      states: SAM_NAME,
+      callWS: async (message: Record<string, unknown>) => {
+        sent.push(message);
+        return null;
+      },
+    };
+    host._open = true;
+    return { host, sent };
+  }
+
+  test("asks, without changing anything until Yes or No", async () => {
+    const parcel = makeParcel({ id: "p1", merchant: "Example Shop", recipient_question: "person.sam" });
+    const { host, sent } = answering(parcel);
+    const html = renderText(host._renderView(parcel));
+    assert.match(html, /data-recipient-question> .*<strong id="recipient-question">For Sam Example\?<\/strong>/);
+    assert.match(html, /data-recipient-yes aria-label="Yes, it's for Sam Example" aria-disabled="false"> Yes </);
+    assert.match(html, /data-recipient-no aria-label="No, it isn't for Sam Example" aria-disabled="false"> No </);
+    assert.doesNotMatch(html, /data-recipient>/);
+
+    (listener(host._renderView(parcel), "data-recipient-yes") as () => void).call(host);
+    await flush();
+    assert.deepEqual(sent, [
+      { type: "parcels/recipient", parcel_id: "p1", person_id: "person.sam", answer: "yes" },
+    ]);
+  });
+
+  test("names the person it's for, and how Parcels knows", async () => {
+    const parcel = makeParcel({
+      id: "p1",
+      recipient: "person.sam",
+      recipient_automatic: true,
+      recipient_answerable: true,
+    });
+    const { host, sent } = answering(parcel);
+    const facts = host._renderFacts(parcel);
+    assert.match(
+      renderText(facts),
+      /<dt>For<\/dt><dd><span data-recipient>Sam Example · named in its e-mail<\/span> <button type="button" class="link-btn" data-recipient-not aria-disabled="false"> Not for Sam Example <\/button><\/dd>/,
+    );
+    (listener(facts, "data-recipient-not") as () => void).call(host);
+    await flush();
+    assert.equal(sent[0]?.answer, "no");
+
+    const confirmed = { ...parcel, recipient_automatic: false, recipient_answerable: false };
+    const html = renderText(answering(confirmed).host._renderFacts(confirmed));
+    assert.match(html, /<span data-recipient>Sam Example · you said so<\/span><\/dd>/);
+    assert.doesNotMatch(html, /data-recipient-not/);
+  });
+
+  test("says nothing of a person Home Assistant doesn't have", () => {
+    const parcel = makeParcel({ id: "p1", recipient: "person.gone", recipient_question: "person.gone" });
+    const { host } = answering(parcel);
+    const html = renderText(host._renderView(parcel));
+    assert.doesNotMatch(html, /data-recipient/);
+  });
+});
+
+describe("a tracker's news in another language", () => {
+  test("shows the translation, with the tracker's own words one tap away", () => {
+    const details = normalizeDetails({
+      parcel: { id: "p1", status: "in_transit" },
+      timeline: [
+        {
+          time: "2030-03-04T09:05:00+00:00",
+          status: "in_transit",
+          source: "seventeentrack",
+          label: "Objeto em trânsito",
+          translated: "Item in transit",
+        },
+        { time: "2030-03-04T10:00:00+00:00", status: "in_transit", source: "seventeentrack", label: "Sorted" },
+      ],
+    });
+    assert.ok(details);
+    const host = dialog() as DetailsHost & { _toggleOriginal(key: string): void };
+    host.locale = { language: "en-GB", hour12: false, timeZone: "UTC" };
+    const html = renderText(host._renderTimeline(details.timeline));
+    assert.match(
+      html,
+      /<div>Item in transit<\/div> <div class="entry-meta" data-translated> Translated · <button type="button" class="link-btn"> Show original <\/button>/,
+    );
+    assert.doesNotMatch(html, /Objeto em trânsito/);
+    assert.equal(html.match(/data-translated/g)?.length, 1);
+
+    const show = listener(host._renderTimeline(details.timeline), 'class="link-btn"') as () => void;
+    show.call(host);
+    const original = renderText(host._renderTimeline(details.timeline));
+    assert.match(
+      original,
+      /<div>Objeto em trânsito<\/div> <div class="entry-meta" data-translated> Original · <button type="button" class="link-btn"> Show translation <\/button>/,
+    );
+    assert.doesNotMatch(original, /Item in transit/);
   });
 });
 

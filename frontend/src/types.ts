@@ -301,6 +301,16 @@ export interface Parcel {
   return_reminder: boolean;
   /** When Home Assistant last noted something at the door for it; null without notes or when restricted. */
   home_event_at: string | null;
+  /** How many of its trackers' texts the details show translated; 0 without. */
+  translated: number;
+  /** Who it's for, a person entity, from its e-mails or the user; null when not known or restricted. */
+  recipient: string | null;
+  /** The e-mails gave the person's full name; false when the user said so. */
+  recipient_automatic: boolean;
+  /** This user may say it isn't for the recipient. */
+  recipient_answerable: boolean;
+  /** The person to ask about, "For Alex?", to those who may answer; null otherwise. */
+  recipient_question: string | null;
 }
 
 /** What the parser or the AI read from an e-mail; also the shape of accept overrides. */
@@ -510,6 +520,8 @@ export interface TimelineEntry {
   status: ParcelStatus;
   source: TimelineSource;
   label: string;
+  /** The tracker's text in Home Assistant's language, by the local AI; null when not translated. */
+  translated: string | null;
   /** The source gave no date that could be read: `time` only orders the entry. */
   undated: boolean;
   /** Of an undated entry, the source gave the day but not the time: `time` is on that day. */
@@ -630,6 +642,8 @@ export interface HomeAssistant {
   language?: string;
   locale?: HassLocale;
   user?: { is_admin?: boolean };
+  /** Entity states, for people's names. */
+  states?: Readonly<Record<string, { attributes?: { friendly_name?: unknown } } | undefined>>;
   config?: { time_zone?: string };
   themes?: { darkMode?: boolean };
   callWS<T>(message: HassMessage): Promise<T>;

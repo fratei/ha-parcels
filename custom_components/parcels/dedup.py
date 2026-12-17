@@ -169,14 +169,17 @@ from .parsers.senders import (
     ships_with_many,
 )
 from .parsers.tracking import (
+    CARRIER_PATTERNS,
     PAACK_STEM_RE,
     amazon_logistics_number,
+    check_digit_ok,
     detect_carrier,
     is_s10,
     normalize_tracking_number,
     number_key_text,
     paack_stem,
     tracking_url,
+    ups_check_digit_ok,
     validate_tracking_number,
 )
 
@@ -249,11 +252,13 @@ _PROBLEMS = frozenset({ParcelStatus.ATTEMPTED, ParcelStatus.EXCEPTION})
 KEPT_APART = "kept_apart"
 HELD_GUESSES = "held_guesses"
 REPAIR_KEY = "repair"
-REPAIR_VERSION = 6
+# 7 was an unreleased candidate's: stores it wrote must run 8's steps too.
+REPAIR_VERSION = 8
 AMAZON_REPAIR_KEY = "amazon_carrier_repaired"
 PLACEHOLDER_REPAIR_KEY = "placeholder_items_repaired"
 FRAGMENT_REPAIR_KEY = "fragment_items_repaired"
 AMAZON_LINKS_KEY = "amazon_links"
+NUMBER_REPAIR_KEY = "number_order_joined"
 ORDER_FOLD_KEY = "order_fold"
 TYPED_JOIN_KEY = "typed_join"
 RELAY_LINKS_KEY = "relay_links"
@@ -516,10 +521,13 @@ JoinKey = tuple[str, ...]
 def join_keys(parcel: Parcel) -> set[JoinKey]:
     """Return the keys the deduplication can join a parcel to others by.
 
-    Its tracking numbers, whatever the carrier, shipment references, orders
-    and Amazon shipments, and the order a number typed by hand may be.
+    Its tracking numbers, whatever the carrier, and what it gives as an order
+    or a reference that another parcel may have as its tracking number (see
+    :func:`orders_as_numbers`), shipment references, orders and Amazon
+    shipments, and the order a number typed by hand may be.
     """
     keys: set[JoinKey] = {("number", key.number) for key in parcel_numbers(parcel)}
+    keys.update(("number", number) for number in parcel_orders_as_numbers(parcel))
     keys.update(("reference", *key) for key in parcel_reference_keys(parcel))
     keys.update(("order", key) for key in parcel_order_keys(parcel))
     if typed := typed_order_key(parcel):
@@ -2293,6 +2301,357 @@ def _points_away(
     return bool(found) and package.id not in found
 
 
+# --- One number: a parcel's tracking number, another's order ---------------------
+
+# What an origin gives as an order or a reference is compared with tracking
+# numbers from this length: a shorter one is a shop's own number.
+ORDER_NUMBER_MIN_LENGTH = 8
+
+
+def tracking_format(number: str, carrier: str | None) -> bool:
+    """Return True when a number is in a carrier's documented tracking format.
+
+    The carrier's, or without one the carrier its format names (see
+    detect_carrier), check digit included where the format has one (see
+    validate_tracking_number). A carrier whose format Parcels doesn't know
+    has none: any number would fit it.
+    """
+    number = normalize_tracking_number(number)
+    if not carrier or carrier == "other":
+        carrier = detect_carrier(number)
+    if not carrier:
+        return False
+    if not (
+        carrier in CARRIER_PATTERNS or is_s10(number) or ups_check_digit_ok(number)
+    ):
+        return False
+    return validate_tracking_number(number, carrier)
+
+
+def orders_as_numbers(origin: Origin) -> set[str]:
+    """Return what an origin gives as its orders or its shipment's reference,
+    as tracking numbers compare.
+
+    A shop's e-mail, or the local AI's reading of a carrier's, may give the
+    carrier's tracking number as an order number ("Encomenda 12345678901"):
+    see :func:`_pair_by_number`. Only for an origin without a tracking
+    number of its own, and never Paack's references: they name a shipment,
+    which all its packages share.
+    """
+    if origin.tracking_number or _paack_stem(origin):
+        return set()
+    values = [*origin.order_numbers]
+    if origin.reference:
+        values.append(origin.reference)
+    return {
+        key
+        for value in values
+        if len(key := number_key_text(value)) >= ORDER_NUMBER_MIN_LENGTH
+    }
+
+
+def parcel_orders_as_numbers(parcel: Parcel) -> set[str]:
+    """Return what a parcel's origins give as orders or references, as
+    tracking numbers compare (see :func:`orders_as_numbers`)."""
+    found: set[str] = set()
+    for origin in parcel.origins.values():
+        found |= orders_as_numbers(origin)
+    return found
+
+
+def _number_carriers(parcel: Parcel, number: str) -> set[str | None]:
+    """Return the carriers a parcel gives a tracking number with.
+
+    As its e-mails, trackers or the user said, also a carrier the user
+    corrected: None for none, or "Other". Not the one its format names.
+    """
+    stated = {
+        origin.carrier
+        for origin in parcel.origins.values()
+        if origin.carrier and origin.carrier != "other"
+    }
+    found: set[str | None] = {
+        origin.carrier if origin.carrier in stated else None
+        for origin in parcel.origins.values()
+        if origin.tracking_number and number_key_text(origin.tracking_number) == number
+    }
+    state = parcel.state
+    if (
+        state.tracking_number
+        and number_key_text(state.tracking_number) == number
+        and state.carrier in stated
+    ):
+        found.add(state.carrier)
+    return found
+
+
+def _number_join(tracked: Parcel, ordered: Parcel, number: str) -> bool | None:
+    """Return whether a number makes two parcels one.
+
+    ``tracked`` has the number as its tracking number, ``ordered`` gives it
+    as an order or a reference. True when their carriers agree, or one has
+    none, and the number is in the carrier's documented format (see
+    :func:`tracking_format`); when no side says whose number it is, as with
+    "Other", in a format with a check digit (see check_digit_ok). False, for
+    the user to say, when only the format is missing; when ``ordered`` gives
+    another number of that carrier's that ``tracked`` doesn't have, as an
+    order sent in two packages does ("Volumes: 620417393436 e 620417393016"):
+    it may be either; or when one is private and the other someone else's
+    (see :func:`_private_apart`). None when their carriers differ, or
+    anything else tells them apart, such as another tracking number or other
+    orders. Not their shops: a marketplace's carrier names the seller
+    ("Exemplo Bricolage" and "EXAMPLE SUPPLY (EXEMPLO)"). A number typed by
+    hand that may be the order's is the typed order's to weigh (see
+    :func:`typed_order_key`).
+    """
+    typed = tracked.state.typed_number
+    if typed and number_key_text(typed) == number:
+        return None
+    named = detect_carrier(number)
+    other = ordered.state.carrier if ordered.state.carrier != "other" else None
+    family = carrier_family(other or named)
+    agreeing = [
+        carrier
+        for carrier in _number_carriers(tracked, number)
+        if family is None
+        or carrier_family(carrier or named) is None
+        or carrier_family(carrier or named) == family
+    ]
+    if not agreeing or _parcels_conflict(tracked, ordered, numbers=True, shared=number):
+        return None
+
+    def fits(value: str, carrier: str | None) -> bool:
+        given = carrier or other
+        return tracking_format(value, given) if given else check_digit_ok(value)
+
+    formats = [carrier for carrier in agreeing if fits(number, carrier)]
+    if not formats or _private_apart(tracked, ordered):
+        return False
+    held = {key.number for key in parcel_numbers(tracked)}
+    return not any(
+        fits(value, carrier)
+        for value in parcel_orders_as_numbers(ordered) - held - {number}
+        for carrier in formats
+    )
+
+
+def _shops_differ(parcels: Collection[Parcel]) -> bool:
+    """Return True when two of the parcels name shops, and no name of one is in
+    the other's: "Exemplo Bricolage" and "EXEMPLO BRICOLAGE PORTUGAL" are one
+    shop, "Wook" and "Yoox" two."""
+    named = [keys for parcel in parcels if (keys := _shop_keys(parcel))]
+    return any(
+        not any(a in b or b in a for a in one for b in two)
+        for index, one in enumerate(named)
+        for two in named[index + 1 :]
+    )
+
+
+def _private_apart(first: Parcel, second: Parcel) -> bool:
+    """Return True when one parcel is private and the other has an owner it hasn't.
+
+    Joined, that owner would see the private parcel: only its owners may join
+    them, from a suggestion only they see. A parcel without owners has none.
+    """
+    return any(
+        private.private and not set(other.state.owners) <= set(private.state.owners)
+        for private, other in ((first, second), (second, first))
+    )
+
+
+def _number_held_apart(data: ParcelsData, number: str) -> bool:
+    """Return True when the user keeps a parcel with a number as its tracking
+    number apart from one with it as an order or a reference."""
+    if not _kept_apart_pairs(data):
+        return False
+    apart = _apart_checker(data)
+    holders = [
+        parcel
+        for parcel in data.parcels.values()
+        if any(key.number == number for key in parcel_numbers(parcel))
+    ]
+    return any(
+        apart(holder, parcel)
+        for parcel in data.parcels.values()
+        if number in parcel_orders_as_numbers(parcel)
+        for holder in holders
+    )
+
+
+def _number_targets(data: ParcelsData, contribution: Contribution) -> set[str]:
+    """Return the parcels an e-mail joins because one of them has as its
+    tracking number what the other gives as an order or a reference.
+
+    When the number makes them one (see :func:`_number_join`): as a key,
+    in either order of arrival. Not a parcel the user keeps the e-mail
+    apart from, nor when the user keeps a parcel with the number as its
+    tracking number apart from one with it as an order.
+    """
+    origin = contribution.origin
+    own = number_key_text(origin.tracking_number) if origin.tracking_number else ""
+    given = orders_as_numbers(origin)
+    if not own and not given:
+        return set()
+    incoming = Parcel(
+        id=_INCOMING,
+        created=origin.time,
+        updated=origin.time,
+        origins={origin.id: origin},
+        events=list(contribution.events),
+        private=contribution.private,
+    )
+    found: dict[str, str] = {}
+    for pid, parcel in data.parcels.items():
+        if (
+            own
+            and own in parcel_orders_as_numbers(parcel)
+            and _number_join(incoming, parcel, own)
+        ):
+            found[pid] = own
+        for number in given:
+            if any(
+                key.number == number for key in parcel_numbers(parcel)
+            ) and _number_join(parcel, incoming, number):
+                found[pid] = number
+    if len(found) > 1:
+        # Several parcels match: which one it is is the user's to say.
+        return set()
+    return {
+        pid
+        for pid, number in found.items()
+        if not kept_apart_from(data, (origin.id,), data.parcels[pid])
+        and not _number_held_apart(data, number)
+    }
+
+
+def _pair_by_number(
+    data: ParcelsData,
+    pool: Iterable[Parcel],
+    apart: Callable[[Parcel, Parcel], bool],
+    now: datetime,
+    result: Reconciled,
+    *,
+    suggest: bool = True,
+) -> int:
+    """Join parcels where one's tracking number is the other's order number.
+
+    A shop's e-mail, or the local AI's reading of a carrier's, may give the
+    carrier's tracking number as an order number or the shipment's
+    reference. A parcel of the pool and another that has that number as its
+    tracking number are one when the number makes them one (see
+    :func:`_number_join`): joined as by a key, in either order of arrival,
+    not as a guess. When only the carrier's format is missing, the user gets
+    a suggestion, with ``suggest``. Pairs the user keeps apart stay apart.
+    Returns how many parcels joined.
+    """
+    wanted = {parcel.id for parcel in pool}
+    joined = 0
+    while pair := _number_pair(data, wanted, apart, joinable=True):
+        target, other = sorted(pair, key=lambda parcel: (parcel.created, parcel.id))
+        _join_by_number(data, target, other, now, result)
+        wanted.add(target.id)
+        joined += 1
+    if suggest:
+        offered: set[frozenset[str]] = set()
+        for tracked, ordered in _number_pairs(data, wanted, apart, joinable=False):
+            if (
+                ordered.archived is None
+                and (pair_ids := frozenset((tracked.id, ordered.id))) not in offered
+            ):
+                offered.add(pair_ids)
+                result.suggestions.append(
+                    _suggestion(tracked, [ordered], None, REASON_SAME_NUMBER)
+                )
+    return joined
+
+
+def _number_pairs(
+    data: ParcelsData,
+    wanted: Collection[str],
+    apart: Callable[[Parcel, Parcel], bool],
+    *,
+    joinable: bool,
+) -> Iterator[tuple[Parcel, Parcel]]:
+    """Yield the pairs a number makes one (``joinable``), or that only the
+    carrier's format keeps from it, with at least one parcel in ``wanted``:
+    the parcel with the tracking number first. Not when the user keeps a
+    parcel with the number as its tracking number apart from one with it as
+    an order, as e-mails are joined (see :func:`_number_targets`)."""
+    wanted_ids = set(wanted)
+    tracked: dict[str, dict[str, Parcel]] = defaultdict(dict)
+    givers: dict[str, set[str]] = defaultdict(set)
+    for parcel in data.parcels.values():
+        for key in parcel_numbers(parcel):
+            tracked[key.number][parcel.id] = parcel
+        for number in parcel_orders_as_numbers(parcel):
+            givers[number].add(parcel.id)
+    held: dict[str, bool] = {}
+    for parcel in sorted(data.parcels.values(), key=lambda p: (p.created, p.id)):
+        given = sorted(parcel_orders_as_numbers(parcel))
+        named = {
+            holder.id: holder
+            for number in given
+            for holder in tracked.get(number, {}).values()
+            if holder.id != parcel.id
+        }
+        if len(named) > 1 and _shops_differ(named.values()):
+            # Its numbers are packages whose carriers name different shops:
+            # it is none of them for sure (#32).
+            continue
+        for number in given:
+            holders = tracked.get(number, {})
+            # Several parcels with the number, or giving it: the user says.
+            several = len(holders) > 1 or len(givers[number] - holders.keys()) > 1
+            for holder in holders.values():
+                if (
+                    holder.id == parcel.id
+                    or not {holder.id, parcel.id} & wanted_ids
+                    or apart(holder, parcel)
+                ):
+                    continue
+                if number not in held:
+                    held[number] = _number_held_apart(data, number)
+                if held[number]:
+                    continue
+                how = _number_join(holder, parcel, number)
+                if how and several:
+                    how = False
+                if how is joinable:
+                    yield holder, parcel
+
+
+def _number_pair(
+    data: ParcelsData,
+    wanted: Collection[str],
+    apart: Callable[[Parcel, Parcel], bool],
+    *,
+    joinable: bool,
+) -> tuple[Parcel, Parcel] | None:
+    return next(_number_pairs(data, wanted, apart, joinable=joinable), None)
+
+
+def _join_by_number(
+    data: ParcelsData, target: Parcel, other: Parcel, now: datetime, result: Reconciled
+) -> None:
+    """Merge ``other`` into ``target``, which a shared number makes one.
+
+    As a key joins them: no guess to undo, though the user may split them.
+    The merged parcel stays archived only when it was and nothing open that
+    isn't finished joined it.
+    """
+    joining_open = other.archived is None
+    merge_parcels(data, target.id, (other.id,), now, keep_archived=True)
+    if (
+        target.archived is not None
+        and joining_open
+        and not target.state.terminal
+        and not target.not_mine
+    ):
+        target.archived = None
+    result.changed.add(target.id)
+    result.removed.add(other.id)
+
+
 def _normalise(origin: Origin) -> None:
     if origin.tracking_number:
         origin.tracking_number = normalize_tracking_number(origin.tracking_number)
@@ -2396,6 +2755,8 @@ def apply_contribution(
                     loose.add(pid)
     if origin.amazon_shipment_id:
         strong |= _shipment_targets(data, origin, strong)
+    if contribution.anchor is None:
+        strong |= _number_targets(data, contribution)
 
     targets = set(strong)
     reason: str | None = None
@@ -2744,6 +3105,11 @@ def merge_parcels(
         target.private = target.private or other.private
         target.delivery_rejected = target.delivery_rejected or other.delivery_rejected
         target.home_events = home_events(target.home_events, other.home_events)
+        # Who the user said each was for, or wasn't: a No stands.
+        target.recipient_no = tuple(
+            dict.fromkeys((*target.recipient_no, *other.recipient_no))
+        )
+        target.recipient_yes = target.recipient_yes or other.recipient_yes
         target.created = min(target.created, other.created)
         if target.auto_merged is None:
             target.auto_merged = other.auto_merged
@@ -2963,6 +3329,8 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
                 archived=parcel.archived,
                 delivery_rejected=parcel.delivery_rejected,
                 not_mine=parcel.not_mine,
+                recipient_yes=parcel.recipient_yes,
+                recipient_no=parcel.recipient_no,
                 auto_merged=replace(flag) if flag is not None else None,
                 lost=lost,
                 kept_origins=tuple(
@@ -3043,6 +3411,8 @@ def revive_shell(
         delivery_rejected=shell.delivery_rejected,
         not_mine=shell.not_mine,
         home_events=list(shell.home_events),
+        recipient_yes=shell.recipient_yes,
+        recipient_no=shell.recipient_no,
     )
     data.parcels[parcel.id] = parcel
     return parcel.id, True
@@ -4047,6 +4417,7 @@ def _parcels_conflict(
     carried: bool = False,
     numbers: bool = False,
     typed: bool = False,
+    shared: str | None = None,
 ) -> bool:
     """Return True when two parcels can't be the same parcel.
 
@@ -4055,6 +4426,8 @@ def _parcels_conflict(
     ``numbers``, two parcels with the same tracking number, read as two
     carriers' numbers, may be one. With ``typed``, a parcel known only by a
     number typed as the other's order may be it (see :func:`_typed_for`).
+    ``shared`` is a number one has as its tracking number and the other as
+    an order or a reference: as either, it tells them apart from nothing.
     """
     one, two = first.state, second.state
     if (
@@ -4079,11 +4452,24 @@ def _parcels_conflict(
         ):
             return True
         orders_one, orders_two = parcel_order_keys(first), parcel_order_keys(second)
+        if shared is not None:
+            orders_one = _without_number(orders_one, shared)
+            orders_two = _without_number(orders_two, shared)
         if orders_one and orders_two and not orders_one & orders_two:
             return True
-    return _references_differ(
-        parcel_reference_keys(first), parcel_reference_keys(second)
-    )
+    references = parcel_reference_keys(first), parcel_reference_keys(second)
+    if shared is not None:
+        references = tuple(
+            {key for key in side if number_key_text(key[1]) != shared}
+            for side in references
+        )
+    return _references_differ(*references)
+
+
+def _without_number(keys: set[str], number: str) -> set[str]:
+    """Return order keys without those of an order with this number."""
+    written = re.sub(r"[^0-9A-Z]", "", number.upper())
+    return {key for key in keys if key.rpartition(":")[2] != written}
 
 
 def _keys_compatible(first: str, second: str) -> bool:
@@ -7149,6 +7535,7 @@ def reconcile(
             result.changed.add(parcel.id)
 
     _unguess_order_news(data, _reconcile_pool(data, start), now, result)
+    _pair_by_number(data, _reconcile_pool(data, start), apart, now, result)
     moved_out = _settle(data, start, apart, now, result, revisit=True)
     merged = len(result.removed)
     _join_typed(data, apart, now, result)
@@ -7579,6 +7966,9 @@ def repair_store(data: ParcelsData, now: datetime, since: int = 0) -> set[str]:
       offered only them goes.
     * (6) So are the pieces of promotions and footers that the local AI
       gave as items, such as "Recomende" and "e ganhe".
+    * (8) Parcels where one's tracking number is what the other gives as an
+      order number or a reference join, as :func:`_pair_by_number` joins
+      them, however old they are.
     * A shop's recommendations read as items are dropped.
     * Parcels of one order that are the same package are merged, undoably.
     * Orders are recorded again under the current order keys.
@@ -7588,7 +7978,8 @@ def repair_store(data: ParcelsData, now: datetime, since: int = 0) -> set[str]:
 
     The other steps can run again harmlessly. The fourth step's counts go to
     the engine state under ``AMAZON_REPAIR_KEY``, the fifth's under
-    ``PLACEHOLDER_REPAIR_KEY`` and the sixth's under ``FRAGMENT_REPAIR_KEY``.
+    ``PLACEHOLDER_REPAIR_KEY``, the sixth's under ``FRAGMENT_REPAIR_KEY``
+    and the eighth's under ``NUMBER_REPAIR_KEY``.
     """
     unproven = {"origins": 0, "senders": 0, "answers": 0}
     for domain, prefs in data.senders.items():
@@ -7646,6 +8037,12 @@ def repair_store(data: ParcelsData, now: datetime, since: int = 0) -> set[str]:
     changed |= _drop_recommendations(data, now)
     merged = Reconciled()
     apart = _apart_checker(data)
+    if since < 8:
+        data.engine[NUMBER_REPAIR_KEY] = {
+            "parcels": _pair_by_number(
+                data, list(data.parcels.values()), apart, now, merged, suggest=False
+            )
+        }
     _merge_by_order(data, None, apart, now, merged)
     _pair_by_day(data, _reconcile_pool(data, _EPOCH), apart, now, merged)
     changed |= merged.changed

@@ -31,6 +31,8 @@ from .errors import (
 REQUEST_TIMEOUT = 30.0
 # Bodies above this size are parsed in an executor thread.
 OFFLOAD_PARSE_BYTES = 256 * 1024
+# The largest e-mail downloaded as it was sent, for an owner's sample.
+MAX_RAW_BYTES = 5 * 1024 * 1024
 
 # Returns the access token. Called with a token the API rejected, it returns
 # a refreshed one.
@@ -89,6 +91,9 @@ class MailClient(Protocol):
 
     async def async_fetch(self, provider_id: str) -> MailMessage:
         """Download one full e-mail and normalise it."""
+
+    async def async_fetch_raw(self, provider_id: str) -> bytes:
+        """Download one e-mail as it was sent (RFC 5322), for an owner's sample."""
 
 
 def build_url(url: str, params: QueryParams | None = None) -> URL:
@@ -167,18 +172,42 @@ class ApiClient:
         step) is refreshed once and the request made again. ``per_message``
         marks a request for one e-mail, whose refusal concerns that e-mail.
         """
+        body = await self.async_get_bytes(
+            url, params=params, headers=headers, per_message=per_message
+        )
+        try:
+            data = json.loads(body)
+        except ValueError:
+            raise MailServerError("response is not JSON") from None
+        if not isinstance(data, dict):
+            raise MailServerError("response is not a JSON object")
+        return data
+
+    async def async_get_bytes(
+        self,
+        url: str | URL,
+        *,
+        params: QueryParams | None = None,
+        headers: Mapping[str, str] | None = None,
+        per_message: bool = False,
+        limit: int | None = None,
+    ) -> bytes:
+        """GET a response's body, as async_get_json does; at most ``limit`` bytes.
+
+        A longer body fails as a server error.
+        """
         request_url = url if isinstance(url, URL) else build_url(url, params)
         token = await self._get_token(None)
         try:
             return await self._async_request(
-                request_url, token, headers, per_message=per_message
+                request_url, token, headers, per_message=per_message, limit=limit
             )
         except _TokenRejected:
             pass
         token = await self._get_token(token)
         try:
             return await self._async_request(
-                request_url, token, headers, per_message=per_message
+                request_url, token, headers, per_message=per_message, limit=limit
             )
         except _TokenRejected as err:
             raise MailAuthError(str(err)) from None
@@ -190,8 +219,9 @@ class ApiClient:
         headers: Mapping[str, str] | None,
         *,
         per_message: bool,
-    ) -> dict[str, Any]:
-        """GET a JSON object with ``token``."""
+        limit: int | None = None,
+    ) -> bytes:
+        """GET a response's body with ``token``."""
         request_headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
@@ -215,20 +245,19 @@ class ApiClient:
                     ):
                         raise _TokenRejected(str(error))
                     raise error
-                body = await response.read()
+                if limit is not None:
+                    body = await response.content.read(limit + 1)
+                    if len(body) > limit:
+                        raise MailServerError("response too large")
+                else:
+                    body = await response.read()
         except MailError:
             raise
         except TimeoutError as err:
             raise MailServerError("request timed out") from err
         except aiohttp.ClientError as err:
             raise MailServerError(f"request failed ({type(err).__name__})") from err
-        try:
-            data = json.loads(body)
-        except ValueError:
-            raise MailServerError("response is not JSON") from None
-        if not isinstance(data, dict):
-            raise MailServerError("response is not a JSON object")
-        return data
+        return body
 
     def _status_error(
         self,

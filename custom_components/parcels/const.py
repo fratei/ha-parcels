@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.6.0"
+VERSION: Final = "0.7.0"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1
@@ -51,6 +51,8 @@ CONF_ARCHIVE_DAYS: Final = "archive_days"
 CONF_PURGE_DAYS: Final = "purge_days"
 CONF_AI_TASK: Final = "ai_task_entity"
 CONF_AI_MODE: Final = "ai_mode"
+# Trackers' texts in Home Assistant's language, by the AI task (see translate.py).
+CONF_TRANSLATE_EVENTS: Final = "translate_events"
 CONF_DASHBOARD_PATH: Final = "dashboard_path"
 # The Parcel app (parcelapp.net): off while there's no API key.
 CONF_PARCEL_APP_KEY: Final = "parcel_app_key"
@@ -134,6 +136,10 @@ AI_SHADOW_DAILY_LIMIT: Final = 5
 # Calls a day that fill in what a parser missed; "Check again" isn't counted.
 AI_FILL_DAILY_LIMIT: Final = 20
 AI_MAX_INPUT_CHARS: Final = 6000
+# A batch of trackers' texts to translate: its own, shorter time limit, and
+# at most this many batches a day (research-070-ai-stats-export.md, C).
+TRANSLATE_TIMEOUT: Final = timedelta(seconds=120)
+TRANSLATE_DAILY_LIMIT: Final = 30
 
 # Confidence at or above which parser results are applied directly.
 CONFIDENCE_APPLY: Final = 0.7

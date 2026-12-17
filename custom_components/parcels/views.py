@@ -108,6 +108,7 @@ from .return_window import (
 
 if TYPE_CHECKING:
     from .engine import ParcelsEngine
+    from .translate import Translator
 
 PERSON_DOMAIN = "person"
 # How many senders the page names for the e-mails Parcels couldn't read.
@@ -132,28 +133,37 @@ class Viewer:
     persons: frozenset[str] = frozenset()
 
     def can_see(self, parcel: Parcel) -> bool:
-        """Return True when the user may see a parcel's details."""
+        """Return True when the user may see a parcel's details.
+
+        A private parcel shows to its owners only, not to who it's for: a gift
+        stays hidden (see ``Parcel.people``).
+        """
         if not parcel.private:
             return True
-        owners = parcel.state.owners
-        if owners:
-            return not self.persons.isdisjoint(owners)
+        people = parcel.people
+        if people:
+            return not self.persons.isdisjoint(people)
         return self.is_admin
 
     def owns(self, parcel: Parcel) -> bool:
-        """Return True when the user may see what is only a parcel's owners'.
+        """Return True when the user may see what is only a parcel's people's.
 
-        That's its owners, or administrators when it has none, whether it's
-        private or not.
+        That's its owners and who it's for, or administrators when it has
+        none, whether it's private or not; of a private parcel, its owners
+        only (see ``Parcel.people``).
         """
-        owners = parcel.state.owners
-        if owners:
-            return not self.persons.isdisjoint(owners)
+        people = parcel.people
+        if people:
+            return not self.persons.isdisjoint(people)
         return self.is_admin
 
     def owns_private(self, parcel: Parcel) -> bool:
         """Return True when a parcel is private to the user, among others."""
-        return parcel.private and not self.persons.isdisjoint(parcel.state.owners)
+        return parcel.private and not self.persons.isdisjoint(parcel.people)
+
+    def may_answer(self, parcel: Parcel) -> bool:
+        """Return True when the user may say who a parcel is for."""
+        return self.can_see(parcel) and (self.is_admin or self.owns(parcel))
 
     def may_decide(self, first: Parcel, second: Parcel) -> bool:
         """Return True when the user may merge two parcels or keep them apart.
@@ -187,6 +197,11 @@ class Viewer:
 
 # Automations, scripts and other calls without a user.
 SYSTEM_VIEWER = Viewer(is_admin=True)
+# Who sees no private parcel at all, as the persistent notification: calls
+# without a user that hand parcels out, as parcels.export. Not
+# SYSTEM_VIEWER, which sees the private parcels no one owns
+# (research-070-ai-stats-export.md, E).
+NO_PRIVATE_VIEWER = Viewer(is_admin=False)
 
 
 def viewer_for(hass: HomeAssistant, user: User | None) -> Viewer:
@@ -346,6 +361,7 @@ def parcel_json(
     return_window: ReturnWindow | None = None,
     return_reminder: bool = False,
     workdays: WorkingDaysLike | None = None,
+    translated: int = 0,
 ) -> dict[str, Any]:
     """Return a parcel as the page shows it.
 
@@ -357,6 +373,8 @@ def parcel_json(
     :mod:`.attention`), only that it's late or missed its window, and no
     estimate (see :mod:`.estimates`), nor what customs hold it for. With ``workdays``, a parcel waiting at a point
     has its typical last day when no e-mail gave one (see :mod:`.pickups`).
+    ``translated`` counts its trackers' texts the details show translated
+    (see :mod:`.translate`), so that open details load again when it changes.
     """
     state = parcel.state
     eta = state.eta
@@ -499,6 +517,15 @@ def parcel_json(
         ),
         "restricted": restricted,
     }
+    if translated and not restricted:
+        result["translated"] = translated
+    # Who it's for, a person; and whom to ask about, to those who may answer.
+    if state.recipient and not restricted:
+        result["recipient"] = state.recipient
+        result["recipient_automatic"] = state.recipient_automatic
+        result["recipient_answerable"] = viewer.may_answer(parcel)
+    if state.recipient_question and viewer.may_answer(parcel):
+        result["recipient_question"] = state.recipient_question
     if restricted:
         result.update(
             merchant=None,
@@ -860,6 +887,7 @@ def snapshot(engine: ParcelsEngine, viewer: Viewer) -> dict[str, Any]:
                 return_window=open_return_window(parcel, today),
                 return_reminder=has_return_reminder(data, parcel),
                 workdays=engine.workdays,
+                translated=engine.translator.translated(parcel),
             )
             for parcel in data.parcels.values()
         ],
@@ -893,10 +921,13 @@ def _timeline_source(entry: TimelineEntry) -> str:
 _TRACKERS = frozenset({Source.SEVENTEENTRACK, Source.PARCELAPP})
 
 
-def _timeline_rows(entries: Iterable[TimelineEntry]) -> list[dict[str, Any]]:
+def _timeline_rows(
+    entries: Iterable[TimelineEntry], translator: Translator | None = None
+) -> list[dict[str, Any]]:
     """Return a parcel's accepted timeline entries as the page shows them.
 
-    Each row shows once. After a merge, the trackers' origins of one
+    A tracker's text the AI translated comes as "translated" too, the
+    original staying "label" (see :mod:`.translate`). Each row shows once. After a merge, the trackers' origins of one
     shipment, such as one for each of its numbers, give every scan twice: a
     row with the same time, status and label as an earlier one, from the
     same source or both from 17TRACK or the Parcel app, is left out.
@@ -931,6 +962,12 @@ def _timeline_rows(entries: Iterable[TimelineEntry]) -> list[dict[str, Any]]:
         )
         if key not in seen:
             seen.add(key)
+            if (
+                tracker
+                and translator is not None
+                and (text := translator.translation(row["label"]))
+            ):
+                row["translated"] = text
             rows.append(row)
     return rows
 
@@ -981,7 +1018,7 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
     """
     data = engine.data
     timeline = _with_home_rows(
-        _timeline_rows(parcel.state.timeline), parcel.home_events
+        _timeline_rows(parcel.state.timeline, engine.translator), parcel.home_events
     )
     orders = []
     for key in sorted(parcel_order_keys(parcel)):

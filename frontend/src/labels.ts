@@ -207,6 +207,15 @@ export function leftAtLabel(value: unknown): string | null {
   return meaning(LEFT_AT_LABELS, value);
 }
 
+/** A person's name in Home Assistant, from the person entity; null when it isn't there. */
+export function personName(
+  hass: { states?: Readonly<Record<string, { attributes?: { friendly_name?: unknown } } | undefined>> } | undefined,
+  personId: string,
+): string | null {
+  const name = hass?.states?.[personId]?.attributes?.friendly_name;
+  return typeof name === "string" && name.trim() ? name.trim() : null;
+}
+
 /** Why a parcel was merged automatically, for use inside a sentence; "" without a reason. */
 export function mergeReasonLabel(reason: unknown): string {
   return lookup(MERGE_REASON_LABELS, reason);

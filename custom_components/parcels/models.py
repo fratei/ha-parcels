@@ -59,6 +59,7 @@ from .parsers.tracking import (
     paack_stem,
     tracking_url,
 )
+from .recipients import resolve as resolve_recipient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -470,10 +471,14 @@ def merchant_key(name: str | None) -> str:
     """Normalise a merchant name for comparisons: ``Amazon.es`` -> ``amazon``.
 
     Legal suffixes don't count: ``AMAZON EU SARL SUCURSAL EN`` -> ``amazon``.
+    Neither do a website's ending, spaces and punctuation ("Exemplostore.com"
+    and "Exemplo Store" are ``exemplostore``), nor "www." or the rest of its
+    address ("https://www.zara.com/pt/" is ``zara``), as :func:`shop_key`
+    compares shops. The whole name counts: "Exemplo" and "Exemplo Store" differ.
     """
     if not name:
         return ""
-    tokens = _merchant_tokens(name)
+    tokens = _merchant_tokens(_site_name(name))
     for words in _KNOWN_MERCHANTS:
         if tuple(tokens[: len(words)]) == words:
             return "".join(words)
@@ -483,6 +488,16 @@ def merchant_key(name: str | None) -> str:
 # A website's address: its host, without "www." ("https://www.zara.com/pt/").
 _URL_HOST_RE = re.compile(r"\Ahttps?://([^/?#\s]+)", re.IGNORECASE)
 _WWW_RE = re.compile(r"\Awww\.", re.IGNORECASE)
+
+
+def _site_name(name: str) -> str:
+    """Return a name without a website address's scheme, "www." and path."""
+    text = name.strip()
+    if host := _URL_HOST_RE.match(text):
+        text = host.group(1)
+    return _WWW_RE.sub("", text)
+
+
 # Words of an address that name no shop: "https://" or "www" alone.
 _ADDRESS_WORDS = frozenset({"http", "https", "www"})
 
@@ -500,10 +515,7 @@ def shop_key(name: str | None) -> str:
     """
     if not name:
         return ""
-    text = name.strip()
-    if host := _URL_HOST_RE.match(text):
-        text = host.group(1)
-    text = _WWW_RE.sub("", text)
+    text = _site_name(name)
     tokens = _merchant_tokens(text, scripts=True)
     if all(token in _ADDRESS_WORDS for token in tokens):
         return ""
@@ -737,6 +749,9 @@ class Origin:
     # last day to return the order, or the days from its delivery.
     return_by: date | None = None
     return_days: int | None = None
+    # What the e-mail's recipient fields said, as a code: never the name
+    # (see recipients.py).
+    recipient: str | None = None
 
     @property
     def added_by_hand(self) -> bool:
@@ -780,6 +795,7 @@ class Origin:
                 "order_link": self.order_link,
                 "return_by": self.return_by.isoformat() if self.return_by else None,
                 "return_days": self.return_days,
+                "recipient": self.recipient,
             }
         ) | {
             # Keep explicit clears of manual origins.
@@ -821,7 +837,13 @@ class Origin:
             else None,
             return_by=_return_by(data.get("return_by"), sent),
             return_days=_return_days(data.get("return_days")),
+            recipient=_text(data.get("recipient")),
         )
+
+
+def _text(value: Any) -> str | None:
+    """Return a stored text, or None for anything else or an empty one."""
+    return value if isinstance(value, str) and value else None
 
 
 def _return_by(value: Any, sent: datetime) -> date | None:
@@ -1179,6 +1201,23 @@ class ParcelState:
     # The IDs of the e-mail deliveries that the carrier's tracking took back:
     # see _held_deliveries().
     held_deliveries: frozenset[str] = frozenset()
+    # Who the parcel is for, a person, when its e-mails or the user say so;
+    # else whom to ask about (see recipients.py).
+    recipient: str | None = None
+    recipient_automatic: bool = False
+    recipient_question: str | None = None
+
+    @property
+    def people(self) -> tuple[str, ...]:
+        """Return the parcel's people: its owners and who it's for.
+
+        Triggers', conditions' and get_deliveries' person options find it;
+        notifications go by the owners only. Of a private parcel, only its
+        owners: see ``Parcel.people``.
+        """
+        if self.recipient is None or self.recipient in self.owners:
+            return self.owners
+        return tuple(sorted((*self.owners, self.recipient)))
 
     @property
     def carrier_name(self) -> str | None:
@@ -1221,6 +1260,10 @@ class Parcel:
     not_mine: bool = False
     # What Home Assistant saw at the door near its delivery: notes only.
     home_events: list[HomeEvent] = field(default_factory=list)
+    # The user's answers about who the parcel is for: the person he said it
+    # is for, and those he said it isn't (see recipients.py).
+    recipient_yes: str | None = None
+    recipient_no: tuple[str, ...] = ()
     _state: ParcelState | None = field(default=None, repr=False, compare=False)
     _state_day: date | None = field(default=None, repr=False, compare=False)
 
@@ -1236,6 +1279,17 @@ class Parcel:
             self._state = derive_state(self, today)
             self._state_day = today
         return self._state
+
+    @property
+    def people(self) -> tuple[str, ...]:
+        """Return the parcel's people: its owners, and who it's for unless private.
+
+        A private parcel is its owners' alone, as a gift is: who it's for shows
+        to them and they answer about it, but that person doesn't see it, and
+        triggers, conditions and get_deliveries don't find it for them (#25).
+        """
+        state = self.state
+        return state.owners if self.private else state.people
 
     def snapshot(self) -> Parcel:
         """Return a copy that keeps the derived state and privacy of now.
@@ -1275,6 +1329,8 @@ class Parcel:
                 "delivery_rejected": self.delivery_rejected,
                 "not_mine": self.not_mine,
                 "home_events": [event.as_dict() for event in self.home_events],
+                "recipient_yes": self.recipient_yes,
+                "recipient_no": list(self.recipient_no),
             }
         )
 
@@ -1295,7 +1351,18 @@ class Parcel:
             delivery_rejected=bool(data.get("delivery_rejected", False)),
             not_mine=data.get("not_mine") is True,
             home_events=_home_events(data.get("home_events")),
+            recipient_yes=_text(data.get("recipient_yes")),
+            recipient_no=_texts(data.get("recipient_no")),
         )
+
+
+def _texts(value: Any) -> tuple[str, ...]:
+    """Return stored texts, without anything else or empty ones."""
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        dict.fromkeys(item for item in value if isinstance(item, str) and item)
+    )
 
 
 def _home_events(value: Any) -> list[HomeEvent]:
@@ -1753,6 +1820,9 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     expected date has passed.
     """
     origins = sorted(parcel.origins.values(), key=lambda o: (o.time, o.id))
+    recipient = resolve_recipient(
+        (o.recipient for o in origins), parcel.recipient_yes, parcel.recipient_no
+    )
     manual = [o for o in reversed(origins) if o.source is Source.MANUAL]
     ranked = sorted(
         (o for o in origins if o.source is not Source.MANUAL),
@@ -2414,6 +2484,9 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         typed_number=typed_number,
         typed_order=typed_order,
         held_deliveries=taken_back,
+        recipient=recipient.person,
+        recipient_automatic=recipient.automatic,
+        recipient_question=recipient.question,
     )
 
 
@@ -2585,6 +2658,8 @@ class ParcelShell:
     kept_events: tuple[ParcelEvent, ...] = ()
     numbers: tuple[tuple[str, str], ...] = ()
     home_events: tuple[HomeEvent, ...] = ()
+    recipient_yes: str | None = None
+    recipient_no: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         """Serialise the shell."""
@@ -2604,6 +2679,8 @@ class ParcelShell:
                 "kept_origins": [origin.as_dict() for origin in self.kept_origins],
                 "kept_events": [event.as_dict() for event in self.kept_events],
                 "home_events": [event.as_dict() for event in self.home_events],
+                "recipient_yes": self.recipient_yes,
+                "recipient_no": list(self.recipient_no),
             }
         )
 
@@ -2632,6 +2709,8 @@ class ParcelShell:
             ),
             numbers=_shell_numbers(data.get("numbers")),
             home_events=tuple(_home_events(data.get("home_events"))),
+            recipient_yes=_text(data.get("recipient_yes")),
+            recipient_no=_texts(data.get("recipient_no")),
         )
 
 
@@ -3349,7 +3428,15 @@ def _load_list[T](
 _STORED_TIME = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
 )
-_FREE_FORM_SECTIONS = ("engine", "ai", "seventeentrack", "parcelapp", "cursors")
+_FREE_FORM_SECTIONS = (
+    "engine",
+    "ai",
+    "seventeentrack",
+    "parcelapp",
+    "cursors",
+    "statistics",
+    "translations",
+)
 
 
 def _unreadable_times(value: Any, depth: int = 0) -> int:
@@ -3384,6 +3471,12 @@ class ParcelsData:
     seventeentrack: dict[str, Any] = field(default_factory=dict)
     parcelapp: dict[str, Any] = field(default_factory=dict)
     cursors: dict[str, Any] = field(default_factory=dict)
+    # The delivery totals of parcels retention forgot (see statistics.py).
+    # Releases before 0.7.0 drop it.
+    statistics: dict[str, Any] = field(default_factory=dict)
+    # Trackers' texts the AI translated (see translate.py). Releases before
+    # 0.7.0 drop it.
+    translations: dict[str, Any] = field(default_factory=dict)
     # What the last load found damaged, by section: the entries it skipped, or
     # in a free-form section the times no reader can use. Not stored.
     damaged: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
@@ -3403,6 +3496,8 @@ class ParcelsData:
             "seventeentrack": self.seventeentrack,
             "parcelapp": self.parcelapp,
             "cursors": self.cursors,
+            "statistics": self.statistics,
+            "translations": self.translations,
         }
 
     @classmethod

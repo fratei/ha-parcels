@@ -2196,7 +2196,7 @@ def test_details_say_when_a_guess_lists_other_items() -> None:
     Not when one side lists none, nor once the user kept the merge.
     """
     data = ParcelsData()
-    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS)
+    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS, translator=None)
     pid = _fashion_order(data)
 
     def differ(parcel_id: str) -> bool:
@@ -6125,7 +6125,7 @@ def test_details_list_the_packages_amazons_tracking_points_away_from() -> None:
     one, two, first, second = _two_paack_boxes(data, delivered=False)
     sixth = _sixth(data)
     box, third, fourth = _ctt_with_two(data, delivered=False)
-    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS)
+    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS, translator=None)
 
     def elsewhere(parcel_id: str, viewer: Viewer = SYSTEM_VIEWER) -> list[str]:
         return details(engine, data.parcels[parcel_id], viewer)["elsewhere"]
@@ -6368,7 +6368,7 @@ def test_details_list_the_parcels_amazons_tracking_rules_out() -> None:
     agrees = _mail_box(
         data, CTT_2, ("msg:c3#0", MailKind.DELIVERED, _jun(10, 9, 27, 30))
     )
-    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS)
+    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS, translator=None)
 
     def contradicted(parcel_id: str, viewer: Viewer = SYSTEM_VIEWER) -> list[str]:
         return details(engine, data.parcels[parcel_id], viewer)["contradicted"]
@@ -7674,7 +7674,7 @@ def test_relay_shows_the_agent_as_who_sent_it() -> None:
     tie = _seed_tie(data)
     _read_all(data, _relay_case_1(), _nov(13, 15))
     [parcel] = _besides(data, tie)
-    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS)
+    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS, translator=None)
 
     shown = details(engine, parcel, SYSTEM_VIEWER)
 

@@ -61,20 +61,25 @@ Parcels' own triggers and conditions in the automation editor, blueprints for sp
 - [Blueprints for speakers and reminders](https://github.com/fratei/ha-parcels/issues/14) (S)
 - [Community parcel card compatibility](https://github.com/fratei/ha-parcels/issues/18) (M)
 
-## Later
+## 0.7.0 – History and sources
 
-### Sources and history
-
-More mailboxes, search, statistics and new sources.
+Search and export, delivery statistics, translated tracking events, who a parcel is for, and tools to test an e-mail. Shipped in [0.7.0](https://github.com/fratei/ha-parcels/releases/tag/v0.7.0):
 
 - [Search and export](https://github.com/fratei/ha-parcels/issues/20) (S–M)
 - [Delivery statistics](https://github.com/fratei/ha-parcels/issues/21) (M)
-- [More mailbox types](https://github.com/fratei/ha-parcels/issues/22) (M–L)
 - [Translate carrier events](https://github.com/fratei/ha-parcels/issues/24) (S–M)
 - [Recipient check](https://github.com/fratei/ha-parcels/issues/25) (M)
+- [Owner tools: e-mail dry run and anonymised samples](https://github.com/fratei/ha-parcels/issues/28) (S–M)
+
+## Later
+
+### Sources
+
+More mailboxes and new sources.
+
+- [More mailbox types](https://github.com/fratei/ha-parcels/issues/22) (M–L)
 - [Outgoing parcels](https://github.com/fratei/ha-parcels/issues/26) (M)
 - [Official carrier APIs](https://github.com/fratei/ha-parcels/issues/27) (M per carrier)
-- [Owner tools: e-mail dry run and anonymised samples](https://github.com/fratei/ha-parcels/issues/28) (S–M)
 
 ## Not planned
 

@@ -15,7 +15,12 @@ import { concernNotice, estimateReason, estimateText } from "./attention.ts";
 import { canCheckAgain, checkAgainText, normalizeCheckAgain } from "./check-again.ts";
 import { diffDays, parseInstant } from "./dates.ts";
 import { amazonTrackingLine, candidateLabel, candidateLines, couldAlsoBe } from "./describe.ts";
-import { ParcelsDialogBase, OPEN_RETURN_EVENT, type ReturnFocus } from "./dialog-base.ts";
+import {
+  ParcelsDialogBase,
+  OPEN_RETURN_EVENT,
+  TEST_EMAIL_EVENT,
+  type ReturnFocus,
+} from "./dialog-base.ts";
 import { errorMessage, isPrivateError } from "./errors.ts";
 import {
   collectByFact,
@@ -55,6 +60,7 @@ import {
   parcelAppName,
   parcelStatusLabel,
   parcelTitle,
+  personName,
   sourceLabel,
   statusLabel,
 } from "./labels.ts";
@@ -89,6 +95,7 @@ import { isActiveStatus, shownStatus, statusColor } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, dialogStyles } from "./styles.ts";
 import { canShare, customsText, notReceivedText, payThroughText, shareText, spelledOut } from "./share.ts";
+import type { TestEmailRequest } from "./test-email-dialog.ts";
 import { safeHttpsUrl } from "./url.ts";
 import type {
   CustomerReturn,
@@ -231,6 +238,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _checking: { state: true },
     _checkStatus: { state: true },
     _originsOpen: { state: true },
+    _originals: { state: true },
     _openFolds: { state: true },
     _originNotice: { state: true },
     _settledMerge: { state: true },
@@ -406,6 +414,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       }
       .origins > summary {
         cursor: pointer;
+      }
+      .recipient-hint {
+        display: block;
+        margin-top: 2px;
       }
       .origins > .hint {
         margin-bottom: 8px;
@@ -583,6 +595,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   declare private _checkStatus: string | null;
   /** The "E-mails" section is open. */
   declare private _originsOpen: boolean;
+  /** The translated timeline rows shown in the tracker's own words, by key. */
+  declare private _originals: ReadonlySet<string>;
   /** The folds of repeated e-mails that are open, by key. */
   declare private _openFolds: ReadonlySet<string>;
   /** What a row action did, until another parcel is shown. */
@@ -633,6 +647,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._openFolds = new Set();
     this._originNotice = null;
     this._settledMerge = null;
+    this._originals = new Set();
   }
 
   /**
@@ -699,6 +714,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._openFolds = new Set();
     this._originNotice = null;
     this._settledMerge = null;
+    this._originals = new Set();
   }
 
   protected override dialogClosed(): void {
@@ -986,6 +1002,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         ? html`<p class="hint">${STRINGS.provisionalHint}</p>`
         : nothing}
       ${restricted ? nothing : this._renderPossible(parcel)}
+      ${restricted ? nothing : this._renderRecipientQuestion(parcel)}
       ${this._renderFacts(parcel)}
       ${restricted
         ? nothing
@@ -1146,7 +1163,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         : nothing}`;
   }
 
-  /** Move to a new parcel (or why it can't), and Remove from Parcels for an administrator. */
+  /**
+   * Move to a new parcel (or why it can't); for an administrator, Test this
+   * e-mail and Remove from Parcels.
+   */
   private _renderRowActions(row: OriginRow, movable: boolean): TemplateResult | typeof nothing {
     const remove = row.email && this.snapshot?.settings.user_is_admin === true;
     if (row.edits || (!movable && !remove)) {
@@ -1172,6 +1192,18 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     }
     return html`<span class="row-actions">
       ${move}
+      ${remove
+        ? html`<button
+            type="button"
+            class="btn"
+            data-test-email
+            aria-label=${fmt(STRINGS.testEmailLabel, { row: name })}
+            aria-haspopup="dialog"
+            @click=${(event: MouseEvent) => this._testRow(row, event)}
+          >
+            ${STRINGS.testEmail}
+          </button>`
+        : nothing}
       ${remove
         ? html`<button
             type="button"
@@ -1418,8 +1450,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const idHint = parcel.bring_id
       ? html`<p class="hint" data-bring-id>${STRINGS.bringId}</p>`
       : nothing;
+    const recipient = this._recipientFact(parcel);
     return html`<dl class="facts">
       ${row(STRINGS.status, statusFact(parcel, locale, today))}
+      ${recipient ? row(STRINGS.recipientLabel, recipient) : nothing}
       ${parcel.customs
         ? row(
             STRINGS.customs,
@@ -1854,7 +1888,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           return this._renderNotes(entry, locale);
         }
         const status = statusLabel(entry.status);
-        const label = entry.label.trim();
+        const key = `${entry.time}\u0000${entry.label}`;
+        const translated = entry.translated?.trim() || null;
+        const original = translated !== null && this._originals.has(key);
+        const label = (translated !== null && !original ? translated : entry.label).trim();
         const time = entry.undated
           ? (entry.timeless && formatDayWithoutTime(entry.time, locale, MEDIUM_DATE)) || STRINGS.dateNotKnown
           : formatDateTime(entry.time, locale);
@@ -1865,10 +1902,27 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           <span class="dot" aria-hidden="true"></span>
           <div class="entry-title">${status}</div>
           ${label && label !== status ? html`<div>${label}</div>` : nothing}
+          ${translated !== null
+            ? html`<div class="entry-meta" data-translated>
+                ${original ? STRINGS.timelineOriginal : STRINGS.timelineTranslated} ·
+                <button type="button" class="link-btn" @click=${() => this._toggleOriginal(key)}>
+                  ${original ? STRINGS.timelineShowTranslation : STRINGS.timelineShowOriginal}
+                </button>
+              </div>`
+            : nothing}
           ${meta ? html`<div class="entry-meta">${meta}</div>` : nothing}
         </li>`;
       })}
     </ol>`;
+  }
+
+  /** Shows a translated row in the tracker's own words, or back in translation. */
+  private _toggleOriginal(key: string): void {
+    const originals = new Set(this._originals);
+    if (!originals.delete(key)) {
+      originals.add(key);
+    }
+    this._originals = originals;
   }
 
   /** Notes of the door: never a status, so lighter, with a small grey dot. */
@@ -2740,6 +2794,97 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
    * Removes an e-mail from Parcels, with what it added (administrators). It
    * waits under Filtered; Undo restores it, and it's read again.
    */
+  /**
+   * "For Alex?": an e-mail names who the parcel is for, and it may be one of
+   * the people. Nothing changes until Yes; No is remembered.
+   */
+  private _renderRecipientQuestion(parcel: Parcel): TemplateResult | typeof nothing {
+    const person = parcel.recipient_question;
+    const name = person ? personName(this.hass, person) : null;
+    if (!person || !name) {
+      return nothing;
+    }
+    const busy = this._busy ? "true" : "false";
+    return html`<div
+      class="alert"
+      role="group"
+      aria-labelledby="recipient-question"
+      data-recipient-question
+    >
+      <ha-icon icon="mdi:account-question-outline" aria-hidden="true"></ha-icon>
+      <span class="grow">
+        <strong id="recipient-question">${fmt(STRINGS.recipientQuestion, { name })}</strong>
+        <span class="hint recipient-hint">${fmt(STRINGS.recipientQuestionHint, { name })}</span>
+      </span>
+      <button
+        type="button"
+        class="btn"
+        data-recipient-yes
+        aria-label=${fmt(STRINGS.recipientYesLabel, { name })}
+        aria-disabled=${busy}
+        @click=${() => this._answerRecipient(person, "yes")}
+      >
+        ${STRINGS.recipientYes}
+      </button>
+      <button
+        type="button"
+        class="btn"
+        data-recipient-no
+        aria-label=${fmt(STRINGS.recipientNoLabel, { name })}
+        aria-disabled=${busy}
+        @click=${() => this._answerRecipient(person, "no")}
+      >
+        ${STRINGS.recipientNo}
+      </button>
+    </div>`;
+  }
+
+  /** "Alex · named in its e-mail", with "Not for Alex" for who may say so. */
+  private _recipientFact(parcel: Parcel): TemplateResult | null {
+    const person = parcel.recipient;
+    const name = person && !parcel.restricted ? personName(this.hass, person) : null;
+    if (!person || !name) {
+      return null;
+    }
+    const how = parcel.recipient_automatic ? STRINGS.recipientAutomatic : STRINGS.recipientConfirmed;
+    return html`<span data-recipient>${fmt(how, { name })}</span>${parcel.recipient_answerable
+        ? html` <button
+            type="button"
+            class="link-btn"
+            data-recipient-not
+            aria-disabled=${this._busy ? "true" : "false"}
+            @click=${() => this._answerRecipient(person, "no")}
+          >
+            ${fmt(STRINGS.recipientNotFor, { name })}
+          </button>`
+        : nothing}`;
+  }
+
+  private _answerRecipient(person: string, answer: "yes" | "no"): void {
+    const hass = this.hass;
+    const parcel = this._parcel;
+    if (!hass || !parcel || this._busy) {
+      return;
+    }
+    const parcelId = parcel.id;
+    void this.runAction(() =>
+      callParcelsCommand(hass, "recipient", { parcel_id: parcelId, person_id: person, answer }),
+    );
+  }
+
+  /** Asks the card to open Test this e-mail over the details, for the row's e-mail. */
+  private _testRow(row: OriginRow, event: MouseEvent): void {
+    const parcel = this._parcel;
+    if (!parcel) {
+      return;
+    }
+    const request: TestEmailRequest = {
+      pick: { parcel_id: parcel.id, origin_id: row.lead },
+      opener: event.currentTarget as HTMLElement | null,
+    };
+    this.dispatchEvent(new CustomEvent<TestEmailRequest>(TEST_EMAIL_EVENT, { detail: request }));
+  }
+
   private _removeRow(row: OriginRow): void {
     const hass = this.hass;
     const parcel = this._parcel;

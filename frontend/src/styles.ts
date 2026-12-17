@@ -292,6 +292,26 @@ export const baseStyles = css`
     color: var(--secondary-text-color, #727272);
     text-align: center;
   }
+  /* A choice among a few, as the week's filters: a pill that shows when it's on. */
+  .filter-btn {
+    min-height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+    border-radius: 16px;
+    background: transparent;
+    color: var(--primary-text-color, #212121);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .filter-btn:hover {
+    background: color-mix(in srgb, var(--primary-color, #03a9f4) 8%, transparent);
+  }
+  .filter-btn[aria-pressed="true"] {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--primary-color, #03a9f4) 18%, transparent);
+    color: var(--primary-color, #03a9f4);
+  }
   .sr-only {
     position: absolute;
     width: 1px;

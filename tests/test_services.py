@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import csv
 import dataclasses
 from datetime import date, datetime, time, timedelta
+import io
+import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -46,6 +49,7 @@ from custom_components.parcels.dedup import (
     merge_parcels,
 )
 from custom_components.parcels.engine import ParcelsEngine
+from custom_components.parcels.export import BOM, FIELDS
 from custom_components.parcels.models import (
     AutoMerge,
     Eta,
@@ -696,6 +700,227 @@ async def test_get_deliveries_for_people_says_no_name_or_number(
         await call(hass, "get_deliveries", {"language": "ja"}, response=True)
     with pytest.raises(p.Invalid):
         await call(hass, "get_deliveries", {"person": "light.kitchen"}, response=True)
+
+
+# -- Export ---------------------------------------------------------------------
+
+
+async def export(
+    hass: HomeAssistant, data: dict[str, Any] | None = None, *, user: User | None = None
+) -> dict[str, Any]:
+    """Call parcels.export; return its response."""
+    result = await call(hass, "export", data, user=user, response=True)
+    assert result is not None
+    return dict(result)
+
+
+async def test_export_gives_each_caller_the_parcels_they_may_see(
+    hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser, sam: User
+) -> None:
+    """Your private parcels are in it, someone else's aren't. Run by an
+    automation, no private parcel is: not even one that no one owns, which
+    administrators see on the page.
+    """
+    shared = await add(hass, CTT_NUMBER, merchant="Worten")
+    secret = await add(hass, DHL_NUMBER, carrier="DHL", private=True, user=sam)
+    unowned = await add(hass, "1Z999AA10123456784", private=True)
+
+    for user, expected in (
+        (sam, {shared, secret}),
+        (hass_admin_user, {shared, unowned}),
+        (None, {shared}),
+    ):
+        result = await export(hass, user=user)
+        assert {row["id"] for row in result["parcels"]} == expected
+        assert result["total"] == result["count"] == len(expected)
+
+
+async def test_export_rows(
+    hass: HomeAssistant, engine: ParcelsEngine, freezer: FrozenDateTimeFactory
+) -> None:
+    """One row per parcel, with its days in local time: never a PIN, a
+    pickup code, its point or a link.
+    """
+    parcel_id = await add(hass, CTT_NUMBER, merchant="Worten")
+    freezer.tick()
+    await call(
+        hass,
+        "update",
+        {
+            "parcel_id": parcel_id,
+            "eta_start": "2026-11-18",
+            "eta_end": "2026-11-19",
+            "pickup_point": "Cacifo Exemplo 12",
+            "pickup_code": "4711",
+        },
+    )
+
+    result = await export(hass)
+
+    [row] = result["parcels"]
+    assert row == {
+        "id": parcel_id,
+        "shop": "Worten",
+        "carrier": "CTT",
+        "tracking_numbers": [CTT_NUMBER],
+        "order_numbers": [],
+        "status": "shipped",
+        "ordered": None,
+        "shipped": None,
+        "expected_start": "2026-11-18",
+        "expected_end": "2026-11-19",
+        "delivered": None,
+        "items": [],
+        "private": False,
+        "archived": False,
+        "not_mine": False,
+    }
+    assert list(row) == list(FIELDS)
+    text = json.dumps(result)
+    assert "4711" not in text
+    assert "Cacifo" not in text
+    assert "http" not in text
+
+    # 23:30 in Lisbon on the 17th is the 17th, not the 18th's UTC day.
+    freezer.move_to("2026-11-17 23:30:00+00:00")
+    await call(hass, "mark_delivered", {"parcel_id": parcel_id})
+    [row] = (await export(hass))["parcels"]
+    assert (row["status"], row["delivered"]) == ("delivered", "2026-11-17")
+
+
+async def test_export_filters_and_pages(
+    hass: HomeAssistant, engine: ParcelsEngine, freezer: FrozenDateTimeFactory
+) -> None:
+    """From and to bound the parcel's day: delivered, else expected. Rows
+    come newest day first, a page at a time; total counts them all.
+    """
+    coming = await add(hass, CTT_NUMBER, merchant="Worten")
+    delivered = await add(hass, DHL_NUMBER, carrier="DHL", merchant="Fnac")
+    freezer.tick()
+    await call(hass, "update", {"parcel_id": coming, "eta_start": "2026-11-20"})
+    await call(hass, "update", {"parcel_id": delivered, "eta_start": "2026-11-25"})
+    await call(hass, "mark_delivered", {"parcel_id": delivered})
+
+    async def ids(**data: Any) -> list[str]:
+        return [row["id"] for row in (await export(hass, data))["parcels"]]
+
+    assert await ids() == [coming, delivered]
+    assert await ids(from_date="2026-11-18") == [coming]
+    assert await ids(to_date="2026-11-17") == [delivered]
+    assert await ids(from_date="2026-11-18", to_date="2026-11-19") == []
+    assert await ids(status=["delivered"]) == [delivered]
+    assert await ids(status=["in_transit", "shipped", "ordered"]) == [coming]
+
+    first = await export(hass, {"limit": 1})
+    assert (first["total"], first["offset"], first["count"]) == (2, 0, 1)
+    assert [row["id"] for row in first["parcels"]] == [coming]
+    second = await export(hass, {"limit": 1, "offset": 1})
+    assert [row["id"] for row in second["parcels"]] == [delivered]
+    assert (await export(hass, {"offset": 5}))["parcels"] == []
+
+    await call(hass, "archive", {"parcel_id": delivered})
+    assert await ids() == [coming, delivered]
+    assert await ids(archived=False) == [coming]
+
+
+async def test_export_csv(hass: HomeAssistant, engine: ParcelsEngine) -> None:
+    """As CSV text for spreadsheets, with the separator asked for and no byte
+    order mark: the page's download adds it.
+    """
+    parcel_id = await add(hass, CTT_NUMBER, merchant="=Loja; Exemplo")
+
+    result = await export(hass, {"format": "csv", "separator": ";"})
+
+    assert set(result) == {"total", "offset", "count", "csv"}
+    assert not result["csv"].startswith(BOM)
+    header, row = csv.reader(io.StringIO(result["csv"], newline=""), delimiter=";")
+    assert header == list(FIELDS)
+    values = dict(zip(FIELDS, row, strict=True))
+    assert values["id"] == parcel_id
+    assert values["shop"] == "'=Loja; Exemplo"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"limit": 0},
+        {"limit": 1001},
+        {"offset": -1},
+        {"status": ["lost"]},
+        {"separator": "|"},
+        {"format": "xml"},
+        {"from_date": "17/11/2026"},
+    ],
+)
+async def test_export_bad_input(
+    hass: HomeAssistant, engine: ParcelsEngine, data: dict[str, Any]
+) -> None:
+    """Out-of-range pages, unknown statuses, separators or formats."""
+    with pytest.raises(p.Invalid):
+        await export(hass, data)
+
+
+# -- Statistics -----------------------------------------------------------------
+
+
+async def statistics(hass: HomeAssistant, **data: Any) -> dict[str, Any]:
+    """Call parcels.get_statistics; return its response."""
+    result = await call(hass, "get_statistics", data, response=True)
+    assert result is not None
+    return dict(result)
+
+
+async def test_statistics_follow_undo_merge_and_split(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    freezer: FrozenDateTimeFactory,
+    sam: User,
+) -> None:
+    """Deliveries marked by hand count; undoing one, merging and splitting
+    change the totals as they change the parcels, so none counts twice.
+    A private parcel is only counted.
+    """
+    first = await add(hass, CTT_NUMBER, merchant="Worten")
+    second = await add(hass, DHL_NUMBER, carrier="DHL", merchant="Worten")
+    secret = await add(hass, "1Z999AA10123456784", private=True, user=sam)
+    freezer.tick()
+    for parcel_id in (first, second):
+        await call(hass, "mark_delivered", {"parcel_id": parcel_id})
+    await call(hass, "mark_delivered", {"parcel_id": secret}, user=sam)
+
+    result = await statistics(hass, months=3)
+    assert (result["from"], result["to"]) == ("2026-09", "2026-11")
+    assert result["total"]["delivered"] == 2
+    assert result["private_not_counted"] == 1
+    assert [(row["name"], row["delivered"]) for row in result["shops"]] == [
+        ("Worten", 2)
+    ]
+    assert {row["carrier"] for row in result["carriers"]} == {"ctt", "dhl"}
+
+    await call(hass, "undo_delivery", {"parcel_id": first})
+    assert (await statistics(hass))["total"]["delivered"] == 1
+    await call(hass, "mark_delivered", {"parcel_id": first})
+    merged = await call(hass, "merge", {"parcel_ids": [first, second]}, response=True)
+    assert merged is not None
+    kept = str(merged["parcel_id"])
+    assert (await statistics(hass))["total"]["delivered"] == 1
+    origin = origin_with(engine.data.parcels[kept], DHL_NUMBER)
+    await call(hass, "split", {"parcel_id": kept, "origins": [origin]}, response=True)
+    # The package split off leaves the marks by hand on the merged parcel.
+    (split_off,) = set(engine.data.parcels) - {kept, secret}
+    assert engine.data.parcels[split_off].state.status is ParcelStatus.SHIPPED
+    assert (await statistics(hass))["total"]["delivered"] == 1
+    await call(hass, "mark_delivered", {"parcel_id": split_off})
+    assert (await statistics(hass))["total"]["delivered"] == 2
+
+
+@pytest.mark.parametrize("months", [0, 25, "x"])
+async def test_statistics_bad_months(
+    hass: HomeAssistant, engine: ParcelsEngine, months: object
+) -> None:
+    """From 1 to 24 months."""
+    with pytest.raises(p.Invalid):
+        await statistics(hass, months=months)
 
 
 async def test_update_eta(
@@ -2102,6 +2327,33 @@ async def test_number_typed_as_a_private_order_s_refused(
     assert list(engine.data.parcels) == [private]
 
     assert await add(hass, order, merchant="Loja Exemplo") == private
+    assert list(engine.data.parcels) == [private]
+
+
+async def test_tracking_number_given_as_a_private_parcel_s_order_refused(
+    hass: HomeAssistant, engine: ParcelsEngine, sam: User
+) -> None:
+    """A tracking number someone else's private parcel has as its order is
+    refused: the parcel would join it (#32). An automation may add it."""
+    number = "12345678901"
+    private = apply_contribution(
+        engine.data,
+        contribution(
+            "msg:alexmail#0",
+            carrier="gls",
+            merchant="Loja Exemplo",
+            orders=(number,),
+            owner=OWNER,
+            private=True,
+        ),
+        dt_util.utcnow(),
+    ).parcel_id
+
+    data = {"tracking_number": number, "carrier": "gls"}
+    await refused(hass, "add", data, "not_allowed", user=sam)
+    assert list(engine.data.parcels) == [private]
+
+    assert await add(hass, number, carrier="gls") == private
     assert list(engine.data.parcels) == [private]
 
 

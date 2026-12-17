@@ -181,6 +181,25 @@ def _trusted_authserv(message: MailMessage, auth: AuthResult) -> bool:
     return False
 
 
+def provider_of(message: MailMessage) -> str | None:
+    """Return the mailbox provider whose server wrote the topmost header.
+
+    For an .eml file, which no mailbox delivered: Gmail's and Outlook.com's
+    downloads keep the header their server added on top, so the file can
+    be checked as that mailbox would. Nothing proves a file's headers.
+    """
+    if message.auth is None:
+        return None
+    if message.auth.authserv_id == GOOGLE_AUTHSERV_ID:
+        return "google"
+    if (
+        message.auth.authserv_id is None
+        or message.auth.authserv_id in MICROSOFT_AUTHSERV_IDS
+    ):
+        return "microsoft"
+    return None
+
+
 def _server(authserv_id: str | None) -> str:
     """Return an authserv-id fit to show: a host name, "" or "(other)"."""
     if authserv_id is None:

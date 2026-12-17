@@ -75,7 +75,8 @@
           "seventeentrack": "Live status from 17TRACK",
           "start_time": "Start time",
           "test_device": "Test device",
-          "test_mode": "Test mode"
+          "test_mode": "Test mode",
+          "translate_events": "Translate tracking events"
         },
         "data_description": {
           "ai_mode": "Suggest sends every AI result to Needs review. Automatic adds results that pass every check, but only from trusted senders.",
@@ -112,7 +113,8 @@
           "seventeentrack": "Sends tracking numbers, never item names or e-mails, to the 17TRACK integration.",
           "start_time": "Live Activities for parcels expected today, and for the day's return pickups, start at this time.",
           "test_device": "The only device that gets Live Activities while test mode is on.",
-          "test_mode": "Send Live Activities to the test device only."
+          "test_mode": "Send Live Activities to the test device only.",
+          "translate_events": "Shows the news 17TRACK and the Parcel app give, in Home Assistant's language, in a parcel's details, with the original one tap away. The local AI task above translates it when it has no e-mail to read. Entities, events, automations and Assist keep the original."
         }
       },
       "mailbox": {
@@ -152,7 +154,8 @@
       "parcel_app_postcode_invalid": "Enter a valid postcode, such as 1000-001 in Portugal.",
       "purge_before_archive": "Use more days than the archive period.",
       "quiet_hours_midnight": "Quiet hours must run through midnight, as from 22:00 to 07:00. Use 00:00 to 00:00 for none.",
-      "test_device_required": "Choose a test device, or turn off test mode."
+      "test_device_required": "Choose a test device, or turn off test mode.",
+      "translate_needs_ai_task": "Choose a local AI task to translate tracking events."
     }
   },
   "selector": {
@@ -213,6 +216,26 @@
         "today": "Today",
         "tomorrow": "Tomorrow",
         "upcoming": "Upcoming"
+      }
+    },
+    "parcel_status": {
+      "options": {
+        "ordered": "Ordered",
+        "shipped": "Shipped",
+        "in_transit": "In transit",
+        "out_for_delivery": "Out for delivery",
+        "delivered": "Delivered",
+        "attempted": "Delivery attempted",
+        "exception": "Problem with delivery",
+        "ready_for_pickup": "Ready for pickup",
+        "returned": "Returned",
+        "cancelled": "Cancelled"
+      }
+    },
+    "export_format": {
+      "options": {
+        "json": "JSON",
+        "csv": "CSV"
       }
     },
     "muted_statuses": {
@@ -443,6 +466,21 @@
     },
     "test_no_iphone": {
       "message": "There's no iPhone to send a test Live Activity to. Choose a test device, or a person to notify who has an iPhone with the Home Assistant app."
+    },
+    "file_unreadable": {
+      "message": "The file isn't an e-mail Parcels can read."
+    },
+    "file_too_large": {
+      "message": "The e-mail is too large: at most 1 MB from a file, or 5 MB from a mailbox."
+    },
+    "choose_one_email": {
+      "message": "Choose one e-mail: a parcel's, one under review, a filtered one or a file."
+    },
+    "not_asked": {
+      "message": "Parcels didn't ask whether this parcel is for this person."
+    },
+    "not_answerable": {
+      "message": "Only this parcel's owners, the person it's for or an administrator can say who it's for."
     }
   },
   "issues": {
@@ -672,6 +710,54 @@
         }
       }
     },
+    "get_statistics": {
+      "name": "Get delivery statistics",
+      "description": "Returns how many parcels were delivered in the last months, today's included, by carrier and by shop: the typical and the slowest working days from shipped to delivered, and how many came by the end of the first day or window the shop or carrier promised that Parcels saw (early ones included), early and late. Parcels a shop or carrier said were delivered and those marked by hand count; those Parcels inferred count as delivered only; those marked Not mine don't. Private parcels are only counted. The totals stay when Parcels forgets the parcels.",
+      "fields": {
+        "months": {
+          "name": "Months",
+          "description": "How many months, this one included, by the day each parcel was delivered."
+        }
+      }
+    },
+    "export": {
+      "name": "Export parcels",
+      "description": "Returns the parcels as the Parcels page's Export gives them: one row per parcel, with its shop, carrier, tracking and order numbers, status, days and items, archived parcels and those marked Not mine included, until Parcels forgets them. Your private parcels are in it; someone else's aren't. Run by an automation or a script, it leaves out every private parcel. Never a PIN, a pickup code, a link to an e-mail or a payment link. An automation's trace keeps the response, item names and numbers included.",
+      "fields": {
+        "from_date": {
+          "name": "From",
+          "description": "Only parcels whose day is this one or later: the day it was delivered, else the first day it's expected, else the day of its latest news."
+        },
+        "to_date": {
+          "name": "To",
+          "description": "Only parcels whose day is this one or earlier."
+        },
+        "status": {
+          "name": "Statuses",
+          "description": "Only parcels with one of these statuses. Default: every status."
+        },
+        "archived": {
+          "name": "Archived parcels",
+          "description": "Include the archived parcels Parcels still keeps."
+        },
+        "format": {
+          "name": "Format",
+          "description": "JSON: the rows as data (parcels), with exact values. CSV: the rows as text for spreadsheets (csv): a cell that starts as a formula would gets a leading apostrophe."
+        },
+        "separator": {
+          "name": "CSV separator",
+          "description": "What separates the CSV's cells: a comma, or a semicolon for spreadsheets set to a language that writes decimals with a comma."
+        },
+        "limit": {
+          "name": "Rows",
+          "description": "At most this many rows, newest day first; total gives how many there are."
+        },
+        "offset": {
+          "name": "Skip",
+          "description": "Skip this many rows first, to get the next ones."
+        }
+      }
+    },
     "reprocess": {
       "name": "Read e-mails again",
       "description": "Downloads the e-mails of a parcel, a review item or a filtered e-mail again and reads them with the current parsers. Give one of the IDs. Only administrators can use this action.",
@@ -750,7 +836,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -768,7 +854,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -786,7 +872,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -804,7 +890,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -826,7 +912,7 @@
         },
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -844,7 +930,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -864,7 +950,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -882,7 +968,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",
@@ -900,7 +986,7 @@
       "fields": {
         "person": {
           "name": "People",
-          "description": "Only the parcels of these people, or without an owner. A private parcel counts only for its owners."
+          "description": "Only the parcels of these people, those they own or that are for them, or without an owner. A private parcel counts only for its owners and who it's for."
         },
         "shop": {
           "name": "Shops",

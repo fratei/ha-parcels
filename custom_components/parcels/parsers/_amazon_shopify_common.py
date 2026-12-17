@@ -329,6 +329,8 @@ CARRIER_HOSTS: dict[str, str] = {
     "dhlparcel.es": "dhl",
     "gls-group.com": "gls",
     "gls-group.eu": "gls",
+    "gls-portugal.pt": "gls",
+    "gls-portugal.com": "gls",
     "gls-spain.es": "gls",
     "gls-italy.com": "gls",
     "gls-info.nl": "gls",

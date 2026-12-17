@@ -46,6 +46,18 @@ export interface TodayView {
 }
 
 /** Whether something belongs to a person: theirs, or no one's in particular. */
+/**
+ * A parcel's people: its owners and who it's for, as triggers count them. A
+ * private parcel is its owners' alone, as a gift is.
+ */
+export function parcelPeople(
+  parcel: Pick<Parcel, "owners" | "recipient" | "private">,
+): readonly string[] {
+  const { owners, recipient } = parcel;
+  if (parcel.private) return owners;
+  return recipient && !owners.includes(recipient) ? [...owners, recipient] : owners;
+}
+
 export function ofPerson(owners: readonly string[], person: string | null): boolean {
   return person === null || owners.length === 0 || owners.includes(person);
 }
@@ -149,7 +161,7 @@ export function todayView(snapshot: Snapshot, person: string | null): TodayView 
   const { today, time_zone: timeZone } = snapshot.settings;
   const context = { today, timeZone };
   const parcels = snapshot.parcels.filter(
-    (parcel) => !parcel.archived && ofPerson(parcel.owners, person),
+    (parcel) => !parcel.archived && ofPerson(parcelPeople(parcel), person),
   );
   const placements = new Map<string, Placement>();
   const todays: Parcel[] = [];

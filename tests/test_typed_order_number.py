@@ -681,13 +681,19 @@ def test_carrier_changed_on_a_number_typed_with_one_keeps_it_a_tracking_number()
 
 @pytest.mark.parametrize("carrier", ["ctt", "dhl"])
 def test_number_typed_with_a_carrier_stays_a_tracking_number(carrier: str) -> None:
-    """The user said whose number it is, so it isn't taken for the order's."""
+    """The user said whose number it is, so it isn't taken for the order's.
+
+    The shop's e-mail that gives it as its order number joins the parcel,
+    as its tracking number (#32).
+    """
     data = ParcelsData()
     parcel_id = add_typed(data, carrier=carrier)
 
     applied = apply_contribution(data, shop_mail("shop", time=at(days=1)), at(days=1))
 
-    assert applied.parcel_id != parcel_id
+    assert applied.parcel_id == parcel_id
+    assert applied.auto_merged is None
+    assert list(data.parcels) == [parcel_id]
     state = data.parcels[parcel_id].state
     assert state.tracking_number == ORDER
     assert state.carrier == carrier
@@ -870,12 +876,17 @@ def test_order_number_read_as_a_tracking_number_joins_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    ("carrier", "joins"), [(None, True), ("other", True), ("ctt", False)]
+    ("carrier", "typed_order"), [(None, True), ("other", True), ("ctt", False)]
 )
 def test_number_typed_with_a_carrier_joins_no_order(
-    carrier: str | None, joins: bool
+    carrier: str | None, typed_order: bool
 ) -> None:
-    """The user said whose number it is, unless they chose "Other"."""
+    """The user said whose number it is, unless they chose "Other".
+
+    Either way the order's parcel takes it: the order's number when the
+    user didn't say whose it is, else as the number the shop gave as its
+    order's (#32).
+    """
     data = ParcelsData()
     order = apply_contribution(data, shop_mail("shop", time=T0), T0)
 
@@ -883,32 +894,37 @@ def test_number_typed_with_a_carrier_joins_no_order(
         data, typed("a", time=at(hours=1), carrier=carrier), at(hours=1)
     )
 
-    assert (applied.parcel_id == order.parcel_id) is joins
-    assert len(data.parcels) == (1 if joins else 2)
+    assert applied.parcel_id == order.parcel_id
+    assert len(data.parcels) == 1
+    assert data.parcels[order.parcel_id].state.typed_order is typed_order
 
 
 @pytest.mark.parametrize("typed_first", [True, False])
 def test_number_in_a_carrier_s_format_stays_a_tracking_number(
     typed_first: bool,
 ) -> None:
-    """Even with "Other", a number in a carrier's format is a tracking number."""
+    """Even with "Other", a number in a carrier's format is a tracking number.
+
+    The shop's e-mail that gives it as its order number is the same parcel,
+    in either order (#32).
+    """
     data = ParcelsData()
     order_mail = shop_mail("shop", time=at(hours=1), orders=(CTT_NUMBER,))
     if typed_first:
         parcel_id = add_typed(data, number=CTT_NUMBER, carrier="other")
         applied = apply_contribution(data, order_mail, at(hours=1))
     else:
-        apply_contribution(data, order_mail, at(hours=1))
+        parcel_id = apply_contribution(data, order_mail, at(hours=1)).parcel_id
         applied = apply_contribution(
             data,
             typed("a", number=CTT_NUMBER, time=at(hours=2), carrier="other"),
             at(hours=2),
         )
-        parcel_id = applied.parcel_id
         assert parcel_id is not None
 
-    assert applied.created
-    assert len(data.parcels) == 2
+    assert not applied.created
+    assert applied.parcel_id == parcel_id
+    assert list(data.parcels) == [parcel_id]
     state = data.parcels[parcel_id].state
     assert state.typed_number is None
     assert state.tracking_number == CTT_NUMBER

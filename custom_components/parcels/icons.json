@@ -112,6 +112,12 @@
     "get_deliveries": {
       "service": "mdi:truck-fast-outline"
     },
+    "get_statistics": {
+      "service": "mdi:chart-box-outline"
+    },
+    "export": {
+      "service": "mdi:file-export-outline"
+    },
     "reprocess": {
       "service": "mdi:email-sync-outline"
     },

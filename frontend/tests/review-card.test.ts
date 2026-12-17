@@ -637,6 +637,32 @@ describe("review actions", () => {
     assert.doesNotMatch(renderText(card._renderReviewItem(ITEM, 0)), /data-payment-request/);
   });
 
+  test("an administrator can test an e-mail under review, a filtered one or an .eml file", () => {
+    const card = new ParcelsReviewCard() as unknown as ActionsHost & {
+      _renderFilteredItem(item: FilteredItem, index: number): TemplateResult;
+      render(): TemplateResult;
+    };
+    const filtered: FilteredItem = {
+      id: "filtered-1",
+      created: "2030-03-04T09:00:00+00:00",
+      received: null,
+      sender: "news@example.com",
+      sender_domain: "example.com",
+      subject: "Our news",
+      removed: false,
+    };
+    const tools = (): string =>
+      renderText([card._renderReviewActions(ITEM, false), card._renderFilteredItem(filtered, 0)]);
+    assert.doesNotMatch(tools(), /data-test-email/);
+
+    card._snapshots.snapshot = normalizeSnapshot({ settings: { user_is_admin: true } });
+    assert.equal(tools().match(/data-test-email aria-haspopup="dialog"> Test this e-mail </g)?.length, 2);
+    const html = renderText(card.render());
+    assert.match(html, /data-test-file aria-describedby="test-file-hint" aria-haspopup="dialog">/);
+    assert.match(html, /<input type="file" accept="\.eml,message\/rfc822" hidden data-eml-file \/>/);
+    assert.match(html, /<parcels-test-email-dialog><\/parcels-test-email-dialog>/);
+  });
+
   test("ignored senders can be read again from Filtered", () => {
     const card = new ParcelsReviewCard() as unknown as ActionsHost;
     card._snapshots.snapshot = normalizeSnapshot({

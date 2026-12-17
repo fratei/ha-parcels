@@ -109,6 +109,7 @@ from ..parsers.senders import (
 from ..parsers.tracking import (
     PAACK_ID_RE,
     PAACK_STEM_RE,
+    check_digit_ok,
     detect_carrier,
     find_tracking_numbers,
     id_shaped,
@@ -966,7 +967,8 @@ class _Checker:
             self.items(), merchant=merchant, carrier=carrier
         )
         orders, moved = self.carrier_orders(orders, carrier)
-        numbers, detected = self.tracking_numbers(carrier, orders, moved)
+        orders, checked = self.checked_orders(orders, carrier)
+        numbers, detected = self.tracking_numbers(carrier, orders, [*moved, *checked])
         # The model's own tracking numbers whose format names their carrier:
         # a value it also gave as an order is resolved by the e-mail's label
         # (see ``exclusion``). Other numbers, and those only the detector
@@ -1671,6 +1673,42 @@ class _Checker:
                     or not _labelled(
                         self.detector_text, _tracking_pattern(number), _ORDER_LABEL_RE
                     )
+                )
+            ):
+                moved.append(number)
+            else:
+                kept.append(order)
+        if moved:
+            self.notes.append(NOTE_ORDER_MOVED_TO_TRACKING)
+        return kept, moved
+
+    def checked_orders(
+        self, orders: list[str], carrier: str | None
+    ) -> tuple[list[str], list[str]]:
+        """Move the orders that are the named carrier's tracking numbers.
+
+        A model order in the format of the carrier the e-mail names whose
+        check digit is right, such as a CTT "RR123456785PT" or a UPS
+        "1Z…", is the parcel's tracking number, whoever sent the e-mail,
+        unless the e-mail labels it as an order. Only check digits that a
+        shop's number doesn't pass by chance count (see check_digit_ok):
+        DHL Express's and FedEx's pass one number in 7 or 10, and GLS's
+        numbers have none, so a GLS number read as an order joins its
+        parcel only by the number (see dedup.orders_as_numbers). Returns the
+        orders left and the numbers moved.
+        """
+        if carrier is None:
+            return orders, []
+        kept: list[str] = []
+        moved: list[str] = []
+        for order in orders:
+            number = normalize_tracking_number(order)
+            if (
+                validate_tracking_number(number, carrier)
+                and check_digit_ok(number)
+                and not self.code_only(number)
+                and not _labelled(
+                    self.detector_text, _tracking_pattern(number), _ORDER_LABEL_RE
                 )
             ):
                 moved.append(number)

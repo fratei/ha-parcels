@@ -215,6 +215,79 @@ get_deliveries:
           filter:
             - domain: tts
 
+get_statistics:
+  fields:
+    months:
+      default: 12
+      selector:
+        number:
+          min: 1
+          max: 24
+          mode: box
+
+export:
+  fields:
+    from_date:
+      required: false
+      selector:
+        date:
+    to_date:
+      required: false
+      selector:
+        date:
+    status:
+      required: false
+      selector:
+        select:
+          translation_key: parcel_status
+          multiple: true
+          options:
+            - ordered
+            - shipped
+            - in_transit
+            - out_for_delivery
+            - delivered
+            - attempted
+            - exception
+            - ready_for_pickup
+            - returned
+            - cancelled
+    archived:
+      default: true
+      selector:
+        boolean:
+    format:
+      default: json
+      selector:
+        select:
+          translation_key: export_format
+          options:
+            - json
+            - csv
+    separator:
+      default: ","
+      selector:
+        select:
+          options:
+            - label: "Comma (,)"
+              value: ","
+            - label: "Semicolon (;)"
+              value: ";"
+    limit:
+      default: 1000
+      selector:
+        number:
+          min: 1
+          max: 1000
+          mode: box
+    offset:
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 100000
+          mode: box
+
 reprocess:
   fields:
     parcel_id:

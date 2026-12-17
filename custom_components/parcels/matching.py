@@ -93,8 +93,9 @@ class ParcelFilter:
         """Return True when the options are about a parcel."""
         state = parcel.state
         if self.persons:
-            owners = state.owners
-            if (parcel.private or owners) and self.persons.isdisjoint(owners):
+            # Its owners and who it's for; of a private parcel, its owners.
+            people = parcel.people
+            if (parcel.private or people) and self.persons.isdisjoint(people):
                 return False
         if self.shops and (
             parcel.private

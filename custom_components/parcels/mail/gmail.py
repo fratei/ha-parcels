@@ -15,7 +15,7 @@ from urllib.parse import quote
 from ..const import PROVIDER_GOOGLE
 from ..parsers import normalize
 from ..parsers.base import MailMessage
-from . import ApiClient, MessageMeta, SyncResult, async_parse, text
+from . import MAX_RAW_BYTES, ApiClient, MessageMeta, SyncResult, async_parse, text
 from .errors import (
     MAILBOX_ERRORS,
     MailError,
@@ -364,3 +364,20 @@ class GmailClient(ApiClient):
             raise MailServerError("message with invalid raw content") from None
         message.received = _from_millis(item.get("internalDate")) or message.received
         return message
+
+    async def async_fetch_raw(self, provider_id: str) -> bytes:
+        """Download one e-mail as it was sent (Gmail's ``format=raw``)."""
+        item = await self.async_get_json(
+            f"{GMAIL_URL}/messages/{quote(provider_id, safe='')}",
+            params={"format": "raw"},
+            per_message=True,
+        )
+        raw = item.get("raw")
+        if not isinstance(raw, str) or not raw:
+            raise MailServerError("message without raw content")
+        if len(raw) * 3 // 4 > MAX_RAW_BYTES:
+            raise MailServerError("response too large")
+        try:
+            return _decode_raw(raw)
+        except ValueError:
+            raise MailServerError("message with invalid raw content") from None

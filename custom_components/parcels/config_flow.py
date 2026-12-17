@@ -90,6 +90,7 @@ from .const import (
     CONF_START_TIME,
     CONF_TEST_DEVICE,
     CONF_TEST_MODE,
+    CONF_TRANSLATE_EVENTS,
     DEFAULT_AI_MODE,
     DEFAULT_ARCHIVE_DAYS,
     DEFAULT_ATTENTION_ALERTS,
@@ -177,6 +178,7 @@ HUB_DEFAULTS: dict[str, Any] = {
     CONF_ARCHIVE_DAYS: DEFAULT_ARCHIVE_DAYS,
     CONF_PURGE_DAYS: DEFAULT_PURGE_DAYS,
     CONF_AI_MODE: DEFAULT_AI_MODE.value,
+    CONF_TRANSLATE_EVENTS: False,
 }
 
 
@@ -397,6 +399,7 @@ def _hub_fields(
                 translation_key=CONF_AI_MODE,
             )
         ),
+        probatio.Required(CONF_TRANSLATE_EVENTS, default=False): BooleanSelector(),
     }
 
 
@@ -708,6 +711,7 @@ class HubOptionsFlow(OptionsFlow):
             CONF_ARCHIVE_DAYS: int(user_input[CONF_ARCHIVE_DAYS]),
             CONF_PURGE_DAYS: int(user_input[CONF_PURGE_DAYS]),
             CONF_AI_MODE: str(user_input[CONF_AI_MODE]),
+            CONF_TRANSLATE_EVENTS: bool(user_input.get(CONF_TRANSLATE_EVENTS, False)),
         }
         if test_device:
             options[CONF_TEST_DEVICE] = test_device
@@ -801,6 +805,8 @@ class HubOptionsFlow(OptionsFlow):
             check = await safety.async_check_ai_task(self.hass, ai_task)
             if not check.ok:
                 errors[CONF_AI_TASK] = _ai_error(check.reason)
+        elif options[CONF_TRANSLATE_EVENTS]:
+            errors[CONF_TRANSLATE_EVENTS] = "translate_needs_ai_task"
         if CONF_PARCEL_APP_KEY in options:
             await self._async_validate_parcel_app(options, errors)
         return errors

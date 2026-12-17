@@ -2623,28 +2623,54 @@ def _sentence_settled(sentence: str, lang: str | None) -> bool:
 
 
 # "Delivered" said of parcels in general, folded: an adjective on a plural
-# noun, then a modal or a general verb ("Delivered parcels can be rated in
-# the app", "As encomendas entregues podem ser avaliadas", "Zugestellte
-# Pakete können …", "Les colis livrés peuvent …"). No parcel's delivery.
+# noun, maybe with another noun, then a modal or a general verb, or a colon
+# and words ("Delivered parcels can be rated in the app", "As encomendas
+# entregues podem ser avaliadas", "Zugestellte Pakete können …", "Les colis
+# livrés peuvent …", "Delivered goods can be returned within 30 days",
+# "Delivered parcels and returns can be tracked in the app", "Delivered
+# parcels: rate them in the app"). No parcel's delivery.
+_GENERAL_NOUNS_EN_DE_NL = (
+    r"parcels|packages|orders|shipments|items|deliveries|goods|products"
+    r"|articles|purchases|pakete|packchen|sendungen|bestellungen|lieferungen|waren"
+    r"|artikel|produkte|pakketten|pakjes|zendingen|bestellingen|artikelen"
+    r"|producten|goederen"
+)
+_GENERAL_NOUNS_ROMANCE = (
+    r"encomendas|envios|pedidos|paquetes|objetos|artigos|produtos|articulos"
+    r"|productos|colis|commandes|envois|articles|produits|marchandises|pacchi"
+    r"|spedizioni|ordini|articoli|prodotti|merci"
+)
 _GENERAL_DELIVERED_RE = re.compile(
     r"(?<![a-z0-9])(?:(?:delivered|zugestellten?|gelieferten?|ausgelieferten?"
-    r"|bezorgde|afgeleverde|geleverde)\s+(?:parcels|packages|orders|shipments"
-    r"|items|deliveries|pakete|packchen|sendungen|bestellungen|lieferungen"
-    r"|pakketten|pakjes|zendingen|bestellingen)"
-    r"|(?:encomendas|envios|pedidos|paquetes|objetos|colis|commandes|envois"
-    r"|pacchi|spedizioni|ordini)\s+(?:entregues|entregad[oa]s|livree?s"
-    r"|consegnat[ei]))\s+(?:(?:se|si)\s+)?(?:can|cannot|could|may|might|must"
+    rf"|bezorgde|afgeleverde|geleverde)\s+(?:{_GENERAL_NOUNS_EN_DE_NL})"
+    rf"|(?:{_GENERAL_NOUNS_ROMANCE})\s+(?:entregues|entregad[oa]s|livree?s"
+    r"|consegnat[ei]))(?:\s+(?:and|e|y|und|et|ed|en|or|ou|o|oder)\s+[a-z]+)?"
+    r"(?:\s+(?:(?:se|si)\s+)?(?:can|cannot|could|may|might|must"
     r"|should|will|are|podem|poderao|devem|sao|ficam|pueden|podran|deben|son"
     r"|quedan|konnen|lassen|werden|sind|peuvent|pourront|doivent|sont|restent"
     r"|possono|potranno|devono|sono|restano|kunnen|kun|kan|worden|zijn|blijven"
-    r"|mogen)(?![a-z0-9])"
+    r"|mogen)(?![a-z0-9])|[^\S\n]*:[^\S\n]*[a-z]+(?![a-z0-9]))"
 )
 
 
 # Idioms that open with a condition's word, folded: "Anders dan verwacht
 # is je pakket vandaag al in bezorging", "En cuanto a tu pedido, …",
-# "Once again, …".
-_NOT_CONDITION_RE = re.compile(r"(?:anders dan|en cuanto al?|once (?:again|more))\b")
+# "Once again, …", and lead-ins about what the reader knows, with or
+# without a comma: "In case you missed it your parcel is out for delivery
+# today", "When you read this…", "Caso ainda não saiba…", "Por si no lo
+# sabías…", "Falls Sie es noch nicht wussten…".
+_NOT_CONDITION_RE = re.compile(
+    r"(?:anders dan|en cuanto al?|once (?:again|more)"
+    r"|in case you (?:missed it|were wondering|did not know|didn't know)"
+    r"|when you read (?:this|it)|if you were waiting for it"
+    r"|caso (?:ainda )?nao (?:saiba|sabia|tenha visto)"
+    r"|quando ler (?:esta|este)|si no lo (?:sabias|has visto)"
+    r"|cuando leas (?:este|esta|esto)|falls sie es (?:noch )?nicht wussten"
+    r"|wenn sie (?:dies|das|diese) lesen|au cas ou vous l'auriez manque"
+    r"|si vous ne le saviez pas|quand vous lirez|nel caso te lo fossi perso"
+    r"|se non lo sapevi|quando leggerai|mocht je het gemist hebben"
+    r"|als je het nog niet wist|als je dit leest|wanneer je dit leest)(?![a-z0-9])"
+)
 
 
 def _condition_before(
@@ -2657,9 +2683,10 @@ def _condition_before(
     only one in the match's own part counts: one before a comma, a colon, a
     bracket or a dash opens an earlier part ("In case you missed it: your
     parcel is out for delivery today", "Caso ainda não saiba, a sua
-    encomenda saiu hoje para entrega"), and an idiom is none ("Anders dan
-    verwacht …"), unlike one in its part ("We'll let you know when it's out
-    for delivery").
+    encomenda saiu hoje para entrega"), and an idiom or a lead-in about what
+    the reader knows is none ("Anders dan verwacht …", "In case you missed
+    it your parcel…"), unlike one in its part ("We'll let you know when
+    it's out for delivery").
     """
     regex = _conditional_regex()
     if not lead_ins:
@@ -4900,6 +4927,12 @@ def _anchor_eta(
         and not any(start <= m.start < end for start, end in handed)
     ]
     anchors += [m.span() for m in phrase_regex(ETA_LABELS).finditer(doc.folded)]
+    foreign = _foreign_sentences(doc, 0, len(doc.folded))
+    anchors = [
+        (start, end)
+        for start, end in anchors
+        if not any(a <= start < b for a, b in foreign)
+    ]
     for start, end in sorted(anchors):
         index = doc.line_index(start)
         line_start, line_end = doc.line(index)
@@ -4931,11 +4964,13 @@ def _anchor_eta(
     return None
 
 
-# A sentence that opens with "from" and its day, folded: it tells something
-# of its own from that day ("A partir de mañana, nuestro horario de
-# atención cambia").
-_FROM_SENTENCE_RE = re.compile(
-    r"[.!?][^\S\n]+(?:a partir d[eoa]s?|desde|from|starting(?: from| on)?|as of"
+# A later sentence on the same line, folded: its mark and the spaces after.
+_LATER_SENTENCE_RE = re.compile(r"[.!?][^\S\n]+(?=\S)")
+# "From" and its day opening a sentence, folded: it tells something of its
+# own from that day ("A partir de mañana, nuestro horario de atención
+# cambia").
+_FROM_OPENING_RE = re.compile(
+    r"(?:a partir d[eoa]s?|desde|from|starting(?: from| on)?|as of"
     r"|ab|des|a compter d[eu]|a partire d(?:a|al|alla)|da|dal|dalla|vanaf"
     r"|met ingang van)[^\S\n]+"
 )
@@ -4967,34 +5002,228 @@ _FROM_DELIVERY_RE = re.compile(
 )
 
 
+# Words that make a sentence about the carrier's service rather than the
+# parcel, folded (#31): "too" or "also" with a weekday, the weekend or a
+# place parcels go to ("From tomorrow, we deliver on Saturdays too", "Ab
+# morgen wird auch samstags zugestellt", "A partir de mañana, puedes recibir
+# tus pedidos también en Lockers"), and weekdays said as a habit ("los
+# sábados", "samstags", "aos sábados").
+_ALSO_WORDS_RE = re.compile(
+    r"(?<![a-z0-9])(?:too|also|as well|tambem|tambien|auch|aussi|egalement|anche"
+    r"|pure|ook)(?![a-z0-9])"
+)
+_SERVICE_DAYS_RE = re.compile(
+    r"(?<![a-z0-9])(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|weekends?"
+    r"|(?:segunda|terca|quarta|quinta|sexta)-feiras?|sabados?|domingos?"
+    r"|fins? de semana|lunes|martes|miercoles|jueves|viernes|fines? de semana"
+    r"|(?:mon|diens|donners|frei|sams|sonn)tags?|mittwochs?|wochenenden?"
+    r"|(?:lun|mar|mercre|jeu|vendre|same)dis?|dimanches?|week-ends?"
+    r"|(?:lune|marte|mercole|giove|vener)di|sabat[oi]|domenic(?:a|he)"
+    r"|fine settimana|(?:maan|dins|woens|donder|vrij|zater|zon)dag(?:en|s)?)"
+    r"(?![a-z0-9])"
+)
+_SERVICE_PLACES_RE = re.compile(
+    r"(?<![a-z0-9])(?:lockers?|depots?|pick-?up (?:points?|shops?|stores?)"
+    r"|parcel ?shops?|service points?|post offices?|cacifos?"
+    r"|pontos? (?:de recolha|pickup)|taquillas?|puntos? de recogida|packstation(?:en)?"
+    r"|paketshops?|filialen?|points? relais|consignes?|bureaux? de poste"
+    r"|punti? di ritiro|fermopoint|pakketautomaten?|afhaalpunten?|servicepunten?)"
+    r"(?![a-z0-9])"
+)
+_HABIT_DAYS_RE = re.compile(
+    r"(?<![a-z0-9])(?:on (?:satur|sun)days|on weekends|at weekends"
+    r"|aos? (?:sabados?|domingos?)|aos? fins? de semana|los (?:sabados|domingos)"
+    r"|los fines de semana|samstags|sonntags|am wochenende|les (?:samedis|dimanches)"
+    r"|le week-?end|il sabato|la domenica|nel fine settimana|'s (?:zater|zon)dags"
+    r"|op (?:zater|zon)dagen|in het weekend)(?![a-z0-9])"
+)
+# Parcels in general in a sentence that opens with "from" and its day,
+# folded: "From tomorrow, parcels arrive at our new Exemplo depot", "A
+# partir de amanhã, as encomendas chegam ao novo centro", "Dès demain, vous
+# pourrez recevoir vos colis en point relais". French "colis" is plural only
+# after a plural word.
+_PARCELS_IN_GENERAL_RE = re.compile(
+    r"(?<![a-z0-9])(?:parcels|packages|orders|shipments|deliveries|encomendas"
+    r"|entregas|envios|pedidos|paquetes|pakete|packchen|sendungen|lieferungen"
+    r"|zustellungen|bestellungen|(?:les|vos|des|nos|tes) colis|livraisons"
+    r"|commandes|envois|pacchi|spedizioni|consegne|ordini|pakketten|pakjes"
+    r"|zendingen|bestellingen|leveringen|bezorgingen)(?![a-z0-9])"
+)
+# Words before parcels that make them the e-mail's own, folded: a count
+# ("Your 2 parcels", "Both parcels", "As duas encomendas").
+_COUNT_WORDS = frozenset(
+    {
+        "both",
+        "two",
+        "three",
+        "ambas",
+        "ambos",
+        "duas",
+        "dois",
+        "tres",
+        "dos",
+        "beide",
+        "zwei",
+        "drei",
+        "deux",
+        "trois",
+        "entrambi",
+        "entrambe",
+        "due",
+        "tre",
+        "allebei",
+        "twee",
+        "drie",
+    }
+)
+
+
+# Who gives the service as a sentence's subject, folded: the carrier ("we
+# deliver", "our deliveries", "entregamos", "wir liefern", "nous livrons",
+# "consegniamo", "wij bezorgen"), or nobody, as an impersonal passive says
+# ("Ab morgen wird auch samstags zugestellt", "Vanaf morgen wordt er ook op
+# zaterdag bezorgd"). Parcels in general count too (``_general_parcels``).
+_SERVICE_SUBJECT_RE = re.compile(
+    r"(?<![a-z0-9'])(?:we|we'll|we're|our|entregamos|entregaremos|distribuimos"
+    r"|(?:passamos|comecamos|voltamos|continuamos|pasamos|empezamos|comenzamos"
+    r"|volvemos|seguimos) a|vamos|nossas?|nossos?|repartimos|repartiremos"
+    r"|nuestr[oa]s|wir|unsere?n?|es wird"
+    r"|wird (?:auch|ab|jetzt|nun|zusatzlich|ebenfalls|dann|kunftig)|nous"
+    r"|nos (?:livraisons|livreurs|points relais|casiers)|on livre|consegniamo"
+    r"|consegneremo|(?:iniziamo|cominciamo|passiamo|continuiamo) a|nostr[aeio]|wij"
+    r"|onze (?:bezorgers|bezorging|bezorgingen"
+    r"|chauffeurs|pakketpunten|dienst)|wordt er|er wordt)(?![a-z0-9'])"
+)
+# This parcel as a sentence's subject, or a verb whose subject it is,
+# folded: "it will also arrive on Saturday", "chega no sábado", "llegará el
+# lunes", "Sie wird auch am Samstag zugestellt". Then the sentence is the
+# parcel's, whatever else it says of the service.
+_PARCEL_SUBJECT_RE = re.compile(
+    r"(?<![a-z0-9'])(?:it (?:will|arrives|gets|comes|should)|it'll"
+    r"|it(?:'s| is) (?:arriving|coming|due|expected|scheduled|being)"
+    r"|(?:your|this) (?:parcel|package|order|shipment)"
+    r"|(?:sua|seu|tua|teu) (?:encomenda|objeto|envio|remessa)"
+    r"|chega|chegara|vai chegar|sera entregue|sera distribuid[ao]"
+    r"|(?:tu|su) (?:envio|pedido|paquete)|llega|llegara|va a llegar"
+    r"|sera entregad[oa]|sera repartid[oa]"
+    r"|sie wird|wird sie|er wird|wird er|sie kommt|kommt sie"
+    r"|(?:ihre?|deine?) (?:sendung|paket|bestellung|lieferung)|das paket|die sendung"
+    r"|(?:il|elle) (?:sera livree?|arrive|arrivera)|(?:votre|ton) (?:colis|envoi"
+    r"|commande)"
+    r"|(?:tua|tuo|sua|suo) (?:spedizione|pacco|ordine)|arriva|arrivera"
+    r"|sara consegnat[oa]"
+    r"|(?:je|jouw|uw|het) (?:pakket|zending|bestelling)|(?:het|hij) (?:wordt|komt"
+    r"|zal)|(?:wordt|komt) (?:het|hij))(?![a-z0-9'])"
+)
+
+
+def _general_parcels(s: str, start: int, end: int) -> bool:
+    """Return True when ``s[start:end]`` speaks of parcels in general.
+
+    Not counted: "Your 2 parcels", "Both parcels", "As duas encomendas".
+    """
+    for found in _PARCELS_IN_GENERAL_RE.finditer(s, start, end):
+        before = _TOKEN_RE.findall(s, max(start, found.start() - 30), found.start())
+        if not any(word in _COUNT_WORDS or word.isdigit() for word in before[-2:]):
+            return True
+    return False
+
+
+def _service(s: str, start: int, end: int, *, parcels: bool = False) -> bool:
+    """Return True when ``s[start:end]`` speaks of the service, not the parcel.
+
+    Its subject gives the service, the parcel isn't one, and it says "too"
+    or "also" with a weekday, the weekend or a place parcels go to, or a
+    habitual weekday ("From tomorrow, we deliver on Saturdays too", "Our
+    deliveries will be made from tomorrow on Saturdays too"). With
+    ``parcels``, also parcels in general, unless counted ("From tomorrow,
+    parcels arrive at our new Exemplo depot"). Not "It will also arrive on
+    Saturday, 12 December" or "Também entregamos ao sábado: chega no
+    sábado, 12 de dezembro", which date the parcel.
+    """
+    if _PARCEL_SUBJECT_RE.search(s, start, end):
+        return False
+    general = _general_parcels(s, start, end)
+    if parcels and general:
+        return True
+    if not general and not _SERVICE_SUBJECT_RE.search(s, start, end):
+        return False
+    return bool(
+        _HABIT_DAYS_RE.search(s, start, end)
+        or (
+            _ALSO_WORDS_RE.search(s, start, end)
+            and (
+                _SERVICE_DAYS_RE.search(s, start, end)
+                or _SERVICE_PLACES_RE.search(s, start, end)
+            )
+        )
+    )
+
+
+def _foreign(doc: _Doc, begin: int, stop: int, line_end: int) -> bool:
+    """Return True when the sentence ``doc.folded[begin:stop]`` dates no parcel.
+
+    A sentence that opens with "from" and a day ("Tu envío está en camino. A
+    partir de mañana, nuestro horario de atención cambia."), unless it tells
+    the delivery itself ("Your parcel is on its way. From tomorrow, it will
+    be delivered to your address."), not of parcels in general ("From
+    tomorrow, delivered parcels can be returned at any DPD Pickup shop.") or
+    of the service ("From tomorrow, we deliver on Saturdays too."); any
+    other sentence with a day that speaks of the service ("Our deliveries
+    will be made from tomorrow on Saturdays too.").
+    """
+    s = doc.folded
+    opening = _FROM_OPENING_RE.match(s, begin)
+    if opening is not None:
+        words = doc.text[opening.end() : min(line_end, opening.end() + _FROM_DAY_CHARS)]
+        if parse_eta(words, doc.date, doc.tz, doc.language) is not None:
+            if _service(s, begin, stop, parcels=True):
+                return True
+            general = [
+                m.span() for m in _GENERAL_DELIVERED_RE.finditer(s, opening.end(), stop)
+            ]
+            return not any(
+                not any(a <= verb.start() and verb.end() <= b for a, b in general)
+                for verb in _FROM_DELIVERY_RE.finditer(s, opening.end(), stop)
+            )
+    return (
+        _service(s, begin, stop)
+        and parse_eta(doc.text[begin:stop], doc.date, doc.tz, doc.language) is not None
+    )
+
+
+def _foreign_sentences(doc: _Doc, start: int, end: int) -> list[tuple[int, int]]:
+    """Return the later sentences in ``start``..``end`` that date no parcel.
+
+    Each one after a sentence's mark on the same line: see ``_foreign``.
+    """
+    s = doc.folded
+    spans: list[tuple[int, int]] = []
+    for found in _LATER_SENTENCE_RE.finditer(s, start, end):
+        begin = found.end()
+        line_end = doc.line(doc.line_index(begin))[1]
+        stop = _BOUNDARY_RE.search(s, begin, line_end)
+        stop_at = stop.start() if stop else line_end
+        if _foreign(doc, begin, stop_at, line_end):
+            spans.append((found.start() + 1, stop_at))
+    return spans
+
+
+def _without_foreign(doc: _Doc, text: str) -> str:
+    """Blank the sentences of ``text`` that date no parcel (``_foreign``)."""
+    for begin, stop in _foreign_sentences(doc, 0, len(doc.folded)):
+        text = f"{text[:begin]}{' ' * (stop - begin)}{text[stop:]}"
+    return text
+
+
 def _own_words_end(doc: _Doc, start: int, end: int) -> int:
     """Return where the words after a delivery phrase that may date it end.
 
-    At ``end``, its line's end, or before a later sentence that opens with
-    "from" and a day ("Tu envío está en camino. A partir de mañana,
-    nuestro horario de atención cambia."), which isn't the parcel's, unless
-    that sentence tells the delivery itself ("Your parcel is on its way.
-    From tomorrow, it will be delivered to your address."), not of parcels
-    in general ("From tomorrow, delivered parcels can be returned at any DPD
-    Pickup shop.").
+    At ``end``, its line's end, or before a later sentence that dates no
+    parcel (see ``_foreign``).
     """
-    s = doc.folded
-    for found in _FROM_SENTENCE_RE.finditer(s, start, end):
-        opening = doc.text[found.end() : min(end, found.end() + _FROM_DAY_CHARS)]
-        if parse_eta(opening, doc.date, doc.tz, doc.language) is None:
-            continue
-        stop = _BOUNDARY_RE.search(s, found.end(), end)
-        stop_at = stop.start() if stop else end
-        general = [
-            m.span() for m in _GENERAL_DELIVERED_RE.finditer(s, found.end(), stop_at)
-        ]
-        if any(
-            not any(a <= verb.start() and verb.end() <= b for a, b in general)
-            for verb in _FROM_DELIVERY_RE.finditer(s, found.end(), stop_at)
-        ):
-            continue
-        return found.start() + 1
-    return end
+    spans = _foreign_sentences(doc, start, end)
+    return spans[0][0] if spans else end
 
 
 def _window(doc: _Doc) -> tuple[time | None, time | None] | None:
@@ -5047,7 +5276,12 @@ def _eta(doc: _Doc, kind: MailKind, matches: list[_KindMatch]) -> Eta | None:
         return Eta(doc.today, _deadline(doc) or doc.today)
     subject = _subject_matches(doc)
     eta = (
-        find_eta(_without_handovers(doc.text, matches), doc.date, doc.tz, doc.language)
+        find_eta(
+            _without_foreign(doc, _without_handovers(doc.text, matches)),
+            doc.date,
+            doc.tz,
+            doc.language,
+        )
         or find_eta(
             _without_handovers(doc.subject, subject), doc.date, doc.tz, doc.language
         )
@@ -5989,17 +6223,42 @@ def _stated(doc: _Doc, start: int, end: int, *, subject: bool = False) -> bool:
     parcel is not out for delivery yet") and not a possibility right before
     them ("Your parcel can be out for delivery today if you confirm your
     address"), unless it's to confirm them ("Good news, we can confirm: out
-    for delivery today").
+    for delivery today"). A lead-in's words don't count: "No worries: out
+    for delivery today!", "You can relax: …" (see ``_statement_start``).
     """
     s, text = (doc.fsubject, doc.subject) if subject else (doc.folded, doc.text)
     clause_start, _clause_end = _clause(s, text, start, end, doc.language)
-    before = _tokens_before(s, clause_start, start)[-3:]
+    own = _statement_start(s, clause_start, start)
+    before = _tokens_before(s, own, start)[-3:]
     if _negated(before, doc.language):
         return False
     return not any(
         token in POSSIBILITY_WORDS and CONFIRM_WORDS.isdisjoint(before[index + 1 :])
         for index, token in enumerate(before)
     )
+
+
+# Where a statement's own words start, folded: after a lead-in's comma,
+# colon, semicolon, bracket or dash ("No worries: out for delivery today!").
+_STATEMENT_START_RE = re.compile(r",(?![0-9])|:(?![0-9])|;|[()\[\]]|(?<!\S)-(?!\S)")
+
+
+def _statement_start(s: str, clause_start: int, start: int) -> int:
+    """Return where the statement whose words start at ``start`` starts.
+
+    After a lead-in's mark ("No worries: out for delivery today!", "You can
+    relax: …"), or after a lead-in about what the reader knows, also without
+    a comma ("Caso ainda não saiba a sua encomenda saiu hoje para entrega").
+    """
+    own = clause_start
+    for mark in _STATEMENT_START_RE.finditer(s, clause_start, start):
+        own = mark.end()
+    for found in _conditional_regex().finditer(s, clause_start, start):
+        if (
+            idiom := _NOT_CONDITION_RE.match(s, found.start())
+        ) and idiom.end() <= start:
+            own = max(own, idiom.end())
+    return own
 
 
 def _code_confidence(doc: _Doc, numbers: list[_Number]) -> float:

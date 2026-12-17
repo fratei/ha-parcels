@@ -12,8 +12,14 @@ import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import "./add-dialog.ts";
 import type { ParcelsAddDialog } from "./add-dialog.ts";
+import "./export-dialog.ts";
+import type { ParcelsExportDialog } from "./export-dialog.ts";
 import "./feed-dialog.ts";
 import type { ParcelsFeedDialog } from "./feed-dialog.ts";
+import "./search-dialog.ts";
+import type { ParcelsSearchDialog } from "./search-dialog.ts";
+import "./stats-dialog.ts";
+import type { ParcelsStatsDialog } from "./stats-dialog.ts";
 import { attentionAfter, attentionCount } from "./attention.ts";
 import { ParcelsChipCard } from "./base-card.ts";
 import { renderChip, renderReturnChip } from "./chip.ts";
@@ -194,25 +200,6 @@ export class ParcelsWeekCard extends ParcelsChipCard {
         flex-wrap: wrap;
         gap: 6px;
         padding: 0 16px 8px;
-      }
-      .filter-btn {
-        min-height: 32px;
-        padding: 0 12px;
-        border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
-        border-radius: 16px;
-        background: transparent;
-        color: var(--primary-text-color, #212121);
-        font-size: 0.8125rem;
-        font-weight: 500;
-        cursor: pointer;
-      }
-      .filter-btn:hover {
-        background: color-mix(in srgb, var(--primary-color, #03a9f4) 8%, transparent);
-      }
-      .filter-btn[aria-pressed="true"] {
-        border-color: transparent;
-        background: color-mix(in srgb, var(--primary-color, #03a9f4) 18%, transparent);
-        color: var(--primary-color, #03a9f4);
       }
 
       .days {
@@ -445,6 +432,17 @@ export class ParcelsWeekCard extends ParcelsChipCard {
             <button
               type="button"
               class="icon-btn"
+              aria-label=${STRINGS.searchParcels}
+              title=${STRINGS.searchParcels}
+              aria-haspopup="dialog"
+              data-search
+              @click=${this._openSearch}
+            >
+              <ha-icon icon="mdi:magnify" aria-hidden="true"></ha-icon>
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
               aria-label=${STRINGS.calendarFeed}
               title=${STRINGS.calendarFeed}
               aria-haspopup="dialog"
@@ -452,6 +450,28 @@ export class ParcelsWeekCard extends ParcelsChipCard {
               @click=${this._openFeed}
             >
               <ha-icon icon="mdi:calendar-export" aria-hidden="true"></ha-icon>
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label=${STRINGS.exportParcels}
+              title=${STRINGS.exportParcels}
+              aria-haspopup="dialog"
+              data-export
+              @click=${this._openExport}
+            >
+              <ha-icon icon="mdi:file-download-outline" aria-hidden="true"></ha-icon>
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label=${STRINGS.statistics}
+              title=${STRINGS.statistics}
+              aria-haspopup="dialog"
+              data-statistics
+              @click=${this._openStatistics}
+            >
+              <ha-icon icon="mdi:chart-box-outline" aria-hidden="true"></ha-icon>
             </button>
             <button type="button" class="btn" data-focus-fallback @click=${this._openAdd}>
               <ha-icon icon="mdi:plus" aria-hidden="true"></ha-icon>${STRINGS.addParcel}
@@ -477,7 +497,22 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       <parcels-feed-dialog
         .hass=${this.hass}
         @parcels-error=${this._onAddError}
-      ></parcels-feed-dialog>`;
+      ></parcels-feed-dialog>
+      <parcels-search-dialog
+        .parcels=${snapshot?.parcels ?? []}
+        .locale=${this.locale}
+        .timeZone=${snapshot?.settings.time_zone ?? "UTC"}
+        .onOpen=${this.openDetails}
+      ></parcels-search-dialog>
+      <parcels-export-dialog
+        .hass=${this.hass}
+        @parcels-error=${this._onAddError}
+      ></parcels-export-dialog>
+      <parcels-stats-dialog
+        .hass=${this.hass}
+        .locale=${this.locale}
+        @parcels-error=${this._onAddError}
+      ></parcels-stats-dialog>`;
   }
 
   /**
@@ -821,6 +856,36 @@ export class ParcelsWeekCard extends ParcelsChipCard {
   private _openFeed(event: MouseEvent): void {
     const button = event.currentTarget as HTMLElement;
     const dialog = this.renderRoot.querySelector<ParcelsFeedDialog>("parcels-feed-dialog");
+    void dialog?.open(() => {
+      if (button.isConnected) {
+        button.focus();
+      }
+    });
+  }
+
+  private _openSearch(event: MouseEvent): void {
+    const button = event.currentTarget as HTMLElement;
+    const dialog = this.renderRoot.querySelector<ParcelsSearchDialog>("parcels-search-dialog");
+    void dialog?.open(() => {
+      if (button.isConnected) {
+        button.focus();
+      }
+    });
+  }
+
+  private _openExport(event: MouseEvent): void {
+    const button = event.currentTarget as HTMLElement;
+    const dialog = this.renderRoot.querySelector<ParcelsExportDialog>("parcels-export-dialog");
+    void dialog?.open(() => {
+      if (button.isConnected) {
+        button.focus();
+      }
+    });
+  }
+
+  private _openStatistics(event: MouseEvent): void {
+    const button = event.currentTarget as HTMLElement;
+    const dialog = this.renderRoot.querySelector<ParcelsStatsDialog>("parcels-stats-dialog");
     void dialog?.open(() => {
       if (button.isConnected) {
         button.focus();

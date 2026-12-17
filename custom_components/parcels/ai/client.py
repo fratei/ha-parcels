@@ -25,13 +25,17 @@ Where the e-mail text lives during a call (Home Assistant 2026.11):
   answers at debug level, and Ollama logs the whole answer as an error when
   it isn't valid JSON. ``install_log_filter`` redacts those records.
 
+Trackers' texts sent for translation (``async_translate``, see
+``translate`` in the integration) live the same way, without their
+numbers, codes and links, and under their own markers.
+
 Exception messages never contain e-mail text or model output.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import tzinfo
@@ -43,8 +47,10 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.hass_dict import HassKey
+import probatio
 
-from ..const import AI_TIMEOUT, DOMAIN
+from .. import translate
+from ..const import AI_TIMEOUT, DOMAIN, TRANSLATE_TIMEOUT
 from ..parsers.base import MailMessage
 from .prompt import AI_STRUCTURE, BEGIN_MARKER, END_MARKER, build_prompt
 from .safety import AI_TASK_DOMAIN, async_check_ai_task
@@ -123,6 +129,51 @@ async def async_extract(
     is unusable. Installs the log filter for the rest of the run if it
     isn't installed yet.
     """
+    data = await _async_run(
+        hass,
+        entity_id,
+        build_prompt(message, tz),
+        AI_STRUCTURE,
+        AI_TIMEOUT.total_seconds(),
+    )
+    if not isinstance(data, Mapping):
+        raise AIBadOutput(("not_a_mapping",))
+    # The checks scan up to 100,000 characters, which can take a while on a
+    # slow host, so they run outside the event loop.
+    validation = await hass.async_add_executor_job(validate_output, data, message, tz)
+    if validation.result is None:
+        raise AIBadOutput(validation.errors)
+    return validation
+
+
+async def async_translate(
+    hass: HomeAssistant, entity_id: str, templates: Sequence[str], language: str
+) -> list[str | None]:
+    """Ask the AI task to translate trackers' texts, then check each answer.
+
+    The texts are templates: their values are placeholders (see
+    ``translate.protect``). Returns one translation per text, None where an
+    answer failed the checks. Raises as ``async_extract`` does, apart from
+    ``AIBadOutput``; ``AITimeout`` after ``TRANSLATE_TIMEOUT``.
+    """
+    data = await _async_run(
+        hass,
+        entity_id,
+        translate.build_prompt(templates, language),
+        translate.structure(templates),
+        TRANSLATE_TIMEOUT.total_seconds(),
+    )
+    return translate.checked_answer(data, templates)
+
+
+async def _async_run(
+    hass: HomeAssistant,
+    entity_id: str,
+    prompt: str,
+    structure: probatio.Schema,
+    seconds: float,
+) -> object:
+    """Check the AI task, then run it when its turn comes; return its answer."""
     if DATA_LOG_FILTER not in hass.data:
         install_log_filter(hass)
     lock = hass.data.setdefault(DATA_AI_LOCK, asyncio.Lock())
@@ -137,30 +188,28 @@ async def async_extract(
             or state.state == STATE_UNAVAILABLE
         ):
             raise AIUnavailable("The AI task isn't available")
-        data = await _async_generate(hass, entity_id, build_prompt(message, tz))
-    if not isinstance(data, Mapping):
-        raise AIBadOutput(("not_a_mapping",))
-    # The checks scan up to 100,000 characters, which can take a while on a
-    # slow host, so they run outside the event loop.
-    validation = await hass.async_add_executor_job(validate_output, data, message, tz)
-    if validation.result is None:
-        raise AIBadOutput(validation.errors)
-    return validation
+        return await _async_generate(hass, entity_id, prompt, structure, seconds)
 
 
-async def _async_generate(hass: HomeAssistant, entity_id: str, prompt: str) -> object:
-    """Run the AI task and return its raw answer."""
+async def _async_generate(
+    hass: HomeAssistant,
+    entity_id: str,
+    prompt: str,
+    structure: probatio.Schema,
+    seconds: float,
+) -> object:
+    """Run the AI task and return its raw answer, within ``seconds``."""
     from homeassistant.components import ai_task
 
     token = _IN_CALL.set(True)
     try:
-        async with asyncio.timeout(AI_TIMEOUT.total_seconds()):
+        async with asyncio.timeout(seconds):
             result = await ai_task.async_generate_data(
                 hass,
                 task_name=TASK_NAME,
                 entity_id=entity_id,
                 instructions=prompt,
-                structure=AI_STRUCTURE,
+                structure=structure,
             )
     except TimeoutError:
         raise AITimeout("The AI task took too long") from None
@@ -190,9 +239,15 @@ def _mentions_email(record: logging.LogRecord) -> bool:
         values.extend(record.args.values())
     elif record.args:
         values.extend(record.args)
+    markers = (
+        BEGIN_MARKER,
+        END_MARKER,
+        translate.BEGIN_MARKER,
+        translate.END_MARKER,
+    )
     for value in values:
         text = str(value)
-        if BEGIN_MARKER in text or END_MARKER in text:
+        if any(marker in text for marker in markers):
             return True
     return False
 

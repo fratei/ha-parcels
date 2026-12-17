@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -161,6 +162,7 @@ def apply_retention(
     *,
     archive_days: int = DEFAULT_ARCHIVE_DAYS,
     purge_days: int = DEFAULT_PURGE_DAYS,
+    forget: Callable[[Parcel], object] | None = None,
 ) -> RetentionResult:
     """Archive and remove old records.
 
@@ -172,7 +174,8 @@ def apply_retention(
       archived 7 days after their last expected day when there's been no news
       since: nothing will report their delivery. Parcels whose inferred
       delivery the user undid wait for the 30 days.
-    * Archived parcels are deleted ``purge_days`` after their last news.
+    * Archived parcels are deleted ``purge_days`` after their last news;
+      ``forget`` is told of each first, to keep what it counted for.
     * Delivery codes of archived parcels, and of parcels that were delivered,
       returned or cancelled (not just inferred delivered), are deleted.
     * Customer returns are archived ``archive_days`` after their day (the
@@ -201,6 +204,8 @@ def apply_retention(
                 parcel.archived = now
                 result.archived.append(parcel.id)
         if parcel.archived is not None and now - activity >= purge_after:
+            if forget is not None:
+                forget(parcel)
             del data.parcels[parcel.id]
             result.purged.append(parcel.id)
             continue

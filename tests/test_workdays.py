@@ -57,6 +57,25 @@ async def test_public_holidays_are_not_working_days(
     assert calls[-1] == ("PT", [2026, 2027, 2028])
 
 
+async def test_holidays_from_the_first_day_the_statistics_count(
+    hass: HomeAssistant, calls: list[tuple[str, list[int]]]
+) -> None:
+    """With the first day the kept parcels tell of, every year from its own:
+    the statistics count their working days. Not again while the years stay.
+    """
+    hass.config.country = "PT"
+    days = WorkingDays(hass)
+
+    await days.async_load(TODAY, date(2023, 6, 1))
+    await days.async_load(TODAY, date(2023, 12, 31))
+    await days.async_load(TODAY, date(2026, 1, 5))
+
+    assert calls == [
+        ("PT", [2023, 2024, 2025, 2026, 2027]),
+        ("PT", [2025, 2026, 2027]),
+    ]
+
+
 @pytest.mark.parametrize(("country", "asked"), [(None, 0), ("XX", 1)])
 async def test_monday_to_friday_for_an_unknown_country(
     hass: HomeAssistant,

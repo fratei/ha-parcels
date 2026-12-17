@@ -1,7 +1,8 @@
 """The local AI queue.
 
 E-mails that the parsers couldn't read with confidence wait here and go to
-the AI task one at a time, newest first. The queue keeps only e-mail hashes
+the AI task one at a time, newest first. When no e-mail is due, the worker
+translates trackers' texts, a batch at a time (see translate.py). The queue keeps only e-mail hashes
 and the prepared review item; each e-mail is downloaded again for its call,
 and its text only exists in memory during that call.
 
@@ -35,6 +36,7 @@ from .ai import (
     AITimeout,
     AIUnavailable,
     async_extract,
+    async_translate,
     install_log_filter,
 )
 from .awaiting import review_keeps_link
@@ -54,6 +56,7 @@ from .const import (
     REASON_AI_UNAVAILABLE,
     REASON_UNKNOWN_FORMAT,
     SIGNAL_AI_UPDATED,
+    TRANSLATE_DAILY_LIMIT,
     AIMode,
     MailKind,
 )
@@ -77,6 +80,7 @@ from .models import (
 from .parsers import add_details, is_refund, sort_returns
 from .parsers.eta import days_off
 from .parsers.senders import organizational_domain
+from .translate import PAUSE_AFTER_REFUSAL
 
 if TYPE_CHECKING:
     from .ai import Validation
@@ -107,6 +111,11 @@ STAT_KEYS = (
     "fills",
     "filled",
 )
+
+# Counted a day for translations, apart from e-mails' counters.
+# A batch that "yielded" gave way to an e-mail the AI had to read.
+TRANSLATE_KEYS = ("batches", "translated", "kept", "rejected", "failed", "yielded")
+BUSY_TRANSLATING = "translate"
 
 STATUS_OFF = "off"
 STATUS_IDLE = "idle"
@@ -140,6 +149,8 @@ class AIWorker:
         self.hass = engine.hass
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        # The batch of translations running, which gives way to an e-mail.
+        self._translating: asyncio.Task[list[str | None]] | None = None
         self._remove_log_filter: Callable[[], None] | None = None
         self._busy: str | None = None
         self._last_error: str | None = None
@@ -178,6 +189,13 @@ class AIWorker:
         """Return today's counters, in Home Assistant's time zone."""
         day = self._day("stats")
         for name in STAT_KEYS:
+            day.setdefault(name, 0)
+        return day
+
+    def translate_today(self) -> dict[str, int]:
+        """Return today's translation counters."""
+        day = self._day("translate")
+        for name in TRANSLATE_KEYS:
             day.setdefault(name, 0)
         return day
 
@@ -272,6 +290,8 @@ class AIWorker:
 
     async def async_stop(self) -> None:
         """Stop the worker; a running call is cancelled."""
+        if (translating := self._translating) is not None:
+            translating.cancel()
         if (task := self._task) is not None:
             self._task = None
             task.cancel()
@@ -337,8 +357,27 @@ class AIWorker:
                 "review": review.as_dict(),
             }
         )
+        if not fill:
+            self._give_way()
         self.wake()
         async_dispatcher_send(self.hass, SIGNAL_AI_UPDATED)
+
+    @callback
+    def _give_way(self) -> None:
+        """Stop a running batch of translations for an e-mail the AI must read.
+
+        The e-mail's Live Activity and notifications may wait on it; the
+        batch comes again later, as if it hadn't run.
+        """
+        task = self._translating
+        if task is None or task.done() or not self.engine.ai_active:
+            return
+        if self.today()["calls"] >= AI_DAILY_LIMIT:
+            return
+        paused = dt_from_str(self.engine.data.ai.get("paused_until"))
+        if paused is not None and paused > dt_util.utcnow():
+            return
+        task.cancel()
 
     @callback
     def drop(self, key: str) -> None:
@@ -463,6 +502,8 @@ class AIWorker:
         if not engine.ai_active:
             self._release_all(now)
             self._clear_issues()
+            if await self._async_translate_next(now):
+                return 0
             return IDLE_WAIT.total_seconds()
         if self._expire(now):
             engine.async_changed()
@@ -472,16 +513,20 @@ class AIWorker:
                 return (paused - now).total_seconds()
             data.ai.pop("paused_until", None)
             async_dispatcher_send(self.hass, SIGNAL_AI_UPDATED)
-        if self.today()["calls"] >= AI_DAILY_LIMIT:
-            # Midnight wakes the worker.
-            return IDLE_WAIT.total_seconds()
-        if (entry := self._next_entry(now)) is not None:
+        limited = self.today()["calls"] >= AI_DAILY_LIMIT
+        if not limited and (entry := self._next_entry(now)) is not None:
             self._set_busy(entry["hash"])
             try:
                 await self._async_process(entry)
             finally:
                 self._set_busy(None)
             return 0
+        # Below e-mails: only when none is due.
+        if await self._async_translate_next(now):
+            return 0
+        if limited:
+            # Midnight wakes the worker.
+            return IDLE_WAIT.total_seconds()
         if (
             engine.ai_mode is AIMode.SUGGEST
             and self.today()["shadow"] < AI_SHADOW_DAILY_LIMIT
@@ -495,6 +540,60 @@ class AIWorker:
                 self._set_busy(None)
             return 0
         return self._idle_delay(now)
+
+    async def _async_translate_next(self, now: datetime) -> bool:
+        """Translate a batch of trackers' texts; False when there's none to do."""
+        engine = self.engine
+        translator = engine.translator
+        entity_id = engine.ai_entity
+        today = self.translate_today()
+        if not entity_id or today["batches"] >= TRANSLATE_DAILY_LIMIT:
+            return False
+        if (batch := translator.next_batch(now)) is None:
+            return False
+        today["batches"] += 1
+        engine.async_schedule_save()
+        self._set_busy(BUSY_TRANSLATING)
+        self._translating = task = self.hass.async_create_task(
+            async_translate(self.hass, entity_id, batch.templates, batch.language),
+            "parcels translation",
+            eager_start=False,
+        )
+        try:
+            outputs = await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if not task.cancelled() or (current is not None and current.cancelling()):
+                task.cancel()
+                raise
+            # An e-mail needs the AI: the batch gave way, and comes again.
+            today["batches"] -= 1
+            today["yielded"] += 1
+            return True
+        except AIRefused:
+            translator.failed(batch, now)
+            translator.pause(now, PAUSE_AFTER_REFUSAL)
+            today["failed"] += 1
+            return True
+        except AIError as err:
+            translator.failed(batch, now)
+            translator.pause(now, AI_RETRY_DELAY)
+            today["failed"] += 1
+            _LOGGER.debug("Translating failed (%s)", type(err).__name__)
+            return True
+        except Exception as err:
+            # Only the location: a message could quote a text.
+            translator.failed(batch, now)
+            today["failed"] += 1
+            _LOGGER.error("Translating failed (%s)", error_location(err))
+            return True
+        finally:
+            self._translating = None
+            self._set_busy(None)
+        for name, count in translator.store(batch, outputs, dt_util.utcnow()).items():
+            today[name] += count
+        engine.async_changed()
+        return True
 
     def _idle_delay(self, now: datetime) -> float:
         """Return the time until a waiting entry is due or expires."""
@@ -782,6 +881,8 @@ class AIWorker:
                 notes=validation.notes,
             )
             return
+        # Who it's for: what the e-mail's recipient fields say, not the AI.
+        validation.result.recipient = parsed.recipient
         self._decide(
             entry,
             record,
@@ -1052,4 +1153,13 @@ class AIWorker:
             "average_seconds": round(average, 1) if average is not None else None,
             "stats": dict(ai.get("stats") or {}),
             "last_error": self._last_error,
+            "translations": {
+                **self.engine.translator.diagnostics(),
+                "totals": {
+                    name: sum(
+                        int(day.get(name, 0)) for day in self._recent("translate")
+                    )
+                    for name in TRANSLATE_KEYS
+                },
+            },
         }

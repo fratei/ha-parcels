@@ -13,7 +13,15 @@ from yarl import URL
 from ..const import MICROSOFT_FOLDERS, PROVIDER_MICROSOFT
 from ..parsers import normalize
 from ..parsers.base import MailMessage
-from . import ApiClient, MessageMeta, SyncResult, async_parse, build_url, text
+from . import (
+    MAX_RAW_BYTES,
+    ApiClient,
+    MessageMeta,
+    SyncResult,
+    async_parse,
+    build_url,
+    text,
+)
 from .errors import MailCursorExpired, MailNoMailbox, MailNotFound, MailServerError
 
 _LOGGER = logging.getLogger(__name__)
@@ -216,3 +224,12 @@ class GraphClient(ApiClient):
         if message.received is None:
             message.received = _graph_time(item.get("receivedDateTime"))
         return message
+
+    async def async_fetch_raw(self, provider_id: str) -> bytes:
+        """Download one e-mail as it was sent: Graph's MIME content (``$value``)."""
+        return await self.async_get_bytes(
+            f"{GRAPH_URL}/me/messages/{quote(provider_id, safe='')}/$value",
+            headers={"Accept": "*/*"},
+            per_message=True,
+            limit=MAX_RAW_BYTES,
+        )

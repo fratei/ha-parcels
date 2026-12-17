@@ -175,6 +175,10 @@ async def _async_setup_hub(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def _async_hub_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Apply changed hub options without a reload."""
     engine: ParcelsEngine = entry.runtime_data
+    if not engine.translator.enabled and engine.data.translations:
+        # Translations turned off: their cache goes.
+        engine.data.translations.clear()
+        engine.async_schedule_save()
     engine.ai.wake()
     if engine.tracker is not None:
         engine.tracker.reconfigure()

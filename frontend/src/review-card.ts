@@ -52,6 +52,7 @@ import {
 } from "./review-state.ts";
 import { KIND_LABELS, STRINGS, fmt } from "./strings.ts";
 import { baseStyles } from "./styles.ts";
+import type { EmailPick } from "./test-email-dialog.ts";
 import type {
   FilteredItem,
   IgnoredSender,
@@ -190,6 +191,17 @@ export class ParcelsReviewCard extends ParcelsCardBase {
   static override styles: CSSResultGroup = [
     baseStyles,
     css`
+      .owner-tools {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 0 16px 16px;
+      }
+      .owner-tools .hint {
+        flex-basis: 100%;
+        margin: 0;
+      }
       .tabs {
         display: flex;
         gap: 4px;
@@ -711,7 +723,69 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       ${lists
         ? this._renderLists(lists)
         : html`<div class="content">${this.renderLoading()}</div>`}
-    </ha-card>`;
+      ${this._admin() ? this._renderOwnerTools() : nothing}
+    </ha-card>${this.renderTestEmailDialog()}`;
+  }
+
+  /** Test an .eml file, for administrators: read in memory, as Test this e-mail does. */
+  private _renderOwnerTools(): TemplateResult {
+    return html`<div class="owner-tools">
+      <button
+        type="button"
+        class="btn"
+        data-test-file
+        aria-describedby="test-file-hint"
+        aria-haspopup="dialog"
+        @click=${this._pickFile}
+      >
+        <ha-icon icon="mdi:email-search-outline" aria-hidden="true"></ha-icon>${STRINGS.testFile}
+      </button>
+      <input
+        type="file"
+        accept=".eml,message/rfc822"
+        hidden
+        data-eml-file
+        @change=${this._onEmlFile}
+      />
+      <p class="hint" id="test-file-hint">${STRINGS.testFileHint}</p>
+    </div>`;
+  }
+
+  private _pickFile(): void {
+    this.renderRoot.querySelector<HTMLInputElement>("input[data-eml-file]")?.click();
+  }
+
+  private _onEmlFile(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    // Choosing the same file again reads it again.
+    input.value = "";
+    if (!file) {
+      return;
+    }
+    const opener = this.renderRoot.querySelector<HTMLElement>("[data-test-file]");
+    void this.testEmailDialog()?.openFile(file, this.returnFocusTo(opener));
+  }
+
+  /** Test this e-mail, for an e-mail under review or a filtered one. */
+  private _testEmail(pick: EmailPick, event: MouseEvent): void {
+    const opener = event.currentTarget as HTMLElement | null;
+    void this.testEmailDialog()?.open(pick, this.returnFocusTo(opener));
+  }
+
+  private _renderTestButton(pick: EmailPick): TemplateResult | typeof nothing {
+    if (!this._admin()) {
+      return nothing;
+    }
+    return html`<button
+      type="button"
+      class="btn"
+      data-test-email
+      aria-haspopup="dialog"
+      @click=${(event: MouseEvent) => this._testEmail(pick, event)}
+    >
+      ${STRINGS.testEmail}
+    </button>`;
   }
 
   /** Needs review and Filtered as tabs for administrators; Needs review alone for anyone else. */
@@ -1285,6 +1359,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
           >
             ${STRINGS.ignoreSender}
           </button>`}
+      ${this._renderTestButton({ review_id: item.id })}
     </div>
     ${hint ? html`<p class="hint" id=${hintId}>${fmt(hint, { domain })}</p>` : nothing}
     ${this._confirmTrust === item.id ? this._renderTrustConfirm(item, domain, busy) : nothing}
@@ -1502,6 +1577,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
         >
           ${STRINGS.clear}
         </button>
+        ${this._renderTestButton({ filtered_id: item.id })}
       </div>
     </article>`;
   }

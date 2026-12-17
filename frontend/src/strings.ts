@@ -51,6 +51,226 @@ export const STRINGS = {
   refresh: "Check mailboxes now",
   refreshFailed: "Couldn't check the mailboxes: {message}",
   addParcel: "Add parcel",
+  searchParcels: "Search parcels",
+  searchTitle: "Search parcels",
+  searchLabel: "Shop, carrier, item, tracking or order number",
+  searchHint:
+    "Every parcel Parcels keeps, archived ones included until Parcels forgets them. " +
+    "Someone else's private parcels show only as private.",
+  searchResults: "Parcels found",
+  searchNone: "No parcels found",
+  searchOne: "1 parcel found",
+  searchMany: "{count} parcels found",
+  searchMore: "Showing the first {count}: type more to narrow them.",
+  searchNotMine: "Not for this home",
+  exportParcels: "Export parcels",
+  exportTitle: "Export parcels",
+  exportIntro:
+    "A file with a row for each parcel you can see here, archived ones included until " +
+    "Parcels forgets them: its shop, carrier, numbers, status, days and items. Never a " +
+    "PIN, a pickup code or a link. Someone else's private parcels aren't in it.",
+  exportFormat: "Format",
+  exportCsv: "CSV, for spreadsheets",
+  exportJson: "JSON, with the exact values",
+  exportSeparator: "Separator",
+  exportComma: "Comma (,)",
+  exportSemicolon: "Semicolon (;)",
+  exportSeparatorHint:
+    "Excel in a language that writes decimals with a comma, as Portuguese or German, " +
+    "expects a semicolon.",
+  exportArchived: "Include archived parcels",
+  exportPreparing: "Preparing the file…",
+  exportReadyOne: "1 parcel",
+  exportReady: "{count} parcels",
+  exportDownload: "Download",
+  exportShare: "Share",
+  exportCopy: "Copy",
+  exportShowText: "Show as text",
+  exportTextLabel: "The file's text: select it and copy it",
+  exportDownloaded: "Downloading {filename}.",
+  exportShared: "Shared.",
+  exportCopied: "Copied. Paste it in a spreadsheet or a text file.",
+  exportCopyFailed: "Couldn't copy it: download it instead.",
+  exportShareFailed: "Couldn't share it: download it instead.",
+  exportFailed: "Couldn't make the file.",
+  statistics: "Delivery statistics",
+  statsTitle: "Delivery statistics",
+  statsPeriod: "Months",
+  statsLast3: "Last 3 months",
+  statsLast12: "Last 12 months",
+  statsGroup: "By",
+  statsCarriers: "Carriers",
+  statsShops: "Shops",
+  statsLoading: "Loading the statistics…",
+  statsFailed: "Couldn't load the statistics.",
+  statsSummary: "{count} parcels delivered, {from} to {to}.",
+  statsSummaryOne: "1 parcel delivered, {from} to {to}.",
+  statsPrivate: "{count} private parcels not counted.",
+  statsPrivateOne: "1 private parcel not counted.",
+  statsNone: "No deliveries in these months.",
+  statsScrollHint: "Scroll sideways to see every column.",
+  statsCarrier: "Carrier",
+  statsShop: "Shop",
+  statsDelivered: "Delivered",
+  statsTypical: "Typical",
+  statsSlowest: "Slowest",
+  statsOnTime: "On time",
+  statsEarly: "Early",
+  statsLate: "Late",
+  statsMissed: "Missed",
+  statsPickups: "Picked up",
+  statsAll: "All",
+  statsUnknownCarrier: "Unknown carrier",
+  statsUnknownShop: "Unknown shop",
+  statsDay: "1 day",
+  statsDays: "{count} days",
+  statsDaysMore: "over 30 days",
+  statsApprox: "about {value}",
+  statsOnTimeOf: "{count} of {total}",
+  statsPercent: "{percent}%",
+  statsSortBy: "Sort by {column}",
+  statsNoteOnTime:
+    "On time: delivered by the end of the first day or window that the shop or the " +
+    "carrier promised and Parcels saw, early ones included; the shop may have promised " +
+    "another before. A percentage shows from 20 parcels with a promise.",
+  statsNoteDays:
+    "Typical and slowest: working days from shipped to delivered, without the day it " +
+    "shipped; a delivery on a later day counts at least one, even on a Saturday. The " +
+    "slowest, which 9 in 10 deliveries took or less, shows from 30 parcels and is " +
+    "approximate.",
+  statsNoteCount:
+    "Missed: parcels whose delivery was missed at least once. Picked up: collected at a " +
+    "point or locker. Deliveries Parcels inferred count, but not for days or on time; " +
+    "parcels marked Not mine don't. The totals stay after Parcels forgets the parcels.",
+  testEmail: "Test this e-mail",
+  testEmailLabel: "Test this e-mail: {row}",
+  testEmailTitle: "Test this e-mail",
+  testEmailIntro:
+    "How Parcels reads this e-mail now, and what it would do with it. Nothing changes: no " +
+    "parcel, list, notification or statistic.",
+  testEmailLoading: "Reading the e-mail…",
+  testEmailFailed: "Couldn't read the e-mail.",
+  testFromMailbox: "Downloaded again from its mailbox.",
+  testFromFile: "From the file {name}.",
+  testFromAFile: "From a file.",
+  testCheckedAs:
+    "Its sender is checked with the authentication results that {provider}'s server wrote " +
+    "at its top, as they are in the file: nothing proves a file's headers.",
+  testNotChecked:
+    "It has no authentication results from Gmail's or Outlook.com's server on top, so its " +
+    "sender can't be verified.",
+  testGmail: "Gmail",
+  testOutlook: "Outlook.com",
+  testFrom: "From",
+  testSubject: "Subject",
+  testReceived: "Received",
+  testReadingTitle: "How Parcels reads it",
+  testReader: "Reader",
+  testReaderNone: "None: nothing recognised it",
+  testReaderAi: "The local AI",
+  testKind: "Kind",
+  testConfidence: "Confidence",
+  testShop: "Shop",
+  testOrders: "Order numbers",
+  testItems: "Items",
+  testShipment: "Shipment {number}",
+  testNoShipment: "No shipment.",
+  testCarrier: "Carrier",
+  testNumber: "Tracking number",
+  testNone: "None",
+  testStatus: "Says",
+  testExpected: "Expected",
+  testWindow: "Time window",
+  testPickupPoint: "Pickup point",
+  testCode: "Code",
+  testCodeFound: "Found, not shown",
+  testCollectBy: "Collect by",
+  testNextAttempt: "Next attempt",
+  testWhyTitle: "Why",
+  testSenderVerified: "{domain}: verified ({method}) and a sender Parcels knows or you trust.",
+  testSenderUnknown:
+    "{domain}: authenticated ({method}), but not a sender Parcels knows or you trust.",
+  testSenderUnverified: "{domain}: not verified. {reason}.",
+  testSenderShopify: "Sent through Shopify.",
+  testNotes: "Notes",
+  testWouldTitle: "What Parcels would do now",
+  testWouldOwn: "A parcel of its own.",
+  testWouldJoin: "Joins {parcels}.",
+  testWouldJoinMany: "Joins {parcels}, as one parcel.",
+  testWouldHidden: "a parcel you can't see",
+  testWouldNothing: "Nothing to add to a parcel.",
+  testWouldReview: "Needs review: {reason}.",
+  testWouldAi: "Waits for the local AI to read it: {reason}.",
+  testWouldFiltered: "Filtered: not about a parcel, from a sender Parcels doesn't know.",
+  testWouldIgnored: "Ignored: you ignore this sender.",
+  testWouldUnverified: "Ignored: not about a parcel, and its sender isn't verified.",
+  testWouldNotParcel: "Nothing: it isn't about a parcel.",
+  testWouldRefund: "Nothing: it's about a refund, not a parcel.",
+  testWouldReturn: "A return pickup, listed with returns.",
+  testWouldUnknown: "Something this page doesn't know: {action}.",
+  testAiTitle: "The local AI",
+  testAiRead: "Read with the local AI",
+  testAiHint:
+    "Asks the local AI how it reads this e-mail, as it would for an e-mail Parcels isn't " +
+    "sure about. It may take a minute or more; nothing it reads is kept.",
+  testAiReading: "Waiting for the local AI…",
+  testAiTime: "Answered in {seconds} s.",
+  testAiTimeOne: "Answered in 1 s.",
+  testAiNotConfigured: "No local AI is set up in the Parcels options.",
+  testAiTimeout: "The local AI took too long.",
+  testAiUnavailable: "The local AI wasn't available.",
+  testAiRefused: "The AI task isn't a local one, so Parcels doesn't use it.",
+  testAiBadOutput: "The local AI's answer wasn't usable.",
+  testAiFailed: "The local AI didn't answer.",
+  testAiRejected: "Its answer didn't pass Parcels' checks, so nothing in it would be used.",
+  testSampleTitle: "Sample with personal data replaced",
+  testSampleMake: "Make a sample",
+  testSampleHint:
+    "A copy of this e-mail to share in a bug report, with names, addresses, phone numbers, " +
+    "e-mail addresses, numbers, codes, items, pickup points and the personal parts of links " +
+    "replaced, and images and attachments removed. Made in memory; nothing is kept.",
+  testSampleMaking: "Making the sample…",
+  testSampleWarning:
+    "Review it before you share it: it's a made-up test e-mail that still needs your eyes, " +
+    "not an anonymous one. Dates, the shop and what was bought can still identify an order, " +
+    "and the leak check only proves that the values Parcels knew are gone.",
+  testSampleSame:
+    "The sample reads the same as the e-mail, and none of the values Parcels found in it is " +
+    "left.",
+  testSampleRefused: "Couldn't make a safe sample of this e-mail.",
+  testSampleOriginal: "This e-mail",
+  testSampleCopy: "The sample",
+  testSampleReplaced: "Replaced",
+  testSampleCount: "{kind}: {count}",
+  testSampleFormats: "{before} → {after}",
+  testSampleDownload: "Download .eml",
+  testSampleShare: "Share",
+  testSampleDownloaded: "Downloading {filename}.",
+  testSampleShared: "Shared.",
+  testSampleShareFailed: "Couldn't share it: download it instead.",
+  recipientLabel: "For",
+  recipientAutomatic: "{name} · named in its e-mail",
+  recipientConfirmed: "{name} · you said so",
+  recipientNotFor: "Not for {name}",
+  recipientQuestion: "For {name}?",
+  recipientQuestionHint:
+    "Its e-mail names who it's for, and it may be {name}. Nothing changes until you say " +
+    "Yes; a No is remembered for this parcel.",
+  recipientYes: "Yes",
+  recipientNo: "No",
+  recipientYesLabel: "Yes, it's for {name}",
+  recipientNoLabel: "No, it isn't for {name}",
+  testRecipient: "Who it's for",
+  timelineTranslated: "Translated",
+  timelineOriginal: "Original",
+  timelineShowOriginal: "Show original",
+  timelineShowTranslation: "Show translation",
+  testFile: "Test an .eml file",
+  testFileHint:
+    "An e-mail saved from your mailbox as an .eml file, up to 1 MB: Parcels reads it in " +
+    "memory, as Test this e-mail does, and keeps nothing.",
+  testFileTooLarge: "That file is larger than 1 MB.",
+  testFileUnreadable: "Couldn't open that file.",
   calendarFeed: "Deliveries in your phone's calendar",
   feedTitle: "Deliveries in your calendar",
   feedIntro:
@@ -813,6 +1033,42 @@ export const NOTE_MEANINGS: Readonly<Record<string, string>> = {
 };
 
 /** Why two parcels were merged automatically (auto_merged.reason). */
+/** What a sample replaced, by kind (sample.py's KIND_*). */
+export const REPLACED_LABELS: Readonly<Record<string, string>> = {
+  tracking_number: "Tracking numbers",
+  order_number: "Order numbers",
+  reference: "References",
+  code: "Codes and PINs",
+  item: "Items",
+  pickup_point: "Pickup points",
+  name: "Names",
+  address: "Addresses",
+  email_address: "E-mail addresses",
+  phone_number: "Phone numbers",
+  postcode: "Postcodes",
+  other_number: "Other numbers",
+  link: "Links",
+  image: "Images",
+  attachment: "Attachments",
+};
+
+/** What an e-mail's recipient fields say, as Test this e-mail shows it: how, never who. */
+export const RECIPIENT_OUTCOMES: Readonly<Record<string, string>> = {
+  full: "One of your people, by the full name",
+  ask: "Maybe one of your people: Parcels would ask",
+  ambiguous: "Fits several of your people, or only an initial",
+  other: "Someone who isn't one of your people",
+  conflict: "Different people in different fields",
+};
+
+/** Why there's no sample (sample.py's REASON_*). */
+export const SAMPLE_REFUSALS: Readonly<Record<string, string>> = {
+  leak: "Some of its personal data would have stayed in the sample.",
+  different_reading: "The sample didn't read the same as the e-mail.",
+  number: "One of its numbers couldn't be replaced by a made-up one of the same format.",
+  unreadable: "Parcels couldn't read the sample back.",
+};
+
 export const MERGE_REASON_LABELS: Readonly<Record<string, string>> = {
   same_number: "same tracking number",
   same_merchant_eta: "same shop and delivery date",

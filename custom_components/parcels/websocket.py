@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import wraps
+import json
 from typing import Any
 
 from homeassistant.components import websocket_api
@@ -21,9 +22,20 @@ import probatio as p
 
 from .const import DOMAIN, SIGNAL_AI_UPDATED, SIGNAL_DATA_UPDATED
 from .engine import ParcelsEngine, get_engine, validation_error
+from .export import SEPARATORS, ExportFilter, export_rows, to_csv
 from .feed import create_feed, delete_feed, feed_json, feed_of, item_names
-from .services import SENDER_DOMAIN, TEXT, TEXT_LIST, check_return, clearable
-from .views import details, snapshot, viewer_for
+from .owner_tools import MAX_EML_BYTES, async_pick, async_sample, async_test_email
+from .services import (
+    EXPORT_FORMATS,
+    SENDER_DOMAIN,
+    STATISTICS_MONTHS,
+    TEXT,
+    TEXT_LIST,
+    check_return,
+    clearable,
+)
+from .statistics import statistics_json
+from .views import NO_PRIVATE_VIEWER, details, snapshot, viewer_for
 
 # Changes that come in bursts are sent to the page once.
 UPDATE_DELAY = 0.5
@@ -109,6 +121,7 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_filtered_clear,
         ws_filtered_clear_all,
         ws_return_remove,
+        ws_recipient,
         ws_suggestion_accept,
         ws_suggestion_dismiss,
         ws_parcel_check_again,
@@ -118,6 +131,10 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
         ws_calendar_feed_create,
         ws_calendar_feed_reset,
         ws_calendar_feed_delete,
+        ws_export,
+        ws_statistics,
+        ws_test_email,
+        ws_test_email_sample,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -199,6 +216,154 @@ def ws_subscribe(
     connection.subscriptions[msg["id"]] = subscription.close
     connection.send_result(msg["id"])
     subscription.send()
+
+
+@websocket_api.websocket_command(
+    {
+        p.Required("type"): f"{DOMAIN}/export",
+        p.Optional("format", default="csv"): p.In(EXPORT_FORMATS),
+        p.Optional("separator", default=","): p.In(SEPARATORS),
+        p.Optional("archived", default=True): cv.boolean,
+    }
+)
+@_expected_errors
+@callback
+def ws_export(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the parcels the user may see as a file to download.
+
+    The rows of parcels.export (see export.py). The CSV starts with the byte
+    order mark Excel needs to read UTF-8; the file is named after today.
+    """
+    engine = _engine(hass)
+    user = connection.user
+    viewer = viewer_for(hass, user) if user is not None else NO_PRIVATE_VIEWER
+    rows = export_rows(
+        engine.data.parcels.values(), viewer, ExportFilter(archived=msg["archived"])
+    )
+    kind = msg["format"]
+    if kind == "csv":
+        content = to_csv(rows, msg["separator"], bom=True)
+        mime = "text/csv"
+    else:
+        content = json.dumps({"parcels": rows}, ensure_ascii=False, indent=2) + "\n"
+        mime = "application/json"
+    connection.send_result(
+        msg["id"],
+        {
+            "filename": f"parcels-{dt_util.now().date().isoformat()}.{kind}",
+            "mime": mime,
+            "content": content,
+            "count": len(rows),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        p.Required("type"): f"{DOMAIN}/statistics",
+        p.Optional("months", default=12): STATISTICS_MONTHS,
+    }
+)
+@_expected_errors
+@callback
+def ws_statistics(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return the delivery statistics of the last months, as the action does."""
+    engine = _engine(hass)
+    connection.send_result(
+        msg["id"],
+        statistics_json(
+            engine.data, engine.workdays, dt_util.now().date(), msg["months"]
+        ),
+    )
+
+
+# An e-mail an owner tool reads: a parcel's (its origin), one under review, a
+# filtered one, or an .eml file (base64, at most MAX_EML_BYTES).
+_PICK = {
+    p.Optional("parcel_id"): cv.string,
+    p.Optional("origin_id"): cv.string,
+    p.Optional("review_id"): cv.string,
+    p.Optional("filtered_id"): cv.string,
+    p.Optional("eml"): p.All(cv.string, p.Length(max=MAX_EML_BYTES * 4 // 3 + 4)),
+}
+
+
+def _picked(msg: dict[str, Any]) -> dict[str, Any]:
+    """Return the one e-mail a command names, or raise."""
+    chosen = {
+        key: msg[key]
+        for key in ("parcel_id", "review_id", "filtered_id", "eml")
+        if key in msg
+    }
+    if len(chosen) != 1 or ("parcel_id" in chosen) != ("origin_id" in msg):
+        raise validation_error("choose_one_email")
+    if "origin_id" in msg:
+        chosen["origin_id"] = msg["origin_id"]
+    return chosen
+
+
+@websocket_api.websocket_command(
+    {
+        p.Required("type"): f"{DOMAIN}/test_email",
+        **_PICK,
+        p.Optional("use_ai", default=False): cv.boolean,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_test_email(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Read an e-mail as Parcels would and say what it would do: nothing changes."""
+    try:
+        engine = _engine(hass)
+        viewer = viewer_for(hass, connection.user)
+        picked = await async_pick(engine, **_picked(msg), viewer=viewer)
+        result = await async_test_email(engine, picked, viewer, use_ai=msg["use_ai"])
+    except ServiceValidationError as err:
+        _send_validation_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        p.Required("type"): f"{DOMAIN}/test_email/sample",
+        **_PICK,
+        # The numbers the local AI read in the test, to replace too.
+        p.Optional("numbers", default=[]): p.All(
+            [p.All(cv.string, p.Length(max=64))], p.Length(max=50)
+        ),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_test_email_sample(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Make an anonymised sample of an e-mail for review: nothing is kept."""
+    try:
+        engine = _engine(hass)
+        picked = await async_pick(
+            engine, **_picked(msg), raw=True, viewer=viewer_for(hass, connection.user)
+        )
+        result = await async_sample(engine, picked, msg["numbers"])
+    except ServiceValidationError as err:
+        _send_validation_error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command(
@@ -468,6 +633,36 @@ def _decided_candidates(
             raise validation_error("not_allowed")
         raise Unauthorized
     return chosen
+
+
+@websocket_api.websocket_command(
+    {
+        p.Required("type"): f"{DOMAIN}/recipient",
+        p.Required("parcel_id"): cv.string,
+        p.Required("person_id"): cv.entity_id,
+        p.Required("answer"): p.In(("yes", "no")),
+    }
+)
+@_expected_errors
+@callback
+def ws_recipient(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Say whether a parcel is for the person Parcels asks about, or isn't for
+    the one it's for."""
+    engine = _engine(hass)
+    parcel = engine.parcel(msg["parcel_id"])
+    viewer = viewer_for(hass, connection.user)
+    if not viewer.can_see(parcel):
+        raise validation_error("not_allowed")
+    if not viewer.may_answer(parcel):
+        raise validation_error("not_answerable")
+    engine.answer_recipient(
+        msg["parcel_id"], msg["person_id"], yes=msg["answer"] == "yes"
+    )
+    connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command(

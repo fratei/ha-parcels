@@ -1140,6 +1140,52 @@ def test_order_the_detector_also_finds_stays_an_order() -> None:
     assert "order_is_tracking" not in result.notes
 
 
+@pytest.mark.parametrize(
+    ("number", "carrier", "text"),
+    [
+        (S10, "ctt", f"A sua encomenda foi entregue aos CTT. Encomenda {S10}."),
+        (UPS_NUMBER, "ups", f"Your parcel {UPS_NUMBER} has shipped with UPS."),
+    ],
+    ids=["ctt-s10", "ups"],
+)
+def test_order_in_the_named_carrier_s_format_is_the_tracking_number(
+    number: str, carrier: str, text: str
+) -> None:
+    """A model order with the named carrier's check digit is the parcel's
+    tracking number, whoever sent the e-mail (#32)."""
+    result = checked(
+        answer(kind="shipped", carrier=carrier, order_numbers=[number]), text
+    )
+    assert result.order_numbers == ()
+    assert result.shipments[0].tracking_number == number
+    assert result.shipments[0].carrier == carrier
+    assert NOTE_ORDER_MOVED_TO_TRACKING in result.notes
+    assert result.confidence == CONFIDENCE_HIGH
+
+
+@pytest.mark.parametrize(
+    ("number", "carrier", "text"),
+    [
+        # GLS's numbers have no check digit.
+        (GLS_NUMBER, "gls", f"Enviado com GLS. Encomenda {GLS_NUMBER}."),
+        # DHL Express's check digit passes one number in 7.
+        ("1234567891", "dhl", "Shipped with DHL Express: order 1234567891."),
+        # The e-mail itself calls it the order number.
+        (S10, "ctt", f"Enviado com CTT.\nNúmero da encomenda: {S10}"),
+    ],
+    ids=["gls", "dhl-express", "labelled"],
+)
+def test_order_without_a_check_digit_that_proves_it_stays_an_order(
+    number: str, carrier: str, text: str
+) -> None:
+    """A shop's number can have a carrier's shape: it stays the order."""
+    result = checked(
+        answer(kind="shipped", carrier=carrier, order_numbers=[number]), text
+    )
+    assert result.order_numbers == (number,)
+    assert NOTE_ORDER_MOVED_TO_TRACKING not in result.notes
+
+
 def test_carrier_mail_drops_sender_and_merchant_items() -> None:
     """A carrier's labels and the named shipper are never kept as items."""
     result = checked(

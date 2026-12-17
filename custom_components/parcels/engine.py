@@ -12,6 +12,7 @@ keeps a hash of each e-mail and the provider IDs needed to download it again.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import (
     AsyncIterator,
     Callable,
@@ -106,6 +107,7 @@ from .dedup import (
     AMAZON_REPAIR_KEY,
     FRAGMENT_REPAIR_KEY,
     HELD_GUESSES,
+    NUMBER_REPAIR_KEY,
     ORDER_FOLD_KEY,
     PLACEHOLDER_REPAIR_KEY,
     RELAY_LINKS_KEY,
@@ -226,6 +228,7 @@ from .parsers.tracking import (
 )
 from .pickups import waiting
 from .quiet import infer_quiet_deliveries
+from .recipients import Person, async_people, outcome as recipient_outcome
 from .return_window import RETURN_REMINDER, set_return_reminder
 from .seventeentrack import (
     PICKUP_PLACES_KEY,
@@ -239,7 +242,9 @@ from .seventeentrack import (
     restore_pickup_places,
 )
 from .siblings import infer_shipment_deliveries
+from .statistics import earliest_day, record_forgotten, stored_months
 from .store import FORGOTTEN_KEY, ParcelsStore, apply_retention, forgotten_before
+from .translate import Translator
 from .workdays import WorkingDays
 
 if TYPE_CHECKING:
@@ -620,6 +625,20 @@ class MailCheck:
     ok: int = 0
 
 
+def _parse_with_recipient(
+    message: MailMessage,
+    verdict: SenderVerdict,
+    tz: tzinfo,
+    holidays: frozenset[date],
+    people: Sequence[Person],
+) -> ParseResult:
+    """Parse an e-mail, and say what its recipient fields say of the people."""
+    result = parse_message(message, verdict, tz, holidays)
+    if result.is_parcel:
+        result.recipient = recipient_outcome(message.own_text, people)
+    return result
+
+
 @dataclass(slots=True)
 class Refetch:
     """The result of downloading a stored e-mail again."""
@@ -682,8 +701,11 @@ class ParcelsEngine:
         self.doorstep: Doorstep | None = None
         self.deadlines: DeadlineReminders | None = None
         self.ai = AIWorker(self)
+        self.translator = Translator(self)
         self.workdays = WorkingDays(hass)
         self.mailboxes: dict[str, MailboxRuntime] = {}
+        # What the owner tools did since the start, counted only.
+        self.owner_counts: Counter[str] = Counter()
         self._statuses: dict[str, ParcelStatus] = {}
         self._inflight: dict[str, asyncio.Event] = {}
         # Old e-mails listed again after Parcels forgot them, since the start.
@@ -820,7 +842,9 @@ class ParcelsEngine:
     async def async_start(self) -> None:
         """Load the store and start the scheduled jobs and the AI worker."""
         await self.store.async_load()
-        await self.workdays.async_load(dt_util.now(self.tz).date())
+        await self.workdays.async_load(
+            dt_util.now(self.tz).date(), earliest_day(self.data.parcels.values())
+        )
         data = self.data
         data.engine.setdefault("synced", {})
         now = dt_util.utcnow()
@@ -957,7 +981,10 @@ class ParcelsEngine:
     def _async_midnight(self, _now: datetime) -> None:
         """Refresh what depends on the date, e.g. inferred deliveries."""
         self.async_create_task(
-            self.workdays.async_load(dt_util.now(self.tz).date()), "parcels_workdays"
+            self.workdays.async_load(
+                dt_util.now(self.tz).date(), earliest_day(self.data.parcels.values())
+            ),
+            "parcels_workdays",
         )
         self.async_changed()
         self.ai.wake()
@@ -1329,8 +1356,17 @@ class ParcelsEngine:
             now,
             archive_days=int(options.get(CONF_ARCHIVE_DAYS) or DEFAULT_ARCHIVE_DAYS),
             purge_days=int(options.get(CONF_PURGE_DAYS) or DEFAULT_PURGE_DAYS),
+            # What a forgotten parcel counted for stays in the statistics.
+            forget=lambda parcel: record_forgotten(
+                self.data, parcel, self.workdays, local_date(now)
+            ),
         )
         pruned = self._prune_unparsed(now)
+        # Translations no page used for as long as parcels are kept go.
+        if self.translator.prune(
+            now, int(options.get(CONF_PURGE_DAYS) or DEFAULT_PURGE_DAYS)
+        ):
+            self.async_schedule_save()
         if result.changed or pruned:
             _LOGGER.debug(
                 "Retention archived %d and purged %d parcels, archived %d and "
@@ -1376,6 +1412,9 @@ class ParcelsEngine:
                 self.doorstep.async_parcels_changed()
             if self.deadlines is not None:
                 self.deadlines.async_parcels_changed()
+            if self.translator.enabled:
+                # New trackers' texts to translate, if any.
+                self.ai.wake()
 
     def _events_due(self) -> bool:
         """Return whether events wait for mailboxes no longer being read."""
@@ -2659,9 +2698,26 @@ class ParcelsEngine:
     async def async_parse(
         self, message: MailMessage, verdict: SenderVerdict
     ) -> ParseResult:
-        """Parse an e-mail in an executor thread, with the working days' holidays."""
+        """Parse an e-mail in an executor thread, with the working days' holidays.
+
+        The result also says what its recipient fields say of Home
+        Assistant's people, as a code: the name stays in this call.
+        """
+        people = await async_people(self.hass)
         return await self.hass.async_add_executor_job(
-            parse_message, message, verdict, self.tz, self.workdays.holidays
+            _parse_with_recipient,
+            message,
+            verdict,
+            self.tz,
+            self.workdays.holidays,
+            people,
+        )
+
+    async def async_recipient(self, message: MailMessage) -> str | None:
+        """Return what an e-mail's recipient fields say, as a code."""
+        people = await async_people(self.hass)
+        return await self.hass.async_add_executor_job(
+            recipient_outcome, message.own_text, people
         )
 
     async def async_read(
@@ -5176,6 +5232,43 @@ class ParcelsEngine:
         self.parcel(parcel_id)
         self._run(archive_parcel, parcel_id, dt_util.utcnow())
 
+    def answer_recipient(self, parcel_id: str, person_id: str, *, yes: bool) -> None:
+        """Say whether a parcel is for a person (see recipients.py).
+
+        Yes only for the person Parcels asks about; No for that person or
+        the one it's for. A No is remembered, also against later e-mails.
+        """
+        parcel = self.parcel(parcel_id)
+        state = parcel.state
+        allowed = {state.recipient_question} | (set() if yes else {state.recipient})
+        if person_id not in allowed - {None}:
+            raise validation_error("not_asked")
+        if yes:
+            parcel.recipient_yes = person_id
+            parcel.recipient_no = tuple(
+                p for p in parcel.recipient_no if p != person_id
+            )
+        else:
+            if parcel.recipient_yes == person_id:
+                parcel.recipient_yes = None
+            if person_id not in parcel.recipient_no:
+                parcel.recipient_no = (*parcel.recipient_no, person_id)
+        parcel.touch(dt_util.utcnow())
+        self.async_changed()
+
+    def recipient_counts(self) -> dict[str, int]:
+        """Return how many parcels' recipients are known and how: counts only."""
+        counts = dict.fromkeys(("automatic", "asked", "confirmed", "declined"), 0)
+        for parcel in self.data.parcels.values():
+            state = parcel.state
+            if state.recipient is not None:
+                counts["automatic" if state.recipient_automatic else "confirmed"] += 1
+            if state.recipient_question is not None:
+                counts["asked"] += 1
+            if parcel.recipient_no:
+                counts["declined"] += 1
+        return counts
+
     def not_mine(self, parcel_id: str) -> None:
         """Archive a parcel that isn't for the home; news doesn't bring it back."""
         self.parcel(parcel_id)
@@ -5278,6 +5371,12 @@ class ParcelsEngine:
             "amazon_carrier_repaired": data.engine.get(AMAZON_REPAIR_KEY),
             "placeholder_items_repaired": data.engine.get(PLACEHOLDER_REPAIR_KEY),
             "fragment_items_repaired": data.engine.get(FRAGMENT_REPAIR_KEY),
+            "number_order_joined": data.engine.get(NUMBER_REPAIR_KEY),
+            # The months whose totals hold parcels retention forgot.
+            "statistics_months": len(stored_months(data)),
+            "owner_tools": dict(self.owner_counts),
+            # Who parcels are for: counts only, never a name or a person.
+            "recipients": self.recipient_counts(),
             "parcel_app_dates_repaired": data.engine.get(DATES_REPAIR_KEY),
             "seventeentrack_pickups_repaired": data.engine.get(PICKUPS_REPAIR_KEY),
             "seventeentrack_pickups_restored": data.engine.get(PICKUP_PLACES_KEY),
