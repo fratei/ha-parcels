@@ -17,6 +17,7 @@ import copy
 from dataclasses import dataclass
 from functools import partial
 import logging
+import re
 import time
 from typing import Any
 
@@ -35,6 +36,7 @@ from .models import MessageRecord, Source, dt_to_str, time_to_str
 from .parsers import HELD_NOTES, is_refund
 from .parsers.auth import provider_of
 from .parsers.base import MailMessage, ParseResult, SenderVerdict
+from .parsers.codes import code_spans
 from .parsers.normalize import message_from_bytes
 from .parsers.senders import organizational_domain
 from .sample import (
@@ -42,6 +44,7 @@ from .sample import (
     KIND_ORDER,
     KIND_REFERENCE,
     KIND_TRACKING,
+    SECRET_PARAMS,
     Known,
     make_sample,
     sample_filename,
@@ -67,6 +70,11 @@ ACTION_NOT_PARCEL = "not_parcel"
 ACTION_REFUND = "refund"
 REASON_IGNORED_SENDER = "ignored_sender"
 REASON_NOT_AUTHENTICATED = "not_authenticated"
+# A link's secret value in the text an owner tool shows (see SECRET_PARAMS).
+_SECRET_VALUE_RE = re.compile(
+    r"([?&](?:" + "|".join(sorted(SECRET_PARAMS)) + r")=)[^&#\s\]\)\"'<>]+",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -394,6 +402,25 @@ async def async_ai_reading(
     }
 
 
+def shown_text(text: str) -> str:
+    """Return the text Parcels read of an e-mail, as the owner tools show it.
+
+    Codes are blanked out, as its reading only says that one was found, and
+    so are links' secrets, such as GLS's Flex link key: only a parcel's own
+    page may open such a link.
+    """
+    spans = sorted({*code_spans(text), *code_spans(text, locker=True)})
+    parts: list[str] = []
+    pos = 0
+    for start, end in spans:
+        if start < pos:
+            continue
+        parts.extend((text[pos:start], "\u2022" * (end - start)))
+        pos = end
+    parts.append(text[pos:])
+    return _SECRET_VALUE_RE.sub("\\1\u2022\u2022\u2022", "".join(parts))
+
+
 async def async_test_email(
     engine: ParcelsEngine, picked: Picked, viewer: Viewer, *, use_ai: bool
 ) -> dict[str, Any]:
@@ -414,6 +441,8 @@ async def async_test_email(
         "subject": message.subject,
         "sender": message.sender,
         "received": dt_to_str(message.received or message.date),
+        # What the readers get of it: for administrators, in memory only.
+        "text": shown_text(message.text),
         "reading": reading_json(result),
         "why": why_json(message, verdict, result),
         "would": would_do(engine, picked, verdict, result, viewer),
@@ -453,7 +482,9 @@ async def async_sample(
     The original's text and the sample's are returned for the review, side
     by side; what was replaced only by kind and count, numbers by format.
     ``ai_numbers`` are the numbers the local AI read in it, when the test
-    asked it: replaced too.
+    asked it: replaced too. An e-mail from a mailbox whose text as it was
+    sent is empty, or much shorter than what Parcels read of it there, gets
+    none: an outline of its parts says why.
     """
     raw = picked.raw
     if raw is None:
@@ -471,6 +502,7 @@ async def async_sample(
             engine.workdays.holidays,
             provider=picked.message.provider,
             numbers=(*picked.numbers, *((n, KIND_TRACKING) for n in ai_numbers)),
+            fetched_text=picked.message.text if picked.record is not None else None,
         )
     )
     engine.owner_counts[
@@ -487,4 +519,5 @@ async def async_sample(
             {"kind": entry.kind, "count": entry.count, "formats": entry.formats}
             for entry in sample.replaced
         ],
+        "parts": sample.parts,
     }

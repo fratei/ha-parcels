@@ -37,6 +37,7 @@ ATTR_CARRIER = "carrier"
 ATTR_DAY = "day"
 ATTR_DEVICE_ID = "device_id"
 ATTR_DOMAIN = "domain"
+ATTR_ALREADY_TRACKED = "already_tracked"
 ATTR_FILTERED_ID = "filtered_id"
 ATTR_FORMAT = "format"
 ATTR_FROM_DATE = "from_date"
@@ -265,7 +266,7 @@ def key_check(engine: ParcelsEngine, viewer: Viewer | None) -> KeyCheck | None:
 async def _async_add(call: ServiceCall) -> ServiceResponse:
     engine = _engine(call.hass)
     viewer = await _caller(call)
-    parcel_id = engine.add_parcel(
+    added = engine.add_by_number(
         call.data[ATTR_TRACKING_NUMBER],
         carrier=call.data.get(ATTR_CARRIER),
         merchant=call.data.get(ATTR_MERCHANT),
@@ -273,7 +274,10 @@ async def _async_add(call: ServiceCall) -> ServiceResponse:
         owners=sorted(viewer.persons) if viewer is not None else (),
         check=key_check(engine, viewer),
     )
-    return {ATTR_PARCEL_ID: parcel_id}
+    return {
+        ATTR_PARCEL_ID: added.parcel_id,
+        ATTR_ALREADY_TRACKED: added.already_tracked,
+    }
 
 
 async def _async_update(call: ServiceCall) -> None:
@@ -282,7 +286,12 @@ async def _async_update(call: ServiceCall) -> None:
     parcel_id = call.data[ATTR_PARCEL_ID]
     visible_parcel(engine, viewer, parcel_id)
     changes = {key: value for key, value in call.data.items() if key != ATTR_PARCEL_ID}
-    engine.update(parcel_id, changes, check=key_check(engine, viewer))
+    engine.update(
+        parcel_id,
+        changes,
+        check=key_check(engine, viewer),
+        marker=sorted(viewer.persons) if viewer is not None else (),
+    )
 
 
 def _parcel_service(

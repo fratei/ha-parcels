@@ -1096,6 +1096,450 @@ COLLECTED_PHRASES: Final[tuple[str, ...]] = (
     "opgehaald",
     "afgehaald",
 )
+# French passives of "retirer" and "récupérer": the user's collection at a
+# point ("a été retiré au point relais"), but not a cue that the user took
+# it out of one ("retiré du point relais": see ``WITHDRAWN_FROM_WORDS``).
+FRENCH_PASSIVE_COLLECTED: Final[tuple[str, ...]] = (
+    "a ete retire",
+    "a bien ete retire",
+    "retire",
+    "retiree",
+    "retires",
+    "retirees",
+    "recupere",
+    "recuperee",
+    "recuperes",
+    "recuperees",
+)
+# The ``COLLECTED_PHRASES`` that tell the user collected the parcel: in the
+# second person, or Portuguese "levantar" and French "retirer" and
+# "récupérer", which only the user does (a carrier "recolhe", "enlève" or
+# "prend en charge" a parcel).
+USER_COLLECTED_PHRASES: Final[tuple[str, ...]] = (
+    "levantad*",
+    "levantou",
+    "levantaram",
+    *FRENCH_PASSIVE_COLLECTED,
+    "ja levantou",
+    "levantaste",
+    "recolheste",
+    "has recogido",
+    "ya has recogido",
+    "recogiste",
+    "has retirado",
+    "retiraste",
+    "recogido por el destinatario",
+    "you collected",
+    "you have collected",
+    "you picked up",
+    "vous avez retire",
+    "hai ritirato",
+)
+# Who collected a parcel, on the user's side: "Sie haben Ihre Sendung …
+# abgeholt", "collected by you", "levantado por si", "recogido por ti",
+# "retiré par le destinataire", "ritirato da te", "door u opgehaald".
+USER_COLLECTOR_PHRASES: Final[tuple[str, ...]] = (
+    "by you",
+    "by the recipient",
+    "by the receiver",
+    "by the addressee",
+    "by the consignee",
+    "you have",
+    "you've",
+    "por si",
+    "pelo destinatario",
+    "pela destinataria",
+    "por voce",
+    "por ti",
+    "por usted",
+    "por el destinatario",
+    "por la destinataria",
+    "sie haben",
+    "haben sie",
+    "du hast",
+    "hast du",
+    "von ihnen",
+    "von dir",
+    "vom empfanger",
+    "vom empfaenger",
+    "vous avez",
+    "tu as",
+    "par vous",
+    "par toi",
+    "par le destinataire",
+    "par la destinataire",
+    "hai",
+    "da te",
+    "da lei",
+    "dal destinatario",
+    "je hebt",
+    "heb je",
+    "jij hebt",
+    "u heeft",
+    "heeft u",
+    "u hebt",
+    "hebt u",
+    "door u",
+    "door jou",
+    "door de ontvanger",
+)
+# Past participles of a collection, folded. After a delivery to a pickup
+# point, they tell the user collected the parcel there: "… delivered to the
+# parcel locker and collected at 08:40", "… entregado en el punto de
+# recogida Exemplo y recogido hoy a las 08:40", "… livré au point relais
+# Exemplo et retiré aujourd'hui". Most may also tell the carrier's pickup
+# from the sender, so ``COLLECTED_PHRASES`` leaves them out.
+POINT_COLLECTED_WORDS: Final[tuple[str, ...]] = (
+    "collected",
+    "picked up",
+    "levantad*",
+    "recolhid*",
+    "recogid*",
+    "retirad*",
+    "abgeholt",
+    "retire",
+    "retiree",
+    "retires",
+    "retirees",
+    "recupere",
+    "recuperee",
+    "recuperes",
+    "recuperees",
+    "ritirat*",
+    "opgehaald",
+    "afgehaald",
+    "levantou",
+    "levantaram",
+    "recolheu",
+    "retirou",
+)
+# Portuguese words of a collection that are the carrier's ("recolha",
+# "retirada do cacifo"): the user's only with a cue (see
+# ``_portuguese_users``), the active ones with the user as their subject
+# ("Recolheu a sua encomenda …").
+PORTUGUESE_CARRIER_COLLECTED: Final[tuple[str, ...]] = (
+    "recolhid*",
+    "retirad*",
+    "recolheu",
+    "retirou",
+)
+PORTUGUESE_ACTIVE_COLLECTED: Final[tuple[str, ...]] = ("recolheu", "retirou")
+# What may stand before such an active word whose subject is the user:
+# "Já recolheu a sua encomenda", "Você retirou …".
+PORTUGUESE_USER_LEADS: Final[frozenset[str]] = frozenset(
+    {
+        "ja",
+        "voce",
+        "hoje",
+        "ontem",
+        "tambem",
+        "entretanto",
+        "o",
+        "senhor",
+        "a",
+        "senhora",
+    }
+)
+# A collection's sentence that names one of these rules it out as the
+# user's (#36): a return, an expiry or a holding period, the way back to
+# the sender, a parcel the user sent, or the parcel going on. "Votre colis
+# a été retiré du point relais et sera retourné à l'expéditeur", "A sua
+# encomenda foi retirada do cacifo por ter expirado o prazo de
+# levantamento", "A encomenda que enviou foi recolhida no Ponto CTT … e
+# segue para o destinatário".
+COLLECTION_RULED_OUT_PHRASES: Final[tuple[str, ...]] = (
+    # A return.
+    "devolucao",
+    "devolucoes",
+    "devolvid*",
+    "devolver",
+    "devolucion",
+    "devoluciones",
+    "devuelt*",
+    "retour",
+    "retours",
+    "retourne*",
+    "renvoye*",
+    "il reso",
+    "il tuo reso",
+    "tuo reso",
+    "suo reso",
+    "un reso",
+    "del reso",
+    "al reso",
+    "per il reso",
+    "reso al mittente",
+    "restituit*",
+    "rispedit*",
+    "rucksendung*",
+    "ruecksendung*",
+    "retoure*",
+    "zuruckgesendet",
+    "zuruckgeschickt",
+    "zurueckgesendet",
+    "zurueckgeschickt",
+    "retourzending*",
+    "retourpakket*",
+    "geretourneerd",
+    "teruggestuurd",
+    "return",
+    "returns",
+    "returned",
+    "returning",
+    "sent back",
+    # The way back to the sender.
+    "ao remetente",
+    "al remitente",
+    "a l'expediteur",
+    "al mittente",
+    "an den absender",
+    "zum absender",
+    "naar de afzender",
+    "aan de afzender",
+    "retour afzender",
+    "to the sender",
+    "to sender",
+    # An expiry or a holding period.
+    "expirad*",
+    "expirou",
+    "prazo de levantamento",
+    "prazo de recolha",
+    "caducad*",
+    "plazo de recogida",
+    "superar el plazo",
+    "fuera de plazo",
+    "delai de retrait",
+    "delai de garde",
+    "delai depasse",
+    "expire",
+    "expiree",
+    "non retire*",
+    "scadut*",
+    "mancato ritiro",
+    "giacenza",
+    "abgelaufen",
+    "lagerfrist",
+    "verlopen",
+    "bewaartermijn",
+    "expired",
+    "holding period",
+    "uncollected",
+    # A parcel the user sent.
+    "que enviou",
+    "que enviaste",
+    "que depositou",
+    "que deixou",
+    "que entregou",
+    "que has enviado",
+    "que has depositado",
+    "que dejaste",
+    "que has entregado",
+    "que entregaste",
+    "que vous avez envoye*",
+    "que vous avez depose*",
+    "que tu as envoye*",
+    "que tu as depose*",
+    "che hai spedito",
+    "che hai inviato",
+    "che hai depositato",
+    "che hai lasciato",
+    "che hai consegnato",
+    "die sie versendet haben",
+    "die sie verschickt haben",
+    "das sie versendet haben",
+    "das sie verschickt haben",
+    "die sie aufgegeben haben",
+    "das sie aufgegeben haben",
+    "die sie abgegeben haben",
+    "das sie abgegeben haben",
+    "die je hebt verstuurd",
+    "die je hebt verzonden",
+    "die u heeft verstuurd",
+    "die u hebt verstuurd",
+    "die je hebt afgegeven",
+    "die je hebt ingeleverd",
+    "dat je hebt verstuurd",
+    "you sent",
+    "you've sent",
+    "you have sent",
+    "you dropped off",
+    "you've dropped off",
+    "you have dropped off",
+    "you shipped",
+    # The parcel going on.
+    "segue para",
+    "seguira",
+    "a caminho",
+    "em transito",
+    "sera entregue",
+    "vai ser entregue",
+    "em distribuicao",
+    "en camino",
+    "de camino",
+    "en transito",
+    "sera entregad*",
+    "en reparto",
+    "en route",
+    "en transit",
+    "en cours d'acheminement",
+    "en cours de livraison",
+    "sera livre*",
+    "achemine*",
+    "in viaggio",
+    "in transito",
+    "in consegna",
+    "verra consegnat*",
+    "sara consegnat*",
+    "unterwegs",
+    "auf dem weg",
+    "wird zugestellt",
+    "in zustellung",
+    "weitergeleitet",
+    "onderweg",
+    "op weg",
+    "wordt bezorgd",
+    "in bezorging",
+    "doorgestuurd",
+    "on its way",
+    "on the way",
+    "in transit",
+    "will be delivered",
+    "out for delivery",
+    "forwarded",
+)
+# Out of a pickup point, before the point's word: a withdrawal, unless a
+# cue tells the user took it ("retiré du point relais", "retirada do
+# cacifo", "ritirata dal punto", "aus der Packstation", "uit het
+# pakketpunt"). English "collected from the locker" is the user's.
+WITHDRAWN_FROM_WORDS: Final[tuple[str, ...]] = (
+    "du",
+    "des",
+    "do",
+    "dos",
+    "das",
+    "del",
+    "dal",
+    "dalla",
+    "dallo",
+    "dai",
+    "dagli",
+    "dalle",
+    "dall",
+    "aus der",
+    "aus dem",
+    "uit",
+    "uit het",
+    "uit de",
+    "van het",
+    "van de",
+)
+# French participles of the carrier's own collection, never the user's:
+# "a été enlevé chez l'expéditeur", "a été collecté à l'origine".
+CARRIER_COLLECTED_WORDS: Final[tuple[str, ...]] = (
+    "enleve",
+    "enlevee",
+    "collecte",
+    "collectee",
+)
+# Where a user collects a parcel, besides the points of ``PICKUP_HINTS`` and
+# ``PICKUP_PLACES``: "fue recogido en la oficina de Correos", "opgehaald bij
+# het PostNL-punt", "ritirata al Punto BRT".
+COLLECTION_PLACE_WORDS: Final[tuple[str, ...]] = (
+    "punt",
+    "point",
+    "ponto",
+    "punto",
+    "oficina",
+    "filiale",
+    "kiosk",
+    "quiosque",
+    "kiosko",
+    "edicola",
+    "tabaccheria",
+    "tabakladen",
+    "papelaria",
+)
+# Who collects a parcel on the carrier's side, besides the sender's words of
+# ``SENDER_SIDE_WORDS``, and where its journey starts: a collection they
+# tell is the carrier's, not the user's ("recolhida pelo nosso estafeta",
+# "picked up by our courier", "recogido en origen", "We picked up your
+# parcel", "Wir haben Ihre Sendung abgeholt").
+CARRIER_SIDE_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "courier",
+        "couriers",
+        "driver",
+        "drivers",
+        "estafeta",
+        "estafetas",
+        "motorista",
+        "repartidor",
+        "repartidores",
+        "mensajero",
+        "transportista",
+        "kurier",
+        "fahrer",
+        "zusteller",
+        "paketbote",
+        "livreur",
+        "coursier",
+        "transporteur",
+        "corriere",
+        "bezorger",
+        "koerier",
+        "chauffeur",
+        "origem",
+        "origine",
+        "we",
+        "wir",
+        "wij",
+        "hemos",
+        "avons",
+        "abbiamo",
+    }
+)
+# Stems of a return after a collection: what the carrier picked up goes
+# back ("picked it up for return", "recolhida para devolução").
+RETURN_STEMS: Final[tuple[str, ...]] = (
+    "return",
+    "devol",
+    "devuel",
+    "retour",
+    "rucksend",
+    "ruckversand",
+    "restitu",
+    "terug",
+)
+# Words that say a parcel is to be collected, folded: with a day, after a
+# delivery or a hand-over to a partner or a point, they make it wait there
+# ("an unseren Partner Kiosk Sonne zugestellt. Abholung bis 22.12.",
+# "delivered to our partner Papelaria Sol. Collect it by 22 December").
+COLLECT_WORDS: Final[tuple[str, ...]] = (
+    "abhol*",
+    "abgeholt",
+    "abzuholen",
+    "holen sie",
+    "collect",
+    "collected",
+    "pick it up",
+    "picked up",
+    "levant*",
+    "recolh*",
+    "recog*",
+    "retir*",
+    "recuper*",
+    "ritir*",
+    "ophal*",
+    "opgehaald",
+    "op te halen",
+    "afhal*",
+    "afgehaald",
+    "af te halen",
+)
+# What tells a parcel was handed in at a point, folded: with a day to collect
+# it, it waits there ("in die Packstation 123 eingeliefert. Bitte holen Sie
+# sie bis 26.12. ab"). Alone, the sender may have handed it in to send it.
+HANDED_IN_WORDS: Final[tuple[str, ...]] = ("eingeliefert",)
 # Subject words about a collection that COLLECTED_PHRASES leaves out, since
 # they also ask it ("Levantou a sua encomenda?") or, alone, may tell of the
 # carrier's pickup from the shop ("Parcel collected", "Colis retiré",
@@ -2830,6 +3274,165 @@ PAST_WEEKDAY_TAILS: Final[frozenset[str]] = frozenset(
         "vorige",
     }
 )
+# Words after a weekday that place it in a month or before a day, after
+# "last" or "letzten": "the last Monday of the month", "the last Monday
+# before Christmas", "am letzten Montag des Monats", "am letzten Montag vor
+# Weihnachten". Such a weekday isn't a past one, and Parcels doesn't work
+# out its day. "In" places it too, before a month: "the last Monday in
+# December".
+PLACED_WEEKDAY_TAILS: Final[frozenset[str]] = frozenset(
+    {"of", "before", "des", "vor", "im"}
+)
+# A part of today, said without the word for today: "Delivered by DPD this
+# morning", "esta manhã", "ce matin", "stamattina", "vanochtend". German
+# says "heute Morgen", with it.
+THIS_PART_OF_DAY: Final[tuple[str, ...]] = (
+    "this morning",
+    "this afternoon",
+    "esta manha",
+    "esta tarde",
+    "esta manana",
+    "ce matin",
+    "cet apres-midi",
+    "cet apres midi",
+    "stamattina",
+    "stamane",
+    "questa mattina",
+    "questo pomeriggio",
+    "vanochtend",
+    "vanmorgen",
+    "vanmiddag",
+)
+# Places a parcel passes on its way: an arrival there is a step of its
+# journey, not its delivery ("Arrived at local depot - delivered by DPD on
+# Monday", "Chegou ao centro operacional, entregue pela DPD na
+# segunda-feira", "Im Depot angekommen, zugestellt von DPD am Montag").
+TRANSIT_PLACE_WORDS: Final[tuple[str, ...]] = (
+    *HANDOVER_FACILITY_WORDS,
+    "centro operacional",
+    "centro logistico",
+    "plataforma logistica",
+    "deposito",
+    "magazzino",
+    "plateforme",
+    "entrepot",
+    "warehouse",
+)
+# A hand-over that names a pickup point, which a day to collect it by, or
+# the user collecting it there, makes a wait at that point: "Ihr Paket
+# wurde an unseren Partner Paketshop Exemplo übergeben. Abholbar bis
+# 24.12.", "Your parcel was handed over to the DPD Pickup parcelshop
+# Papelaria Sol. Collect it by 24 December."
+POINT_HANDOVER_PHRASES: Final[tuple[str, ...]] = ("ubergeben", "handed over to")
+# Words that say the user can collect it, besides the collect phrases:
+# "Abholbar bis 24.12.", "Abholbereit bis 24.12.".
+COLLECTABLE_WORDS: Final[tuple[str, ...]] = (
+    "abholbar",
+    "abholbereit",
+    "zur abholung bereit",
+    "bereit zur abholung",
+)
+# Words that take back an out-for-delivery statement besides
+# ``NEGATION_WORDS``, among the three before it: contractions and "neither"
+# ("Your parcel can't be out for delivery today", "Tu envío tampoco está hoy
+# en reparto").
+OUT_DENIAL_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "can't",
+        "cannot",
+        "couldn't",
+        "won't",
+        "wouldn't",
+        "isn't",
+        "wasn't",
+        "shouldn't",
+        "tampoco",
+    }
+)
+# Words for "none" that open a statement and take it back: "Nenhuma
+# encomenda está hoje em distribuição na sua zona", "No parcel is out for
+# delivery today".
+NONE_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "none",
+        "nenhuma",
+        "nenhum",
+        "ninguna",
+        "ninguno",
+        "ningun",
+        "aucun",
+        "aucune",
+        "nessuna",
+        "nessun",
+        "nessuno",
+        "keine",
+        "kein",
+        "geen",
+    }
+)
+# Today taken back right after an out-for-delivery statement: "Out for
+# delivery - not today", "Em distribuição: hoje não", "In Zustellung:
+# heute nicht".
+NOT_TODAY_PHRASES: Final[tuple[str, ...]] = (
+    "not today",
+    "hoje nao",
+    "nao hoje",
+    "hoy no",
+    "no hoy",
+    "heute nicht",
+    "nicht heute",
+    "pas aujourd'hui",
+    "pas aujourd hui",
+    "oggi no",
+    "non oggi",
+    "vandaag niet",
+    "niet vandaag",
+)
+# Later days in words, as a statement's own day: "Your parcel will be out
+# for delivery this weekend", "Ihre Sendung geht erst nächste Woche in
+# Zustellung", "Je pakket gaat volgende week in bezorging".
+LATER_DAY_PHRASES: Final[tuple[str, ...]] = (
+    "next week",
+    "this weekend",
+    "at the weekend",
+    "proxima semana",
+    "semana que vem",
+    "este fim de semana",
+    "la semana que viene",
+    "este fin de semana",
+    "nachste woche",
+    "nachsten woche",
+    "am wochenende",
+    "la semaine prochaine",
+    "ce week-end",
+    "la prossima settimana",
+    "settimana prossima",
+    "questo weekend",
+    "volgende week",
+    "dit weekend",
+)
+# Labels of a step still to come, before a status: "Next: Out for
+# delivery", "Próxima etapa: em distribuição", "Nächster Status: In
+# Zustellung".
+NEXT_STEP_LABELS: Final[tuple[str, ...]] = (
+    "next",
+    "next step",
+    "next status",
+    "proximo passo",
+    "proxima etapa",
+    "proximo estado",
+    "siguiente estado",
+    "siguiente paso",
+    "proximo paso",
+    "nachster status",
+    "nachster schritt",
+    "prochaine etape",
+    "prochain statut",
+    "prossimo passo",
+    "prossimo stato",
+    "volgende stap",
+    "volgende status",
+)
 # A partner the user collects the parcel from, after it was handed over:
 # "a nuestro socio Tabacos Sol, donde puedes recogerlo hasta el 10/12",
 # "al nostro partner Tabacchi Sole, dove puoi ritirarla", "bij onze partner
@@ -3029,6 +3632,39 @@ HANDOVER_FILLER_WORDS: Final[frozenset[str]] = frozenset(
         "het",
         "onze",
         "een",
+    }
+)
+# Who takes a parcel over on the carrier's side: delivered to them, it's
+# handed over ("entregues hoje à transportadora", "entregados hoy a la
+# agencia de transporte", "livrés aujourd'hui au transporteur", "consegnati
+# oggi al corriere"), as to a partner or a carrier named.
+CARRIER_RECIPIENT_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "transportadora",
+        "transportadoras",
+        "transportista",
+        "transportistas",
+        "estafeta",
+        "estafetas",
+        "agencia",
+        "agencias",
+        "transporteur",
+        "transporteurs",
+        "corriere",
+        "corrieri",
+        "courier",
+        "couriers",
+        "carrier",
+        "carriers",
+        "vervoerder",
+        "koerier",
+        "spediteur",
+        "operador",
+        "operadora",
+        "repartidor",
+        "mensajero",
+        "livreur",
+        "motorista",
     }
 )
 # Dative words that make the partner before a German participle its
@@ -3722,6 +4358,7 @@ PICKUP_HINTS: Final[tuple[str, ...]] = (
     "locker",
     "collection point",
     "service point",
+    "servicepoint",
     "packstation",
     "filiale",
     "postfiliale",

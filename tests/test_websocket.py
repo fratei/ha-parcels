@@ -73,6 +73,7 @@ from custom_components.parcels.models import (
     Suggestion,
     order_key,
 )
+from custom_components.parcels.owner_tools import shown_text
 from custom_components.parcels.parsers.auth import parse_authentication_results
 from custom_components.parcels.parsers.base import (
     Eta,
@@ -1011,6 +1012,8 @@ async def test_test_email_reads_an_email_and_changes_nothing(
     reading = shown["reading"]
     assert (reading["reader"], reading["kind"]) == ("ctt", "in_transit")
     assert reading["shipments"][0]["tracking_number"] == CTT_NUMBER
+    # What the readers get of it (#35).
+    assert CTT_NUMBER in shown["text"]
     assert reading["shipments"][0]["has_code"] is False
     sender = shown["why"]["sender"]
     assert (sender["domain"], sender["verified"]) == ("ctt.pt", True)
@@ -1169,6 +1172,51 @@ async def test_an_anonymised_sample_of_an_email(
     assert from_file["ok"] is True
     assert engine.data.as_dict() == before
     assert engine.owner_counts["sample_made"] == 2
+
+
+async def test_a_sample_of_an_email_parcels_cant_read_as_sent(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    client: FakeMailClient,
+) -> None:
+    """Its mailbox gives its text, but as it was sent it reads none, as with
+    GLS Portugal's notices in Outlook.com: no sample, an outline of its parts,
+    and the test shows the text Parcels read (#35)."""
+    (parcel_id,) = engine.data.parcels
+    origin = next(
+        o for o in engine.data.parcels[parcel_id].origins.values() if o.message
+    )
+    for provider_id in engine.data.messages[origin.message].refs.values():
+        client.raw[provider_id] = (
+            b"From: CTT <notificacoes@ctt.pt>\nSubject: O seu objeto\n"
+            b"MIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n"
+        )
+    pick = {"parcel_id": parcel_id, "origin_id": origin.id}
+
+    shown = await result(ws, "parcels/test_email/sample", **pick)
+
+    assert (shown["ok"], shown["reason"], shown["eml"]) == (
+        False,
+        "unreadable_as_sent",
+        None,
+    )
+    assert [(p["type"], p["bytes"]) for p in shown["parts"]] == [("text/html", 0)]
+    assert engine.owner_counts["sample_refused_unreadable_as_sent"] == 1
+    tested = await result(ws, "parcels/test_email", **pick)
+    assert CTT_NUMBER in tested["text"]
+
+
+def test_the_text_shown_hides_codes_and_link_secrets() -> None:
+    """Codes, as the reading only says one was found, and links' secrets such
+    as GLS's Flex link key: only a parcel's own page may open it (#35)."""
+    text = shown_text(
+        "Código de levantamento: 482913\nAlterar a entrega: "
+        "[https://gls-group.eu/fdf?unitno=123456789011&key=AbCdEf12]"
+    )
+    assert "482913" not in text
+    assert "AbCdEf12" not in text
+    assert "unitno=123456789011&key=\u2022\u2022\u2022]" in text
 
 
 async def test_owner_tools_need_the_parcel_shown(
@@ -2949,10 +2997,10 @@ async def test_private_parcel_s_owner_decides_its_suggestion(
             parcel_id=sam_parcel,
         ) == {"parcel_id": alex_parcel}
         assert sam_parcel not in engine.data.parcels
-        assert set(engine.data.parcels[alex_parcel].state.owners) == {
-            OWNER,
-            OTHER_OWNER,
-        }
+        # Joined to Sam's private order, it's Sam's alone (#33).
+        joined = engine.data.parcels[alex_parcel]
+        assert joined.private
+        assert joined.state.owners == (OTHER_OWNER,)
     else:
         assert (
             await result(

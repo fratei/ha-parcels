@@ -34,6 +34,7 @@ from custom_components.parcels.const import (
     CONF_TEST_MODE,
     DOMAIN,
 )
+from custom_components.parcels.dedup import apply_contribution
 from custom_components.parcels.diagnostics import async_get_config_entry_diagnostics
 from custom_components.parcels.engine import MailboxRuntime, ParcelsEngine, get_engine
 from custom_components.parcels.models import Parcel
@@ -53,6 +54,7 @@ from .common import (
     load_message,
     patch_mail_clients,
 )
+from .factories import contribution
 from .test_notifier import ALEX, SAM, Env, Phone
 
 TZ = ZoneInfo("Europe/Lisbon")
@@ -951,6 +953,36 @@ async def test_two_owners(world: World) -> None:
     await world.reply(token, NUMBER, user="user-sam")
     assert only_parcel(engine).state.tracking_number == NUMBER
     assert world.take() == [[taken_off(token)], [taken_off(token)], [taken_off(token)]]
+
+
+async def test_joined_to_someone_elses_private_order_it_leaves_their_phones(
+    world: World,
+) -> None:
+    """Alex's order, still waiting for its number, joins Sam's private order:
+    the parcel is Sam's alone, so its reminder leaves Alex's phones, once
+    (#33)."""
+    engine = await world.start()
+    await world.env.goto(lisbon(3, 8))
+    shop = only_parcel(engine)
+    token = record_of(engine, shop)["token"]
+    assert [len(got) for got in world.take()] == [1, 1, 0]
+
+    gift = apply_contribution(
+        engine.data,
+        contribution("msg:gift#0", merchant="Ubiquiti Store", owner=SAM, private=True),
+        dt_util.utcnow(),
+    ).parcel_id
+    assert gift is not None
+    engine.merge([gift, shop.id])
+    await world.env.settle()
+    parcel = only_parcel(engine)
+    assert parcel.private
+    assert parcel.state.owners == (SAM,)
+    assert awaiting_number(parcel)
+    assert world.take() == [[taken_off(token)], [taken_off(token)], []]
+    engine.async_changed()
+    await world.env.settle()
+    assert world.take() == [[], [], []]
 
 
 async def test_no_owner_no_reminder(world: World) -> None:

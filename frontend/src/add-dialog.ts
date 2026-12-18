@@ -8,7 +8,7 @@ import {
   type TemplateResult,
 } from "lit";
 import { live } from "lit/directives/live.js";
-import { callParcelsService } from "./api.ts";
+import { callParcelsServiceForResponse } from "./api.ts";
 import { carrierOptions } from "./carriers.ts";
 import { ParcelsDialogBase, type ReturnFocus } from "./dialog-base.ts";
 import { addFormToServiceData, type AddForm } from "./forms.ts";
@@ -22,6 +22,7 @@ export class ParcelsAddDialog extends ParcelsDialogBase {
   static override properties: PropertyDeclarations = {
     _form: { state: true },
     _missingNumber: { state: true },
+    _notice: { state: true },
   };
 
   static override styles: CSSResultGroup = [
@@ -48,17 +49,21 @@ export class ParcelsAddDialog extends ParcelsDialogBase {
   declare private _form: AddForm;
   /** Submitted without a tracking number. */
   declare private _missingNumber: boolean;
+  /** What the add did instead of adding a parcel, until the form changes. */
+  declare private _notice: string | null;
 
   constructor() {
     super();
     this._form = EMPTY_FORM;
     this._missingNumber = false;
+    this._notice = null;
   }
 
   /** Opens an empty form; `returnFocus` runs when the dialog closes. */
   async open(returnFocus: ReturnFocus | null = null): Promise<void> {
     this._form = EMPTY_FORM;
     this._missingNumber = false;
+    this._notice = null;
     await this.showDialog(returnFocus);
   }
 
@@ -146,16 +151,28 @@ export class ParcelsAddDialog extends ParcelsDialogBase {
             </div>
           </div>`
         : nothing}
+      <div class="dialog-status" role="status">
+        ${this._notice
+          ? html`<div class="alert" data-add-notice>
+              <ha-icon icon="mdi:information-outline" aria-hidden="true"></ha-icon>
+              <span class="grow">${this._notice}</span>
+            </div>`
+          : nothing}
+      </div>
       <div class="dialog-actions">
-        <button type="button" class="btn" @click=${this.closeDialog}>${STRINGS.cancel}</button>
-        <button
-          type="submit"
-          form="add-form"
-          class="btn primary"
-          aria-disabled=${this._busy ? "true" : "false"}
-        >
-          ${STRINGS.addSubmit}
-        </button>
+        ${this._notice
+          ? html`<button type="button" class="btn primary" data-add-done @click=${this.closeDialog}>
+              ${STRINGS.close}
+            </button>`
+          : html`<button type="button" class="btn" @click=${this.closeDialog}>${STRINGS.cancel}</button>
+              <button
+                type="submit"
+                form="add-form"
+                class="btn primary"
+                aria-disabled=${this._busy ? "true" : "false"}
+              >
+                ${STRINGS.addSubmit}
+              </button>`}
       </div>
     `;
   }
@@ -166,6 +183,7 @@ export class ParcelsAddDialog extends ParcelsDialogBase {
     const value =
       input instanceof HTMLInputElement && input.type === "checkbox" ? input.checked : input.value;
     this._form = { ...this._form, [name]: value };
+    this._notice = null;
     if (name === "tracking_number" && this._missingNumber && input.value.trim()) {
       this._missingNumber = false;
     }
@@ -183,9 +201,20 @@ export class ParcelsAddDialog extends ParcelsDialogBase {
       void this.focusAfterRender("#tracking-number");
       return;
     }
+    let tracked = false;
     void this.runAction(
-      () => callParcelsService(hass, "add", data),
-      () => this.closeDialog(),
+      async () => {
+        const response = await callParcelsServiceForResponse(hass, "add", data);
+        tracked = response?.already_tracked === true;
+      },
+      () => {
+        if (tracked) {
+          // The number is a parcel already, which stays as it is (#33).
+          this._notice = STRINGS.addAlreadyTracked;
+        } else {
+          this.closeDialog();
+        }
+      },
     );
   }
 }

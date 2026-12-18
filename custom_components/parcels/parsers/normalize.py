@@ -8,7 +8,7 @@ never fetched, and images are never loaded.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 import contextlib
 from datetime import UTC, datetime
 from email import policy
@@ -29,6 +29,8 @@ MAX_TEXT_CHARS = 100_000
 MAX_URL_CHARS = 2048
 MAX_LINKS = 300
 MAX_LINK_TEXT_CHARS = 200
+# How many text parts are looked at for a body when the best one is empty.
+MAX_TEXT_PARTS = 20
 MAX_HEADER_CHARS = 4000
 MAX_AUTH_HEADERS = 8
 MAX_SHOPIFY_HEADERS = 20
@@ -1530,11 +1532,44 @@ def _decode_payload(part: Message) -> str:
         return payload.decode("latin-1", errors="replace")
 
 
+def _part_body(part: Message) -> tuple[str, str | None, tuple[Link, ...]]:
+    content = _decode_payload(part)
+    if part.get_content_subtype() == "html":
+        return html_to_texts(content)
+    text = _clean_text(content[:MAX_HTML_CHARS])
+    return text, None, links_from_text(text)
+
+
+def _text_parts(message: Message) -> Iterator[Message]:
+    """Yield the HTML parts, then the plain text ones, that aren't files.
+
+    Not inside an attached e-mail: its news may be another parcel's.
+    """
+    found: list[Message] = []
+    stack = [message]
+    while stack and len(found) < MAX_TEXT_PARTS:
+        part = stack.pop()
+        if part.get_content_maintype() == "message" and part is not message:
+            continue
+        if part.is_multipart():
+            payload = part.get_payload()
+            if isinstance(payload, list):
+                stack.extend(reversed(payload))
+        elif (
+            part.get_content_type() in ("text/html", "text/plain")
+            and not part.get_filename()
+        ):
+            found.append(part)
+    yield from (p for p in found if p.get_content_subtype() == "html")
+    yield from (p for p in found if p.get_content_subtype() == "plain")
+
+
 def _body(message: Message) -> tuple[str, str | None, tuple[Link, ...]]:
     """Return the text, without its quotes too, and the links of the best body part.
 
     The text without quotes is None when the part quotes nothing (see
-    ``html_to_texts``).
+    ``html_to_texts``). When the best part reads no text, as an empty HTML
+    part beside a plain one, the first other text part that reads some.
     """
     part: Message | None = None
     if isinstance(message, EmailMessage):
@@ -1546,13 +1581,15 @@ def _body(message: Message) -> tuple[str, str | None, tuple[Link, ...]]:
         and message.get_content_maintype() == "text"
     ):
         part = message
-    if part is None:
-        return "", None, ()
-    content = _decode_payload(part)
-    if part.get_content_subtype() == "html":
-        return html_to_texts(content)
-    text = _clean_text(content[:MAX_HTML_CHARS])
-    return text, None, links_from_text(text)
+    found: tuple[str, str | None, tuple[Link, ...]] = ("", None, ())
+    if part is not None:
+        found = _part_body(part)
+    if found[0].strip():
+        return found
+    for other in _text_parts(message):
+        if other is not part and (read := _part_body(other))[0].strip():
+            return read
+    return found
 
 
 def _raw_headers(message: Message) -> list[tuple[str, str]]:

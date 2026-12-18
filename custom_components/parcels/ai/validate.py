@@ -109,13 +109,13 @@ from ..parsers.senders import (
 from ..parsers.tracking import (
     PAACK_ID_RE,
     PAACK_STEM_RE,
-    check_digit_ok,
     detect_carrier,
     find_tracking_numbers,
     id_shaped,
     is_s10,
     named_carriers,
     normalize_tracking_number,
+    proves_tracking_number,
     tracking_url,
     validate_tracking_number,
 )
@@ -624,7 +624,11 @@ def _names_service(carrier: str, text: str) -> bool:
 
 def sender_carrier(message: MailMessage) -> str | None:
     """Return the carrier whose own domain sent the e-mail, if any."""
-    domain = message.sender_domain
+    return domain_carrier(message.sender_domain)
+
+
+def domain_carrier(domain: str | None) -> str | None:
+    """Return the carrier whose own domain ``domain`` is, if any."""
     if not domain:
         return None
     info = lookup(domain)
@@ -1692,10 +1696,13 @@ class _Checker:
         "1Z…", is the parcel's tracking number, whoever sent the e-mail,
         unless the e-mail labels it as an order. Only check digits that a
         shop's number doesn't pass by chance count (see check_digit_ok):
-        DHL Express's and FedEx's pass one number in 7 or 10, and GLS's
-        numbers have none, so a GLS number read as an order joins its
-        parcel only by the number (see dedup.orders_as_numbers). Returns the
-        orders left and the numbers moved.
+        DHL Express's and FedEx's pass one number in 7 or 10. GLS's 12-digit
+        parcel number counts only in an e-mail from GLS's own domain, as
+        its notices give it without a label: a shop's order number passes
+        its check digit one time in 10. Its 11-digit one has no check
+        digit, so it joins its parcel only by the number (see
+        dedup.orders_as_numbers). Returns the orders left and the numbers
+        moved.
         """
         if carrier is None:
             return orders, []
@@ -1704,8 +1711,9 @@ class _Checker:
         for order in orders:
             number = normalize_tracking_number(order)
             if (
-                validate_tracking_number(number, carrier)
-                and check_digit_ok(number)
+                proves_tracking_number(
+                    number, carrier, from_carrier=self.sender_hint == carrier
+                )
                 and not self.code_only(number)
                 and not _labelled(
                     self.detector_text, _tracking_pattern(number), _ORDER_LABEL_RE

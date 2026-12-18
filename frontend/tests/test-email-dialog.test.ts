@@ -13,6 +13,7 @@ import {
   fileToBase64,
   normalizeSample,
   normalizeTestEmail,
+  partText,
   refusalText,
   replacedText,
   secondsText,
@@ -300,6 +301,17 @@ describe("what the dialog says", () => {
       "Couldn't make a safe sample of this e-mail. Some of its personal data would have stayed in the sample.",
     );
     assert.equal(refusalText(null), STRINGS.testSampleRefused);
+    assert.match(refusalText("unreadable_as_sent"), /much shorter than in your mailbox\.$/);
+    assert.equal(
+      refusalText("unreadable_as_sent", "file"),
+      "Couldn't make a safe sample of this e-mail. Parcels can't read this e-mail as it was " +
+        "sent: its text as sent is empty.",
+    );
+    assert.equal(refusalText("leak", "file"), refusalText("leak"));
+    assert.equal(
+      partText({ type: "text/plain", bytes: 1, encoding: null, charset: null, file: false }),
+      "text/plain, 1 byte",
+    );
   });
 
   test("a chosen file is sent as base64", async () => {
@@ -328,7 +340,25 @@ describe("the dialog", () => {
     assert.match(html, /<dt>Code<\/dt><dd>Found, not shown<\/dd>/);
     assert.match(html, /Downloaded again from its mailbox\./);
     assert.match(html, /<ul class="lines" data-would> <li>Joins Worten\.<\/li>/);
-    assert.doesNotMatch(html, /data-sample-warning/);
+    assert.doesNotMatch(html, /data-sample-warning|data-read-text/);
+  });
+
+  test("shows the text Parcels read, as text, folded away (#35)", async () => {
+    const { host, pending } = await opened();
+    pending[0]?.resolve({ ...ANSWER, text: "Olá <b>Alex</b>,\nCódigo: ••••••" });
+    await flush();
+    const html = renderText(host.renderContent());
+    assert.match(html, /<details class="read-text" data-read-text>/);
+    assert.match(html, /aria-label="The text Parcels read"/);
+    assert.match(html, /data-text>Olá <b>Alex<\/b>, Código: ••••••<\/div>/);
+    pending.length = 0;
+    const empty = await opened();
+    empty.pending[0]?.resolve({ ...ANSWER, text: "" });
+    await flush();
+    const none = renderText(empty.host.renderContent());
+    // Outside the box of the e-mail's own text, so it can't be taken for it.
+    assert.match(none, /<p class="hint" data-text-empty>Parcels read no text in this e-mail\.<\/p>/);
+    assert.doesNotMatch(none, /data-text>/);
   });
 
   test("says how a file's sender was checked", async () => {
@@ -462,6 +492,32 @@ describe("the dialog", () => {
     await made;
     const html = renderText(host.renderContent());
     assert.match(html, /Couldn't make a safe sample of this e-mail\. The sample didn't read the same/);
+    assert.doesNotMatch(html, /data-download|data-original/);
+  });
+
+  test("says when it can't read the e-mail as sent, with how it was sent (#35)", async () => {
+    const { host, pending } = await opened();
+    pending[0]?.resolve(ANSWER);
+    await flush();
+    const made = click(host, "data-sample");
+    await flush();
+    pending[1]?.resolve({
+      ok: false,
+      reason: "unreadable_as_sent",
+      original_text: "",
+      parts: [
+        { type: "multipart/mixed", bytes: null, encoding: null, charset: null, file: false },
+        { type: "text/html", bytes: 0, encoding: "quoted-printable", charset: "utf-8", file: false },
+        { type: "application/ms-tnef", bytes: 4, encoding: "base64", charset: null, file: true },
+      ],
+    });
+    await made;
+    const html = renderText(host.renderContent());
+    assert.match(html, /Parcels can't read this e-mail as it was sent/);
+    assert.match(
+      html,
+      /data-parts> <li>multipart\/mixed<\/li><li>text\/html, 0 bytes, quoted-printable, utf-8<\/li><li>application\/ms-tnef, 4 bytes, base64, a file<\/li>/,
+    );
     assert.doesNotMatch(html, /data-download|data-original/);
   });
 

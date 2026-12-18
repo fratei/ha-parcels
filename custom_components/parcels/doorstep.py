@@ -1093,11 +1093,43 @@ class Doorstep:
             if ring.day != key or gone(ring.parcel):
                 del self._rings[service]
                 await self._async_clear(AWAY_RING_TAG, {service: ring.kind})
+        if notifier is not None:
+            await self._async_take_off_private(notifier)
         zone = dt_util.get_default_time_zone()
         for parcel_id, key in list(data["windows"].items()):
             first = dt_from_str(key.split("/")[0])
             if first is None or first.astimezone(zone).date() != today:
                 del data["windows"][parcel_id]
+
+    async def _async_take_off_private(self, notifier: Notifier) -> None:
+        """Take a private parcel's questions and alerts off the phones of people
+        who aren't its owners, once (#33).
+
+        A ring alert goes too when the parcel it names is such a parcel.
+        """
+        parcels = self._engine.data.parcels
+        sent = [
+            (f"{QUESTION_TAG_PREFIX}{_short(parcel_id)}", parcel_id, record["devices"])
+            for parcel_id, record in self._data["questions"].items()
+            if not record["cleared"]
+        ] + [
+            (f"{AWAY_TAG_PREFIX}{_short(parcel_id)}", parcel_id, alert.devices)
+            for parcel_id, alert in self._away.items()
+            if not alert.cleared
+        ]
+        for tag, parcel_id, devices in sent:
+            parcel = parcels.get(parcel_id)
+            if parcel is None or not parcel.private:
+                continue
+            for service, kind in list(devices.items()):
+                if not notifier.may_show(service, parcel):
+                    del devices[service]
+                    await self._async_clear(tag, {service: kind})
+        for service, ring in list(self._rings.items()):
+            parcel = parcels.get(ring.parcel)
+            if parcel is not None and not notifier.may_show(service, parcel):
+                del self._rings[service]
+                await self._async_clear(AWAY_RING_TAG, {service: ring.kind})
 
     async def _async_take_off(self, parcel_id: str, record: dict[str, Any]) -> None:
         """Take a question off the phones it went to, once."""

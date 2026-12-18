@@ -241,6 +241,20 @@ def _fedex12_ok(number: str) -> bool:
     return total % 11 % 10 == int(number[11])
 
 
+def gls_check_digit(body: str) -> int:
+    """GLS's check digit of an 11-digit parcel number: its digits weighted 3
+    and 1 from the right, then (-sum - 1) mod 10 (Paketda)."""
+    total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(body)))
+    return (-total - 1) % 10
+
+
+def gls_check_digit_ok(number: str) -> bool:
+    """GLS's 12-digit parcel numbers: 11 digits and their check digit."""
+    if len(number) != 12 or not (number.isascii() and number.isdigit()):
+        return False
+    return gls_check_digit(number[:11]) == int(number[11])
+
+
 def _fedex96_ok(number: str) -> bool:
     """FedEx Ground 96 numbers: GS1 mod 10 over the last 15 digits."""
     return len(number) == 22 and _gs1_ok(number[7:])
@@ -762,9 +776,10 @@ def check_digit_ok(number: str, carrier: str | None = None) -> bool:
     """Return True when the number carries a check digit and it is right.
 
     UPU S10, UPS 1Z, SSCC, USPS and FedEx Ground 96 numbers are checked on
-    their own. DHL Express (mod 7) and FedEx 12/15-digit check digits only
-    count when ``carrier`` names that carrier: random numbers pass them too
-    often.
+    their own. DHL Express (mod 7), FedEx 12/15-digit and GLS 12-digit check
+    digits only count when ``carrier`` names that carrier: random numbers pass
+    them too often. GLS's is evidence only: not every GLS country may use it,
+    so a 12-digit number that fails it is still GLS's (see research-071-gls).
     """
     number = normalize_tracking_number(number)
     if not number.isascii():
@@ -775,9 +790,31 @@ def check_digit_ok(number: str, carrier: str | None = None) -> bool:
         return True
     if _FEDEX96_RE.fullmatch(number) and _fedex96_ok(number):
         return True
+    if carrier == "gls" and gls_check_digit_ok(number):
+        return True
     return any(
         check is not None and pattern.fullmatch(number) and check(number)
         for pattern, check in _CARRIER_RULES.get(carrier or "", ())
+    )
+
+
+def proves_tracking_number(
+    number: str, carrier: str | None, *, from_carrier: bool = False
+) -> bool:
+    """Return True when a check digit makes a number the named carrier's
+    tracking number rather than a shop's order number.
+
+    A number in the carrier's format that checks itself (UPU S10, UPS 1Z,
+    SSCC...), or GLS's 12-digit number in an e-mail from GLS's own domain
+    (``from_carrier``), as GLS's notices give it without a label. A shop's
+    order number passes GLS's check digit one time in 10, and DHL Express's
+    and FedEx's one time in 7 or 10, so neither counts otherwise.
+    """
+    number = normalize_tracking_number(number)
+    if carrier in (None, "", "other") or not validate_tracking_number(number, carrier):
+        return False
+    return check_digit_ok(number) or (
+        carrier == "gls" and from_carrier and gls_check_digit_ok(number)
     )
 
 

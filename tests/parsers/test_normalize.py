@@ -775,6 +775,39 @@ def test_plain_text_body() -> None:
     assert message.language == "en"
 
 
+def _multipart(*parts: str) -> bytes:
+    """Build a multipart/mixed e-mail from parts' headers and bodies."""
+    body = "".join(f"--b1\n{part}\n" for part in parts)
+    return (
+        "From: Example Store <orders@example-store.example>\n"
+        "Subject: A sua encomenda\nDate: Tue, 17 Nov 2026 09:12:00 +0000\n"
+        'MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary="b1"\n\n'
+        f"{body}--b1--\n"
+    ).encode()
+
+
+def test_an_empty_html_part_gives_way_to_another_text_part() -> None:
+    """The HTML part reads no text: the plain one does (#35). Not a file, nor
+    an attached e-mail's: its news may be another parcel's."""
+    message = _parse(
+        _multipart(
+            "Content-Type: text/html; charset=utf-8\n\n<html><body></body></html>",
+            "Content-Type: text/plain; charset=utf-8\n\nA sua encomenda segue amanhã.",
+        )
+    )
+    assert message.text == "A sua encomenda segue amanhã."
+    hidden = _parse(
+        _multipart(
+            "Content-Type: text/html; charset=utf-8\n\n",
+            "Content-Type: text/plain; charset=utf-8\n"
+            'Content-Disposition: attachment; filename="notas.txt"\n\nNotas.',
+            "Content-Type: message/rfc822\n\nSubject: Outra\n"
+            "Content-Type: text/plain\n\nOutra encomenda entregue.",
+        )
+    )
+    assert hidden.text == ""
+
+
 def test_lenient_charsets() -> None:
     """Wrong or unknown charsets are decoded without errors."""
     raw = (

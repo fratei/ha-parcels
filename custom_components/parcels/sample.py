@@ -72,6 +72,14 @@ REASON_UNREADABLE = "unreadable"
 REASON_NUMBER = "number"
 REASON_DIFFERENT = "different_reading"
 REASON_LEAK = "leak"
+REASON_NOT_AS_SENT = "unreadable_as_sent"
+
+# The e-mail as it was sent reads too little when it holds fewer words than
+# this share of what its mailbox showed, of at least so many words.
+_AS_SENT_SHARE = 0.67
+_AS_SENT_MIN_WORDS = 20
+# How many of its parts the outline of an e-mail Parcels can't read lists.
+_MAX_PARTS = 40
 
 # How many times a sample is made again when its made-up values happen to
 # hold an original one.
@@ -282,6 +290,12 @@ _WORD_SEGMENT_RE = re.compile(rf"{_WORD_PART}(?:[-_.]?{_WORD_PART})*")
 # A link's value that names no one: a word ("utm_source=shop_email",
 # "modo=nacional"), not a token, a number or an address.
 _PLAIN_VALUE_RE = re.compile(r"[A-Za-z_.-]{0,15}")
+# A link's values that are secrets, made up whatever they hold: GLS's Flex
+# link "key", tokens, signatures.
+SECRET_PARAMS = frozenset(
+    {"key", "token", "access_token", "auth", "secret", "sig", "signature", "hash"}
+    | {"otp", "pin", "code"}
+)
 _ALT_RE = re.compile(r"""\salt\s*=\s*("[^"]*"|'[^']*')""", re.IGNORECASE)
 # Headers that name a platform, not a person, and that readers use.
 _KEPT_HEADERS = ("content-language", "list-id", "x-mailer")
@@ -398,6 +412,8 @@ class Sample:
     original_text: str = ""
     sample_text: str = ""
     replaced: list[Replaced] = field(default_factory=list)
+    # How the e-mail was sent, part by part, when Parcels can't read it so.
+    parts: list[dict[str, str | int | bool | None]] = field(default_factory=list)
 
 
 def _fold(text: str) -> str:
@@ -698,7 +714,7 @@ def _clean_url(url: str, mapping: _Map) -> str:
         elif _URL_RE.fullmatch(value):
             # A redirect's target, as Amazon's links carry the tracking page.
             value = _clean_url(value, mapping)
-        elif not _PLAIN_VALUE_RE.fullmatch(value):
+        elif name.lower() in SECRET_PARAMS or not _PLAIN_VALUE_RE.fullmatch(value):
             value = same_shape(value, mapping.rng)
         query.append((name, value))
     mapping.count(KIND_LINK)
@@ -1348,6 +1364,55 @@ def _borrow_sender_facts(sample: MailMessage, original: MailMessage) -> None:
             sample.headers[name] = original.headers[name]
 
 
+def mime_parts(raw: bytes) -> list[dict[str, str | int | bool | None]]:
+    """Return how an e-mail was sent, part by part: each part's type, size,
+    transfer encoding and charset, and whether it's a file. Never what a
+    part holds, nor its file's name: an administrator sees why Parcels reads
+    no text in it.
+    """
+    try:
+        message = BytesParser(policy=policy.default).parsebytes(raw)
+    except Exception:
+        return []
+    found: list[dict[str, str | int | bool | None]] = []
+    for part in message.walk():
+        if len(found) >= _MAX_PARTS:
+            break
+        entry: dict[str, str | int | bool | None] = {
+            "type": part.get_content_type()[:80],
+            "bytes": None,
+            "encoding": None,
+            "charset": None,
+            "file": False,
+        }
+        if not part.is_multipart():
+            try:
+                payload = part.get_payload(decode=True)
+            except Exception:
+                payload = None
+            entry["bytes"] = len(payload) if isinstance(payload, bytes) else 0
+            encoding = str(part.get("Content-Transfer-Encoding", "") or "")
+            entry["encoding"] = encoding.strip().lower()[:40] or None
+            charset = part.get_param("charset")
+            entry["charset"] = str(charset).strip().lower()[:40] if charset else None
+            entry["file"] = part.is_attachment()
+        found.append(entry)
+    return found
+
+
+def _not_as_sent(text: str, fetched: str | None) -> bool:
+    """Return True when an e-mail as it was sent reads no text, or much less
+    than its mailbox shows of it (``fetched``): a sample of it would read
+    the same as nothing, whatever the e-mail holds."""
+    words = len(_WORD_RE.findall(text))
+    if not words:
+        return True
+    if fetched is None:
+        return False
+    shown = len(_WORD_RE.findall(fetched))
+    return shown >= _AS_SENT_MIN_WORDS and words < shown * _AS_SENT_SHARE
+
+
 def _readable(raw: bytes, provider: str = "sample") -> MailMessage:
     return message_from_bytes(raw, mailbox="", provider_id="sample", provider=provider)
 
@@ -1376,6 +1441,7 @@ def make_sample(
     provider: str = "sample",
     seed: int | None = None,
     numbers: Iterable[tuple[str, str]] = (),
+    fetched_text: str | None = None,
 ) -> Sample:
     """Make an anonymised sample of an e-mail, or say why there's none.
 
@@ -1383,7 +1449,9 @@ def make_sample(
     as its mailbox's ``provider`` makes it, with ``trusted`` the domains the
     user trusts: the sample carries none of its own. ``numbers`` are numbers
     to replace that no reader may read: what Parcels noted of the e-mail, or
-    the local AI read in it, as (value, kind).
+    the local AI read in it, as (value, kind). ``fetched_text`` is the text
+    Parcels read of it from its mailbox: none when the e-mail as it was sent
+    reads no text, or much less, with an outline of its parts.
     """
     try:
         original = BytesParser(policy=policy.default).parsebytes(raw)
@@ -1392,6 +1460,13 @@ def make_sample(
         result = parse_message(message, verdict, tz, holidays)
     except Exception:
         return Sample(ok=False, reason=REASON_UNREADABLE)
+    if _not_as_sent(message.text, fetched_text):
+        return Sample(
+            ok=False,
+            reason=REASON_NOT_AS_SENT,
+            original_text=message.text,
+            parts=mime_parts(raw),
+        )
     rng = random.Random(seed)
     reason = REASON_LEAK
     vocabulary = _vocabulary(raw, original, known)

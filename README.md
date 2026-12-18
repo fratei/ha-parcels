@@ -1290,31 +1290,47 @@ For a month view, add Home Assistant's own calendar card with
 `calendar.parcels`. It has no week grid, which is why Parcels brings its own.
 The calendar keeps late parcels on the days they were expected.
 
-A parcel marked private shows in full only to its owners, the people whose
-mailboxes its e-mails came from or who added it: not even to the person it's
-for, as for a gift (see [Who a parcel is for](#who-a-parcel-is-for)). Only
-its owners may change it. Others see "Private parcel" on its day, with its status and time window, but not its
+A parcel marked private shows in full only to its owners: the people whose
+mailboxes its e-mails came from, or who added it, when it was made private,
+or the person who marked it when it had none. Not even the person it's for
+sees it, as for a gift (see [Who a parcel is for](#who-a-parcel-is-for)).
+Only its owners may change it. Others see "Private parcel" on its day, with its status and time window, but not its
 shop, carrier, items, pickup point, the last day to collect it or where it
-was left, and can't open its details. A return of a private parcel
+was left, and can't open its details. Its owners stay those: an e-mail from
+someone else's mailbox, such as the carrier's with its tracking number,
+still joins it as one parcel, and that mailbox's owner sees "Private
+parcel". Made shared again, its owners are its e-mails' again. When a parcel
+becomes private, marked, merged or joined to a private parcel, all its
+notifications leave the devices of people who aren't its owners: its news
+and Live Activities, **Pay customs**, **Parcel late**, the pickup,
+collect-by, number and return reminders, and the doorbell's question. Made
+shared again, it comes back to them quietly. A return of a private parcel
 is private too: others see only "Private return" on its day. Parcels never
 guesses that someone else's e-mail or parcel goes with a private parcel, by
-its shop and date for example, nor joins them because one gives the other's
-tracking number as an order number, since they would then see it: it
-suggests the merge instead, to the private parcel's owners only. Merging shares the parcel with the owners of both, and it
-stays private: anyone else who saw the other parcel then sees "Private
-parcel". Parcels then archives the packages it added at 17TRACK for them,
+its shop and date for example: it suggests the merge instead, to the private
+parcel's owners only. Merging, or accepting such a suggestion, keeps the
+parcel private to the private parcels' owners: the other parcel's people
+don't join them, and see "Private parcel". Parcels then archives the packages it added at 17TRACK for them,
 and doesn't add the parcel to the Parcel app, though a delivery it added
 there before stays in your Parcel list.
 Suggestions show to administrators who can see both parcels, and to
 the owners of a private parcel in them who can see the other one, also when
 they aren't administrators: in **Needs review** and in the parcel's details.
 One about two parcels private to different people shows to no one. What isn't
-a guess still joins, such as an e-mail with the parcel's tracking number, or
-one that names only its order (an order confirmation, or a delivery without a
-tracking number), and shares it too. Adding or editing a parcel by hand can't
-join someone else's private parcel: Parcels refuses a tracking number, shipment
-reference (such as a Paack order ID) or order number that it has, saying the
-parcel is private to someone else. Automations and scripts can. The review
+a guess still joins, such as an e-mail with the parcel's tracking number,
+one that gives it as an order number, or one that names only its order (an
+order confirmation, or a delivery without a tracking number), without
+adding its mailbox's owner. A tracking number or shipment reference (such
+as a Paack order ID) added by hand that's already tracked, with any
+carrier, leaves its parcel as it is, for everyone, its owners included:
+the carrier, shop and **Private** typed with it don't apply, and the
+dialog says "This number is already tracked; it stays as it is.". To change
+the parcel, its owners edit it. Someone else's private parcel stays
+"Private parcel" to whoever typed its number.
+Editing a parcel by hand can't give it someone else's private parcel's
+tracking number, shipment reference or order number, and adding one by such
+an order number can't join it: Parcels refuses them, saying the parcel is
+private to someone else. Automations and scripts can. The review
 card's **Filtered**, and the e-mails in its **Needs review**, show only to
 administrators.
 
@@ -1681,6 +1697,9 @@ up to 1 MB. The dialog shows:
   (never who), and each shipment's carrier, number, status, days, time
   window and pickup point, and whether it has a code, never the code;
 - why: whether the sender is verified, and how, and the reader's notes;
+- **The text Parcels read**, folded away: the e-mail as text, as the readers
+  and the local AI get it, with codes and PINs as dots and the secret part of
+  links, such as a `key` or a `token`, hidden;
 - what Parcels would do with it now: a parcel of its own or join which
   parcel, wait in **Needs review** or for the local AI, or nothing, and why.
 
@@ -1697,13 +1716,17 @@ for the request; the diagnostics count the tests.
 its personal data replaced: names, addresses, postcodes, phone numbers and
 e-mail addresses; tracking, order and customer numbers, by made-up ones of
 the same format and check digit; codes and PINs; items; pickup points; and
-the personal parts of links. A forward, by its subject's "Fwd:", "Enc:",
+the personal parts of links, and their secrets always, such as GLS's `key`
+or a `token`. A forward, by its subject's "Fwd:", "Enc:",
 "WG:"… or a forwarded message's divider, comes from who forwarded it: their
 name, address and sign-off are replaced too. The shop's own name, address
 and domain stay where they're written whole, also when a word of your
 people's names is in them, as Alex in "Alex Store"; anywhere else that word
 is replaced. Images, attachments and the headers Parcels doesn't need are
-removed. Parcels reads the sample, and makes none unless it reads the same
+removed. Parcels makes none of an e-mail whose text, as it was sent, it
+can't read as it reads the e-mail, as when its text part is empty: the
+dialog then lists the e-mail's parts, by type, size and encoding, without
+their names or content, to report instead. Parcels reads the sample, and makes none unless it reads the same
 as the e-mail, and none of the values it replaced, your people's names or
 any word of them of 3 letters or more, with or without accents, or your
 mailboxes' addresses is left in it outside the shop's own name and address.
@@ -3358,10 +3381,16 @@ is the tracking number when its format names its carrier, as YunExpress's
 `YT…` numbers do, unless the e-mail calls it the order number. Otherwise,
 as a shop's order number of digits, it stays the order number. Only a format
 with a check digit, such as UPU's (`AB123456785PT`) and UPS's (`1Z…`), makes
-a number the AI gives as an order number a tracking number. GLS numbers have
-none: one read as an order number stays one, and its parcel joins the one
+a number the AI gives as an order number a tracking number, and so does a
+12-digit number whose last digit checks as GLS Germany's do, in an e-mail
+from GLS's own addresses: in a shop's, one number in ten passes that check
+by chance, so it stays the shop's order number. Other GLS numbers have none, or one that GLS doesn't document
+for every country, and a 12-digit number that doesn't check is still a GLS
+number: one read as an order number stays one, and its parcel joins the one
 with that tracking number as **Each parcel once** in
-[What it does](#what-it-does) says. When the AI also read the shop's own
+[What it does](#what-it-does) says. A one-time step after updating to 0.7.1
+does the same for the AI's earlier readings; the diagnostics count them
+(`ai_order_tracking_moved`). When the AI also read the shop's own
 order number in a format the carrier could use, as an 8-digit order number
 for GLS, Parcels suggests that join in **Needs review** instead of making it
 itself, since the order number may be another package's. A parser's
@@ -3671,7 +3700,7 @@ downloaded or read, headers included, doesn't turn it on.
 
 | Action | What it does |
 | --- | --- |
-| `parcels.add` | Adds a parcel by tracking number, or by the shop's order number, of 5 to 40 letters and digits (see **Each parcel once** in [What it does](#what-it-does)), and returns its ID. |
+| `parcels.add` | Adds a parcel by tracking number, or by the shop's order number, of 5 to 40 letters and digits (see **Each parcel once** in [What it does](#what-it-does)), and returns its ID, with `already_tracked` true when the number was already tracked: that parcel stays as it is, and the carrier, shop and `private` given don't apply. |
 | `parcels.update` | Corrects a parcel's details, confirms what the AI found, or keeps an automatic merge or inferred delivery. **Add tracking number** and replies to the [reminders](#shipped-without-a-tracking-number) set the number the same way. `return_reminder` turns the [return reminder](#return-windows) on or off. |
 | `parcels.mark_delivered` | Marks a parcel delivered now. `parcels.undo_delivery` takes that back. |
 | `parcels.archive` | Archives a parcel. News of a parcel that isn't finished brings it back, unless it was archived with a notification's **Not mine** button. |
@@ -4113,9 +4142,11 @@ actions:
   Mittag". A delivery with a time, also in words, as in "Delivered by DPD
   on Monday at 14:32", "… at noon" or "às 14 horas", after "was" or
   another past word, as in "was delivered", "foi entregue" or "wurde
-  zugestellt", yesterday, a date on or before the e-mail's, or a weekday
+  zugestellt", yesterday, a date before the e-mail's, or a weekday
   the e-mail places in the past, as in "last Monday", "segunda-feira
-  passada" or "lundi dernier", is still one, also with a time window
+  passada" or "lundi dernier", but not "the last Monday before
+  Christmas", is still one, unless its time is later than the e-mail was
+  sent that day, also with a time window
   nearby, as in "Delivered by DPD yesterday between 10:49 and 11:49", as
   long as the day is the delivery's own, not another event's, as in
   "(shipped yesterday)". So is one that says who took it in its own
@@ -4198,8 +4229,8 @@ actions:
   Alex", "… and left at your front door", "was expected on Monday and
   delivered by our partner today at 14:32", "Expected: Monday 30 November ·
   Delivered by DPD: today at 14:32", "Erwartet am 03.12., zugestellt von DPD
-  am 04.12." and "foi entregue ao nosso parceiro local, que a entregou hoje
-  às 14:32". Since 0.1.33 they're deliveries, unless the next sentences
+  am 04.12. um 08:10 Uhr" and "foi entregue ao nosso parceiro local, que a
+  entregou hoje às 14:32". Since 0.1.33 they're deliveries, unless the next sentences
   say it goes on, as in "… today at 14:32. Our local delivery partner CTT
   will deliver it within 2 days.", "It is now on its way to the local
   delivery depot." or "Track it on Correos' website". Someone who signed

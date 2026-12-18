@@ -3606,7 +3606,8 @@ async def test_switch_keeps_a_private_parcel_apart(
     assert joined is not None
     assert joined.id == order.id
     assert joined.private
-    assert set(joined.state.owners) == {OWNER, OTHER_OWNER}
+    # Its people stay the private parcel's own (#33).
+    assert set(joined.state.owners) == {OTHER_OWNER}
     assert engine.suggestions == []
     assert "held_guesses" not in engine.data.engine
 

@@ -19,6 +19,7 @@ from custom_components.parcels.const import (
     CONF_TEST_MODE,
     ParcelStatus,
 )
+from custom_components.parcels.dedup import merge_parcels, update_parcel
 from custom_components.parcels.muting import Muting
 from custom_components.parcels.notices import (
     RETURN_TAG_PREFIX,
@@ -359,6 +360,44 @@ async def test_return_reminder_two_days_before_the_window_closes(
     await env.goto(at(8, day=date(2026, 7, 1)))
     await world.changed()
     assert returns(world.alex) == returns(world.sam) == []
+
+
+async def test_a_parcel_made_private_takes_its_return_reminder_off_other_phones(
+    world: World,
+) -> None:
+    """Made private, a parcel's return reminder leaves the phones of people
+    who aren't its owners, once; merged away, its reminder leaves every
+    phone it went to (#33)."""
+    env = world.env
+    parcel = env.parcel(S.DELIVERED, merchant="Zalando", when=at(10), owners=(SAM,))
+    other = env.parcel(S.DELIVERED, merchant="Worten", when=at(10), owners=(SAM,))
+    for item in (parcel, other):
+        set_return_reminder(env.host.data, item, True, at(18))
+    await world.changed()
+    await env.goto(at(8, day=date(2026, 6, 30)))
+    assert len(returns(world.alex)) == len(returns(world.pixel)) == 2
+    assert len(returns(world.sam)) == 2
+
+    update_parcel(
+        env.host.data, parcel.id, {"private": True}, at(9, day=date(2026, 6, 30))
+    )
+    await world.changed()
+    cleared = {
+        "message": "clear_notification",
+        "data": {"tag": f"{RETURN_TAG_PREFIX}{parcel.id}"},
+    }
+    assert returns(world.alex) == returns(world.pixel) == [cleared]
+    assert returns(world.sam) == []
+    await world.changed()
+    assert returns(world.alex) == returns(world.pixel) == returns(world.sam) == []
+
+    merge_parcels(env.host.data, parcel.id, [other.id], at(10, day=date(2026, 6, 30)))
+    await world.changed()
+    gone = {
+        "message": "clear_notification",
+        "data": {"tag": f"{RETURN_TAG_PREFIX}{other.id}"},
+    }
+    assert returns(world.alex) == returns(world.pixel) == returns(world.sam) == [gone]
 
 
 async def test_return_reminder_turned_on_late_comes_the_next_morning(

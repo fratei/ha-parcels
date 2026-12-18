@@ -70,7 +70,13 @@ from .const import (
     ParcelStatus,
 )
 from .models import Parcel, local_date, one_day
-from .notifier import DEFAULT_COLOR, DeviceKind, describe_error, window_text
+from .notifier import (
+    CLEAR_NOTIFICATION,
+    DEFAULT_COLOR,
+    DeviceKind,
+    describe_error,
+    window_text,
+)
 from .return_window import (
     REMINDERS_KEY,
     ReturnWindow,
@@ -92,6 +98,8 @@ S = ParcelStatus
 
 STATE_KEY: Final = "heads_up"
 RETURNS_KEY: Final = "return_reminders_sent"
+# The devices each return reminder went to, by the key of RETURNS_KEY.
+RETURN_DEVICES_KEY: Final = "return_reminder_devices"
 RETURN_TAG_PREFIX: Final = "parcels-return-"
 RETURN_ICON: Final = "mdi:keyboard-return"
 # Return reminders come this many days before the window's last day.
@@ -321,6 +329,7 @@ class ParcelNotices:
         self._engine = engine
         self._sent: dict[str, str] = {}
         self._returns: dict[str, str] = {}
+        self._return_devices: dict[str, dict[str, str]] = {}
         self._saved: str | None = None
         self._lock = asyncio.Lock()
         self._debouncer: Debouncer[Coroutine[Any, Any, None]] | None = None
@@ -358,6 +367,28 @@ class ParcelNotices:
             )
             engine[RETURNS_KEY] = self._returns
         return self._returns
+
+    @property
+    def _returned_to(self) -> dict[str, dict[str, str]]:
+        """Return the devices each return reminder went to: service -> kind."""
+        engine = self._engine.data.engine
+        stored = engine.get(RETURN_DEVICES_KEY)
+        if stored is not self._return_devices:
+            self._return_devices = (
+                {
+                    key: {
+                        service: kind
+                        for service, kind in devices.items()
+                        if isinstance(service, str) and isinstance(kind, str)
+                    }
+                    for key, devices in stored.items()
+                    if isinstance(key, str) and isinstance(devices, Mapping)
+                }
+                if isinstance(stored, Mapping)
+                else {}
+            )
+            engine[RETURN_DEVICES_KEY] = self._return_devices
+        return self._return_devices
 
     @property
     def heads_up_enabled(self) -> bool:
@@ -528,10 +559,22 @@ class ParcelNotices:
                 and (window := open_return_window(parcel, today)) is not None
             }
         keys = {f"{pid}:{w.last_day.isoformat()}" for pid, (_, w, _) in windows.items()}
+        devices = self._returned_to
         for key in [key for key in sent if key not in keys]:
             del sent[key]
+            told = devices.pop(key, {})
+            parcel_id = key.rpartition(":")[0]
+            if notifier is not None and told and parcel_id not in data.parcels:
+                # Merged into another parcel: that one reminds its own people.
+                await self._async_take_off_return(parcel_id, told, None)
+        for key in [key for key in devices if key not in sent]:
+            del devices[key]
         if notifier is None:
             return None
+        for key, told in devices.items():
+            parcel = data.parcels.get(key.rpartition(":")[0])
+            if parcel is not None and parcel.private:
+                await self._async_take_off_return(parcel.id, told, parcel)
         start, cutoff = notifier.notification_window(today)
         # The next start time, and its day.
         later, later_day = start, today
@@ -586,7 +629,7 @@ class ParcelNotices:
         offer = offers(
             "return", [parcel], f"{RETURN_TAG_PREFIX}{parcel.id}", notifier.muting()
         )
-        told = False
+        sent: dict[str, str] = {}
         for device in phones:
             if parcel.private and device.persons.isdisjoint(owners):
                 continue
@@ -595,12 +638,34 @@ class ParcelNotices:
                 device.kind, parcel.id, title, message, url, actions
             )
             if await notifier.async_notify(device.service, device.kind, payload):
-                told = True
+                sent[device.service] = device.kind.value
             else:
                 notifier.forget_buttons(actions)
-        if told:
+        if sent:
             key = f"{parcel.id}:{window.last_day.isoformat()}"
             self._returned[key] = dt_util.utcnow().isoformat()
+            self._returned_to[key] = sent
+
+    async def _async_take_off_return(
+        self, parcel_id: str, devices: dict[str, str], parcel: Parcel | None
+    ) -> None:
+        """Take a parcel's return reminder off the devices it went to, once.
+
+        Of a ``parcel`` that is private, off the devices of people who aren't
+        its owners (#33); without one, off all.
+        """
+        notifier = self._notifier
+        if notifier is None:
+            return
+        payload = {
+            "message": CLEAR_NOTIFICATION,
+            "data": {"tag": f"{RETURN_TAG_PREFIX}{parcel_id}"},
+        }
+        for service, kind in list(devices.items()):
+            if parcel is not None and notifier.may_show(service, parcel):
+                continue
+            if await notifier.async_notify(service, DeviceKind(kind), payload):
+                del devices[service]
 
     def _forget(self, today: date) -> None:
         """Forget the evenings older than ``FORGET_AFTER``."""
@@ -623,7 +688,12 @@ class ParcelNotices:
     def _save_if_changed(self) -> None:
         """Ask the engine to save when what was sent changed."""
         snapshot = json.dumps(
-            [self._data, self._returned, self._engine.data.engine.get(REMINDERS_KEY)],
+            [
+                self._data,
+                self._returned,
+                self._returned_to,
+                self._engine.data.engine.get(REMINDERS_KEY),
+            ],
             sort_keys=True,
         )
         if snapshot != self._saved:

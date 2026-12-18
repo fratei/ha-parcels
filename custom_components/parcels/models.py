@@ -353,9 +353,23 @@ def _tuple(value: Any) -> tuple[str, ...]:
     return tuple(str(item) for item in value)
 
 
-def _compact(data: dict[str, Any]) -> dict[str, Any]:
-    """Drop keys whose value is None, empty or False, to keep the file small."""
-    return {k: v for k, v in data.items() if v not in (None, (), [], {}, False)}
+def _compact(
+    data: dict[str, Any], keep: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    """Drop keys whose value is None, empty or False, to keep the file small.
+
+    The keys in ``keep`` stay when empty: only None drops them.
+    """
+    return {
+        k: v
+        for k, v in data.items()
+        if (v is not None if k in keep else v not in (None, (), [], {}, False))
+    }
+
+
+# A private parcel's owners stay stored when there are none: no one owns it,
+# which a restart mustn't read as owners still to fix (#33).
+_KEEP_EMPTY = frozenset({"private_owners"})
 
 
 # Words that start the legal part of a company name, e.g. "Amazon EU S.à r.l."
@@ -1251,6 +1265,12 @@ class Parcel:
     origins: dict[str, Origin] = field(default_factory=dict)
     events: list[ParcelEvent] = field(default_factory=list)
     private: bool = False
+    # A private parcel's owners, fixed when it became private: its owners
+    # then, or who marked it when it had none. E-mails from other people's
+    # mailboxes join it without making them owners (#33). None while it
+    # isn't private, and for one made private before 0.7.1 until news joins
+    # it (see dedup.fix_private_owners).
+    private_owners: tuple[str, ...] | None = None
     archived: datetime | None = None
     auto_merged: AutoMerge | None = None
     # The user undid an inferred delivery: don't infer one again.
@@ -1324,6 +1344,11 @@ class Parcel:
                 "origins": [origin.as_dict() for origin in self.origins.values()],
                 "events": [event.as_dict() for event in self.events],
                 "private": self.private,
+                "private_owners": (
+                    list(self.private_owners)
+                    if self.private and self.private_owners is not None
+                    else None
+                ),
                 "archived": dt_to_str(self.archived),
                 "auto_merged": self.auto_merged.as_dict() if self.auto_merged else None,
                 "delivery_rejected": self.delivery_rejected,
@@ -1331,7 +1356,8 @@ class Parcel:
                 "home_events": [event.as_dict() for event in self.home_events],
                 "recipient_yes": self.recipient_yes,
                 "recipient_no": list(self.recipient_no),
-            }
+            },
+            keep=_KEEP_EMPTY,
         )
 
     @classmethod
@@ -1346,6 +1372,11 @@ class Parcel:
             origins={origin.id: origin for origin in origins},
             events=[ParcelEvent.from_dict(item) for item in data.get("events", ())],
             private=bool(data.get("private", False)),
+            private_owners=(
+                _texts(data["private_owners"])
+                if data.get("private") and isinstance(data.get("private_owners"), list)
+                else None
+            ),
             archived=stored_dt(data.get("archived")),
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
@@ -2435,7 +2466,11 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         # Names stored before 0.3.0 may hold a code: "Sol PIN 4829".
         pickup_point=strip_codes(pickup_point),
         pickup_code=pickup_code,
-        owners=tuple(sorted(owners)),
+        owners=(
+            parcel.private_owners
+            if parcel.private and parcel.private_owners is not None
+            else tuple(sorted(owners))
+        ),
         source=source,
         ai=ai,
         provisional=provisional,
@@ -2649,6 +2684,7 @@ class ParcelShell:
     origins: tuple[str, ...]
     status: ParcelStatus | None = None
     private: bool = False
+    private_owners: tuple[str, ...] | None = None
     archived: datetime | None = None
     delivery_rejected: bool = False
     not_mine: bool = False
@@ -2671,6 +2707,11 @@ class ParcelShell:
                 "numbers": dict(self.numbers),
                 "status": self.status.value if self.status else None,
                 "private": self.private,
+                "private_owners": (
+                    list(self.private_owners)
+                    if self.private and self.private_owners is not None
+                    else None
+                ),
                 "archived": dt_to_str(self.archived),
                 "delivery_rejected": self.delivery_rejected,
                 "not_mine": self.not_mine,
@@ -2681,7 +2722,8 @@ class ParcelShell:
                 "home_events": [event.as_dict() for event in self.home_events],
                 "recipient_yes": self.recipient_yes,
                 "recipient_no": list(self.recipient_no),
-            }
+            },
+            keep=_KEEP_EMPTY,
         )
 
     @classmethod
@@ -2696,6 +2738,11 @@ class ParcelShell:
             origins=_tuple(data.get("origins")),
             status=ParcelStatus(data["status"]) if data.get("status") else None,
             private=bool(data.get("private", False)),
+            private_owners=(
+                _texts(data["private_owners"])
+                if data.get("private") and isinstance(data.get("private_owners"), list)
+                else None
+            ),
             archived=stored_dt(data.get("archived")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
             not_mine=data.get("not_mine") is True,

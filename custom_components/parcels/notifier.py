@@ -2485,6 +2485,11 @@ class Notifier:
         # merged into another is found by its origins. Kept in memory only.
         self._origins: dict[str, frozenset[str]] = {}
         self._titles: dict[str, str] = {}
+        # What each parcel a device holds a notification or an activity of
+        # was made of, as last seen (at the first look, as the engine
+        # started): one since merged into a private parcel is taken off by
+        # its survivor (see _async_take_off_private). Kept in memory only.
+        self._held_origins: dict[str, frozenset[str]] = {}
         # For the parcels that absorbed others today: the news each device
         # was told of them or of the parcels absorbed, which isn't news again,
         # until the device is up to date. The day they are for.
@@ -3020,6 +3025,7 @@ class Notifier:
         else:
             day = days.get(ctx.key)
             self._flipping = set()
+        self._note_held_origins(ctx)
         if day is not None:
             seen = parcels | {
                 parcel_id: parcel.snapshot()
@@ -3178,6 +3184,8 @@ class Notifier:
         """
         if self._merged_day != ctx.key:
             started = self._host.started_with() if self._merged_day is None else {}
+            for parcel_id, (origins, _state) in started.items():
+                self._held_origins.setdefault(parcel_id, origins)
             self._merged_day = ctx.key
             self._merged = {}
             self._absorbed = {}
@@ -3385,6 +3393,7 @@ class Notifier:
             return
         if day["clear"].get(device_id):
             await self._async_clear(ctx, day, device)
+        await self._async_take_off_private(ctx, day, device, parcels)
         await self._async_take_off_muted(ctx, day, device, parcels)
         pickups = self._device_returns(day, returns, device)
         if device.kind is DeviceKind.IPHONE:
@@ -3538,6 +3547,115 @@ class Notifier:
                 self._retry(ctx.now)
         if not pending:
             del day["clear"][device.device_id]
+
+    def _note_held_origins(self, ctx: _Context) -> None:
+        """Note what the parcels devices hold notifications of are made of now.
+
+        Those of today and yesterday, and the parcels their tags stand for
+        (see _tag_owner); a parcel gone keeps what it was made of.
+        """
+        stored = self._host.data.parcels
+        held: set[str] = set()
+        for key in (ctx.key, (ctx.today - timedelta(days=1)).isoformat()):
+            if (told := self._data["days"].get(key)) is None:
+                continue
+            for section in ("notified", "activities"):
+                for records in told[section].values():
+                    held.update(records)
+            for aliases in told["alias"].values():
+                held.update(aliases)
+                held.update(aliases.values())
+        for parcel_id in held:
+            if (parcel := stored.get(parcel_id)) is not None:
+                self._held_origins[parcel_id] = frozenset(parcel.origins)
+        for parcel_id in [key for key in self._held_origins if key not in held]:
+            del self._held_origins[parcel_id]
+
+    def _survivor(self, parcel_id: str, parcels: Mapping[str, Parcel]) -> Parcel | None:
+        """Return a parcel, or the one parcel it was merged into since.
+
+        The survivor holds the origins it was last seen with (see
+        _note_held_origins). None when it's gone with nowhere to go, or
+        when several parcels share its origins.
+        """
+        stored = self._host.data.parcels
+        if (parcel := parcels.get(parcel_id) or stored.get(parcel_id)) is not None:
+            return parcel
+        origins = self._held_origins.get(parcel_id)
+        if not origins:
+            return None
+        heirs = [p for p in stored.values() if not origins.isdisjoint(p.origins)]
+        return heirs[0] if len(heirs) == 1 else None
+
+    def may_show(self, service: str, parcel: Parcel) -> bool:
+        """Return True when the device of a notify service may show a parcel.
+
+        A private parcel's notifications are its owners' alone (#33). A
+        service of no device now keeps what it got: nothing reaches it.
+        """
+        if not parcel.private:
+            return True
+        devices = self._devices or self._discover_devices()
+        device = next((d for d in devices.values() if d.service == service), None)
+        return device is None or not device.persons.isdisjoint(parcel.state.owners)
+
+    async def _async_take_off_private(
+        self,
+        ctx: _Context,
+        day: dict[str, Any],
+        device: _Device,
+        parcels: dict[str, Parcel],
+    ) -> None:
+        """Take a private parcel's notifications off the devices of people who
+        aren't its owners (#33).
+
+        Once a parcel is private, marked or joined to a private parcel, what
+        a device of someone else was told of it today or yesterday goes,
+        once: its notification on iPads, Android phones and iPhones alike, by
+        its tag. So does what the device was told of a parcel merged into a
+        private one, whether its tag went to the survivor (see _handover) or
+        not, the survivor found by its origins (see _survivor). Its iPhone
+        activity ends as it leaves the board (see _async_live_device), and no
+        news of it comes to that device again. Made shared again, its news
+        comes back quietly, as after muting (see _async_notify_key).
+        """
+        yesterday = self._data["days"].get((ctx.today - timedelta(days=1)).isoformat())
+        iphone = device.kind is DeviceKind.IPHONE
+        for told in (day, yesterday):
+            if told is None:
+                continue
+            notified = told["notified"].get(device.device_id, {})
+            aliases = told["alias"].get(device.device_id, {})
+            records = [
+                (parcel_id, _tag_owner(told, device.device_id, parcel_id), True)
+                for parcel_id in notified
+            ] + [
+                (heir_id, owner, False)
+                for heir_id, owner in aliases.items()
+                if heir_id not in notified
+            ]
+            for parcel_id, owner, is_notified in records:
+                parcel = self._survivor(parcel_id, parcels)
+                if (
+                    parcel is None
+                    or not parcel.private
+                    or device.persons & set(parcel.state.owners)
+                ):
+                    continue
+                tag = _news_tag(owner) if iphone else _parcel_tag(owner)
+                result = await self._async_send(
+                    device.service, device.kind, _end_payload(tag)
+                )
+                if result is _Result.SENT:
+                    status = (
+                        notified.pop(parcel_id)
+                        if is_notified
+                        else parcel.state.status.value
+                    )
+                    aliases.pop(parcel_id, None)
+                    day["muted"].setdefault(device.device_id, {})[parcel.id] = status
+                elif result is _Result.FAILED:
+                    self._retry(ctx.now)
 
     async def _async_take_off_muted(
         self,

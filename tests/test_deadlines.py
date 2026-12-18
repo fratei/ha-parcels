@@ -35,6 +35,7 @@ from custom_components.parcels.deadlines import (
     STATE_KEY,
     DeadlineReminders,
 )
+from custom_components.parcels.dedup import update_parcel
 from custom_components.parcels.deliveries import DAY_UPCOMING, answer, answer_json
 from custom_components.parcels.feed import calendar_text
 from custom_components.parcels.interruptions import marked_time_sensitive
@@ -342,6 +343,31 @@ async def test_customs_notice_reminder_and_payment(world: World) -> None:
     await world.env.settle()
     for payloads in world.take():
         assert [payload["message"] for payload in payloads] == ["clear_notification"]
+
+
+async def test_a_parcel_made_private_takes_its_customs_notice_off_other_phones(
+    world: World,
+) -> None:
+    """Made private, a parcel's "Pay customs", which names its shop and the
+    amount, leaves the phones of people who aren't its owners, once (#33)."""
+    parcel = world.env.parcel(merchant="AliExpress", carrier="ctt", owners=(ALEX,))
+    await world.changed()
+    world.take()
+    hold(world, parcel, CustomsDue(payment=True, amount="6.75", currency="EUR"), at(10))
+    await world.goto(at(10))
+    await world.changed()
+    for payloads in world.take():
+        assert [payload["title"] for payload in payloads] == ["Pay customs"]
+
+    update_parcel(world.env.host.data, parcel.id, {"private": True}, at(10, 30))
+    await world.changed()
+    cleared = {
+        "message": "clear_notification",
+        "data": {"tag": tag(CUSTOMS_TAG, parcel)},
+    }
+    assert world.take() == [[], [], [cleared]]
+    await world.changed()
+    assert world.take() == NOTHING
 
 
 async def test_customs_without_a_payment_page_and_during_quiet_hours(

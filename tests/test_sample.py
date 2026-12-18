@@ -21,6 +21,7 @@ from custom_components.parcels.sample import (
     KIND_IMAGE,
     KIND_TRACKING,
     REASON_LEAK,
+    REASON_NOT_AS_SENT,
     REASON_NUMBER,
     Known,
     make_sample,
@@ -185,6 +186,81 @@ def test_a_leak_refuses_the_sample() -> None:
     assert sample.reason == REASON_LEAK
     assert sample.eml is None
     assert sample.sample_text == ""
+
+
+COUNTDOWN = (
+    "Que comece a contagem decrescente! Temos o seu envio 123456789011 de "
+    "Exemplostore.com para entregar nos próximos dias."
+)
+# What the mailbox shows of it: GLS's notice, with its estimated day.
+SHOWN = (
+    f"GLS\n{COUNTDOWN}\nData de entrega prevista: 18/12/2026\nRemetente: "
+    "Exemplostore.com\nPode acompanhar o seu envio no site da GLS a qualquer "
+    "momento, ou alterar a entrega com o FlexDeliveryService."
+)
+
+
+def _as_sent(html: str) -> bytes:
+    """GLS's countdown notice as its mailbox may give it as sent: an HTML part,
+    and the e-mail's body in a file Parcels doesn't read (#35)."""
+    message = EmailMessage()
+    message["From"] = "GLS PT Informa <noreply@gls-portugal.com>"
+    message["To"] = f"Alex Example <{ADDRESS}>"
+    message["Subject"] = COUNTDOWN
+    message["Date"] = "Wed, 16 Dec 2026 14:21:22 +0100"
+    message["Message-ID"] = "<abc123@gls-portugal.com>"
+    message.set_content(html, subtype="html")
+    message.add_attachment(
+        b"\x78\x9f\x3e\x22",
+        maintype="application",
+        subtype="ms-tnef",
+        filename="winmail.dat",
+    )
+    return message.as_bytes()
+
+
+def test_an_email_that_reads_no_text_as_sent_gets_no_sample() -> None:
+    """Its text as sent is empty while its mailbox shows GLS's notice: no
+    sample, but an outline of its parts, never what they hold (#35)."""
+    raw = _as_sent("")
+    for fetched in (SHOWN, None):
+        sample = make_sample(raw, (), KNOWN, LISBON, seed=1, fetched_text=fetched)
+        assert (sample.ok, sample.reason, sample.eml) == (
+            False,
+            REASON_NOT_AS_SENT,
+            None,
+        )
+        assert sample.original_text == ""
+        assert [(p["type"], p["bytes"], p["file"]) for p in sample.parts] == [
+            ("multipart/mixed", None, False),
+            ("text/html", 1, False),
+            ("application/ms-tnef", 4, True),
+        ]
+        assert "winmail" not in str(sample.parts)
+
+
+def test_an_email_that_reads_much_less_as_sent_gets_no_sample() -> None:
+    """Its text as sent is a fraction of what its mailbox shows (#35)."""
+    raw = _as_sent(f"<p>{COUNTDOWN}</p>")
+    less = make_sample(raw, (), KNOWN, LISBON, seed=1, fetched_text=SHOWN * 2)
+    assert (less.ok, less.reason) == (False, REASON_NOT_AS_SENT)
+    alike = make_sample(raw, (), KNOWN, LISBON, seed=1, fetched_text=COUNTDOWN)
+    assert alike.reason != REASON_NOT_AS_SENT
+
+
+def test_a_links_secret_is_made_up() -> None:
+    """GLS's Flex link "key", a token: made up even when only letters (#35)."""
+    message = _email(
+        BODY,
+        "<p>Olá Alex Example,</p><p>O seu objeto RR123456785PT está em trânsito.</p>"
+        '<p><a href="https://gls-group.eu/fdf?unitno=RR123456785PT&key=AbCdEfGh">'
+        "Alterar a entrega</a></p>",
+    )
+    sample = make_sample(message.as_bytes(), (), KNOWN, LISBON, seed=2)
+    assert sample.ok, sample.reason
+    assert sample.eml is not None
+    assert "AbCdEfGh" not in sample.eml.decode("ascii")
+    assert "key=" in sample.eml.decode("ascii")
 
 
 def test_a_number_without_a_made_up_twin_refuses_the_sample() -> None:

@@ -37,6 +37,7 @@ from custom_components.parcels.dedup import (
     mark_delivered,
     mark_not_mine,
     merge_parcels,
+    update_parcel,
 )
 from custom_components.parcels.doorstep import SETTLE_WAIT, Doorstep, ring_counts
 from custom_components.parcels.models import (
@@ -539,6 +540,29 @@ async def test_the_question_follows_muting_privacy_and_item_names(env: World) ->
         "Did the Secret Shop parcel arrive?",
     ]
     assert len(muted.home_events) == 1
+
+
+async def test_a_parcel_made_private_takes_its_question_off_other_phones(
+    env: World,
+) -> None:
+    """Made private, a parcel's doorbell question leaves the phones of people
+    who aren't its owners, once; its owner's keep it (#33)."""
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    pixel = env.phone("Sam Pixel", SAM, "android")
+    parcel = env.parcel(eta=on(), merchant="Leroy Merlin", carrier=None, owners=(SAM,))
+    await env.start_doorstep()
+    await env.goto(at(12))
+    await env.ring()
+    assert len(heard(ipad)) == len(heard(pixel)) == 1
+
+    update_parcel(env.host.data, parcel.id, {"private": True}, at(12, 5))
+    env.changed()
+    await env.settle()
+    assert heard(ipad) == [cleared(question_tag(parcel))]
+    assert heard(pixel) == []
+    env.changed()
+    await env.settle()
+    assert heard(ipad) == heard(pixel) == []
 
 
 async def test_quiet_hours_hold_the_question(env: World) -> None:

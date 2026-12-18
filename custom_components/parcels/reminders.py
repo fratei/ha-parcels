@@ -425,6 +425,10 @@ class NumberReminders:
                     due.append((parcel.id, anchor.id))
         for origin_id in done:
             await self._async_take_off(origin_id)
+        for origin_id, record in records.items():
+            parcel = index.get(origin_id)
+            if not record["cleared"] and parcel is not None and parcel.private:
+                await self._async_take_off_private(parcel, record)
         self._forget(now, index)
         if due:
             phones = notifier.phone_recipients()
@@ -484,6 +488,25 @@ class NumberReminders:
         for service, kind in record["devices"].items():
             await notifier.async_notify(service, _kind(kind), payload)
         record["cleared"] = True
+
+    async def _async_take_off_private(
+        self, parcel: Parcel, record: dict[str, Any]
+    ) -> None:
+        """Take a private parcel's reminder off the devices of people who aren't
+        its owners, as when it joined someone else's private parcel (#33)."""
+        notifier = self._notifier
+        if notifier is None:
+            return
+        payload = {
+            "message": CLEAR_NOTIFICATION,
+            "data": {"tag": f"{TAG_PREFIX}{record['token']}"},
+        }
+        devices: dict[str, str] = record["devices"]
+        for service, kind in list(devices.items()):
+            if not notifier.may_show(service, parcel) and await notifier.async_notify(
+                service, _kind(kind), payload
+            ):
+                del devices[service]
 
     def _forget(self, now: datetime, index: Mapping[str, Parcel]) -> None:
         """Forget reminders taken off for parcels that are gone, and old ones."""

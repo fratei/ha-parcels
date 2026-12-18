@@ -157,10 +157,32 @@ def test_is_shop_domain(domain: str, expected: bool) -> None:
     assert is_shop_domain(domain) is expected
 
 
-@pytest.mark.parametrize("domain", ["gls-portugal.pt", "gls-portugal.com"])
-def test_gls_portugal_s_domains_are_gls(domain: str) -> None:
-    """Both domains GLS Portugal sends from are GLS's, for its reader and
-    its tracking links (#32)."""
+@pytest.mark.parametrize(
+    "domain",
+    [
+        "gls-portugal.pt",
+        "gls-portugal.com",
+        "gls-spain.com",
+        "comunicaciones.gls-spain.com",
+        "mail.gls-spain.es",
+        "gls-france.com",
+        "gls-netherlands.com",
+        "gls.nl",
+    ],
+)
+def test_gls_s_domains_are_gls(domain: str) -> None:
+    """The domains GLS's countries list as theirs are GLS's, for its reader
+    and its tracking links (#32, #35)."""
     info = lookup(f"noreply.{domain}")
     assert info is not None
     assert (info.kind, info.carrier, info.parser) == ("carrier", "gls", "gls")
+
+
+@pytest.mark.parametrize(
+    "domain",
+    ["gls-belgium.com", "gls-spain-com.example", "glsnl.com", "gls.nl.example"],
+)
+def test_lookalikes_of_gls_aren_t_gls(domain: str) -> None:
+    """Unverified or lookalike domains aren't GLS's (#35)."""
+    info = lookup(domain)
+    assert info is None or info.carrier != "gls"

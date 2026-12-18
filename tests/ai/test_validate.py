@@ -1141,20 +1141,41 @@ def test_order_the_detector_also_finds_stays_an_order() -> None:
 
 
 @pytest.mark.parametrize(
-    ("number", "carrier", "text"),
+    ("number", "carrier", "text", "sender"),
     [
-        (S10, "ctt", f"A sua encomenda foi entregue aos CTT. Encomenda {S10}."),
-        (UPS_NUMBER, "ups", f"Your parcel {UPS_NUMBER} has shipped with UPS."),
+        (
+            S10,
+            "ctt",
+            f"A sua encomenda foi entregue aos CTT. Encomenda {S10}.",
+            "encomendas@loja-exemplo.pt",
+        ),
+        (
+            UPS_NUMBER,
+            "ups",
+            f"Your parcel {UPS_NUMBER} has shipped with UPS.",
+            "orders@shop.example",
+        ),
+        # GLS's 12-digit parcel number, with its check digit, from GLS (#35).
+        (
+            "123456789011",
+            "gls",
+            "Que comece a contagem decrescente! Temos o seu envio 123456789011 "
+            "de Loja Exemplo para entregar nos próximos dias. GLS",
+            "noreply@gls-portugal.com",
+        ),
     ],
-    ids=["ctt-s10", "ups"],
+    ids=["ctt-s10", "ups", "gls-12"],
 )
 def test_order_in_the_named_carrier_s_format_is_the_tracking_number(
-    number: str, carrier: str, text: str
+    number: str, carrier: str, text: str, sender: str
 ) -> None:
     """A model order with the named carrier's check digit is the parcel's
-    tracking number, whoever sent the e-mail (#32)."""
+    tracking number, whoever sent the e-mail (#32); GLS's 12-digit one only
+    in GLS's own e-mails (#35)."""
     result = checked(
-        answer(kind="shipped", carrier=carrier, order_numbers=[number]), text
+        answer(kind="shipped", carrier=carrier, order_numbers=[number]),
+        text,
+        sender=sender,
     )
     assert result.order_numbers == ()
     assert result.shipments[0].tracking_number == number
@@ -1166,14 +1187,27 @@ def test_order_in_the_named_carrier_s_format_is_the_tracking_number(
 @pytest.mark.parametrize(
     ("number", "carrier", "text"),
     [
-        # GLS's numbers have no check digit.
+        # GLS's 11-digit numbers have no check digit.
         (GLS_NUMBER, "gls", f"Enviado com GLS. Encomenda {GLS_NUMBER}."),
+        # A 12-digit number whose GLS check digit is wrong.
+        ("123456789012", "gls", "Enviado com GLS. Encomenda 123456789012."),
+        # A shop's order number passes GLS's check digit one time in 10: a
+        # shop's e-mail naming GLS keeps it as the order (#35).
+        ("400012345677", "gls", "A sua encomenda 400012345677 foi enviada pela GLS."),
+        ("400012345677", "gls", "Referência 400012345677 · Transportadora: GLS"),
         # DHL Express's check digit passes one number in 7.
         ("1234567891", "dhl", "Shipped with DHL Express: order 1234567891."),
         # The e-mail itself calls it the order number.
         (S10, "ctt", f"Enviado com CTT.\nNúmero da encomenda: {S10}"),
     ],
-    ids=["gls", "dhl-express", "labelled"],
+    ids=[
+        "gls-11",
+        "gls-12-wrong",
+        "gls-12-shop",
+        "gls-12-shop-reference",
+        "dhl-express",
+        "labelled",
+    ],
 )
 def test_order_without_a_check_digit_that_proves_it_stays_an_order(
     number: str, carrier: str, text: str

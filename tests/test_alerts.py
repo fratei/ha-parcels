@@ -22,6 +22,7 @@ from custom_components.parcels.const import (
     MailKind,
     ParcelStatus,
 )
+from custom_components.parcels.dedup import update_parcel
 from custom_components.parcels.models import Parcel, ParcelEvent, Source
 from custom_components.parcels.notifier import Notifier, sounds
 from custom_components.parcels.workdays import WorkingDays
@@ -254,6 +255,30 @@ async def test_private_parcel_alerts_its_owners_only(world: World) -> None:
         [alert(world, parcel, "Parcel late", message, "android")],
         [],
     ]
+
+
+async def test_a_parcel_made_private_takes_its_alert_off_other_phones(
+    world: World,
+) -> None:
+    """Made private, a late parcel's alert leaves the phones of people who
+    aren't its owners, once; its owner's keep it (#33)."""
+    parcel = world.env.parcel(
+        eta=on(YESTERDAY), when=at(9, day=YESTERDAY), owners=(ALEX,)
+    )
+    await world.changed()
+    await world.env.goto(at(8))
+    message = "Amazon was expected yesterday and hasn't arrived."
+    assert world.take() == [
+        [alert(world, parcel, "Parcel late", message)],
+        [alert(world, parcel, "Parcel late", message, "android")],
+        [alert(world, parcel, "Parcel late", message)],
+    ]
+
+    update_parcel(world.env.host.data, parcel.id, {"private": True}, at(8, 30))
+    await world.changed()
+    assert world.take() == [[], [], [taken_off(world, parcel)]]
+    await world.changed()
+    assert world.take() == NOTHING
 
 
 async def test_delay_notice_alert(world: World) -> None:

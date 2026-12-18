@@ -413,6 +413,8 @@ class AttentionAlerts:
         for parcel_id, record in list(records.items()):
             if not record["cleared"] and parcel_id not in current:
                 await self._async_take_off(parcel_id)
+            elif not record["cleared"] and (parcel := parcels.get(parcel_id)):
+                await self._async_take_off_private(parcel, record)
         self._forget(now, parcels)
         notifier = self._notifier
         if notifier is None or not self.enabled:
@@ -555,6 +557,25 @@ class AttentionAlerts:
             for service, kind in record["devices"].items():
                 await notifier.async_notify(service, _kind(kind), payload)
         record["cleared"] = True
+
+    async def _async_take_off_private(
+        self, parcel: Parcel, record: dict[str, Any]
+    ) -> None:
+        """Take a private parcel's alert off the devices of people who aren't
+        its owners, once (#33)."""
+        notifier = self._notifier
+        if notifier is None or not parcel.private:
+            return
+        payload = {
+            "message": CLEAR_NOTIFICATION,
+            "data": {"tag": f"{TAG_PREFIX}{record['token']}"},
+        }
+        devices: dict[str, str] = record["devices"]
+        for service, kind in list(devices.items()):
+            if not notifier.may_show(service, parcel) and await notifier.async_notify(
+                service, _kind(kind), payload
+            ):
+                del devices[service]
 
     def _forget(self, now: datetime, parcels: Mapping[str, Parcel]) -> None:
         """Forget the alerts of parcels that are gone, and old ones taken off."""

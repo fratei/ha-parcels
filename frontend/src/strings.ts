@@ -238,6 +238,15 @@ export const STRINGS = {
     "The sample reads the same as the e-mail, and none of the values Parcels found in it is " +
     "left.",
   testSampleRefused: "Couldn't make a safe sample of this e-mail.",
+  testSampleParts: "How it was sent, part by part:",
+  testSamplePartBytes: "{type}, {bytes} bytes",
+  testSamplePartByte: "{type}, 1 byte",
+  testSamplePartFile: "a file",
+  testReadText: "The text Parcels read",
+  testReadTextHint:
+    "What Parcels' readers get of this e-mail, with codes and the secrets of links hidden. " +
+    "Shown to administrators only; nothing is kept.",
+  testReadTextEmpty: "Parcels read no text in this e-mail.",
   testSampleOriginal: "This e-mail",
   testSampleCopy: "The sample",
   testSampleReplaced: "Replaced",
@@ -837,6 +846,7 @@ export const STRINGS = {
 
   addTitle: "Add parcel",
   addSubmit: "Add",
+  addAlreadyTracked: "This number is already tracked; it stays as it is.",
   trackingRequired: "Enter a tracking number.",
   trackingInvalid: "Enter a tracking number of 5 to 40 letters and digits, with at least one digit.",
 
@@ -1067,6 +1077,14 @@ export const SAMPLE_REFUSALS: Readonly<Record<string, string>> = {
   different_reading: "The sample didn't read the same as the e-mail.",
   number: "One of its numbers couldn't be replaced by a made-up one of the same format.",
   unreadable: "Parcels couldn't read the sample back.",
+  unreadable_as_sent:
+    "Parcels can't read this e-mail as it was sent: its text there is empty, or much " +
+    "shorter than in your mailbox.",
+};
+
+/** Why there's no sample of an .eml file: it has no mailbox copy to compare with. */
+export const SAMPLE_REFUSALS_FILE: Readonly<Record<string, string>> = {
+  unreadable_as_sent: "Parcels can't read this e-mail as it was sent: its text as sent is empty.",
 };
 
 export const MERGE_REASON_LABELS: Readonly<Record<string, string>> = {

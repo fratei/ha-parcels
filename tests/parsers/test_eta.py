@@ -1058,6 +1058,13 @@ def _june(day: int, month: int = 6) -> date:
         ("Délai de retrait : 25/06/2026", "fr", _june(25)),
         ("Il pacco resterà in giacenza fino al 29 giugno.", "it", _june(29)),
         ("Termine per il ritiro: 26/06/2026", "it", _june(26)),
+        # GLS Italy's (#35, research-071-gls).
+        (
+            "La tua spedizione GLS 12345678901 è pronta per il ritiro presso il "
+            "Parcel Shop fino al giorno 26/06/2026 compreso.",
+            "it",
+            _june(26),
+        ),
         ("Je pakket ligt tot 25 juni klaar om op te halen.", "nl", _june(25)),
         ("Uiterste ophaaldatum: 25-06-2026", "nl", _june(25)),
         (

@@ -578,6 +578,32 @@ _SPAN_RE = re.compile(
     rf"(?:(?P<bd>{_BUSINESS_UNITS})|(?P<cd>{_CALENDAR_UNITS}))(?![a-z])"
 )
 
+
+# A number of hours led by "within" or "in", folded: "in 24 hours", "en 24-48
+# horas", "innerhalb von 24 Stunden", "sous 48 h", "entro 24 ore", "binnen 24
+# uur". Not a clock: "à 08h42", "em 08h00".
+_HOURS_SPAN_RE = re.compile(
+    rf"(?<![a-z0-9])(?:{_alternation((*_WITHIN_WORDS, *_IN_WORDS))})\s+"
+    r"\d{1,3}(?:(?:\s*[-~]\s*|\s+(?:a|to|or|ou|o|e|y|et|bis|und|oder|tot|en|of|al)\s+)"
+    r"\d{1,3})?\s*(?:horas?|hours?|hrs?|stunden|stunde|std|heures?|ore|ora|uur|uren|h)"
+    r"(?![a-z0-9:])"
+)
+
+
+def says_duration(folded: str) -> bool:
+    """Return True when folded text gives a time to come in days or hours.
+
+    A number of days or hours led by "within" or "in": "within 2 days", "in
+    4-5 business days", "em 2 a 3 dias úteis", "innerhalb von 2 Tagen",
+    "sous 2 jours", "entro 2 giorni", "binnen 2 werkdagen", "en 24-48 horas",
+    "in 24 hours", "sous 48 h". Not a bare one, as "2 days ago".
+    """
+    return _HOURS_SPAN_RE.search(folded) is not None or any(
+        match.group("within") is not None or match.group("inside") is not None
+        for match in _SPAN_RE.finditer(folded)
+    )
+
+
 _RANGE_SEP_RE = re.compile(
     rf"\s*(?:[-~]|(?<![a-z])(?:{_SEP_WORDS})(?![a-z]))\s*(?:{_ARTICLES}\s+)?"
 )
@@ -1546,8 +1572,11 @@ _PERIOD_WORDS = (
     "gedurende",
     "binnen een termijn van",
 )
+# "fino al giorno 23/12 compreso": GLS Italy's last day to collect
+# (research-071-gls, 6).
 _LIMIT_FILLERS = (
-    r"(?:the|o|a|ao|dia|el|la|le|il|lo|al|del|zum|zur|den|dem|de|het|on|op|am|em)"
+    r"(?:the|o|a|ao|dia|giorno|el|la|le|il|lo|al|del|zum|zur|den|dem|de|het|on|op"
+    r"|am|em)"
 )
 # Next to these, a date is when the order was placed or sent. Stems match
 # the start of a word, words the whole word.

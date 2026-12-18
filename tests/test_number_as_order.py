@@ -6,20 +6,18 @@ carrier's tracking number as an order number. Made-up shops and numbers.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 import dataclasses
 from datetime import date
 import itertools
-from types import SimpleNamespace
 
 import pytest
 
 from custom_components.parcels.const import MailKind
 from custom_components.parcels.dedup import (
+    AI_ORDER_REPAIR_KEY,
     NUMBER_REPAIR_KEY,
     REASON_SAME_NUMBER,
     Contribution,
-    MergeSuggestion,
     apply_contribution,
     join_keys,
     reconcile,
@@ -27,14 +25,23 @@ from custom_components.parcels.dedup import (
     split_parcel,
     tracking_format,
 )
-from custom_components.parcels.models import ParcelsData, Source
+from custom_components.parcels.models import (
+    ParcelsData,
+    ReviewItem,
+    Source,
+    Suggestion,
+)
 from custom_components.parcels.parsers.base import Eta
-from custom_components.parcels.views import Viewer, suggestion_json
+from custom_components.parcels.views import Viewer
 
 from .factories import T0, at, contribution
 
 GLS_NUMBER = "12345678901"
 OTHER_GLS_NUMBER = "10987654321"
+# GLS's 12-digit numbers: the first with its check digit, the second without.
+GLS_12 = "123456789011"
+GLS_12_UNCHECKED = "123456789012"
+OTHER_GLS_12 = "109876543211"
 SHOP_ORDER = "EX-1001"
 CTT_NUMBER = "RR123456785PT"
 # No carrier's format: only the user can tell it's the same parcel.
@@ -472,31 +479,24 @@ def alexs_gls_news(hours: float = 72) -> Contribution:
     )
 
 
-def check_private_apart(
-    data: ParcelsData, suggestions: Iterable[MergeSuggestion]
-) -> None:
-    """Two parcels, and a suggestion only Sam sees: Alex learns nothing."""
-    assert origin_sets(data) == {
-        frozenset({"msg:gift#0"}),
-        frozenset({"msg:alexgls#0"}),
-    }
-    gift = next(p for p in data.parcels.values() if "msg:gift#0" in p.origins)
-    assert gift.private
-    engine = SimpleNamespace(data=data)
-    (item,) = [s for s in suggestions if s.reason == REASON_SAME_NUMBER]
-    sam = Viewer(is_admin=False, persons=frozenset({SAM}))
-    alex = Viewer(is_admin=True, persons=frozenset({ALEX}))
-    assert suggestion_json(engine, item, sam) is not None  # type: ignore[arg-type]
-    assert suggestion_json(engine, item, alex) is None  # type: ignore[arg-type]
+def check_private_joined(data: ParcelsData) -> None:
+    """One parcel, still Sam's alone: Alex sees "Private parcel" (#33)."""
+    (parcel,) = data.parcels.values()
+    assert set(parcel.origins) == {"msg:gift#0", "msg:alexgls#0"}
+    assert parcel.private
+    assert parcel.state.owners == (SAM,)
+    assert parcel.state.tracking_number == GLS_NUMBER
+    assert Viewer(is_admin=False, persons=frozenset({SAM})).can_see(parcel)
+    assert not Viewer(is_admin=True, persons=frozenset({ALEX})).can_see(parcel)
 
 
 @pytest.mark.parametrize("private_first", [True, False])
-def test_a_private_parcel_isnt_joined_to_someone_elses_email(
+def test_a_private_parcel_joins_someone_elses_email_without_them(
     private_first: bool,
 ) -> None:
     """Sam's private parcel gives the number of a GLS e-mail in Alex's mailbox
-    as its order: joined, Alex would see it. Only Sam may join them, from a
-    suggestion only Sam sees, in either order of arrival."""
+    as its order: they're one parcel, in either order of arrival, and Alex's
+    e-mail doesn't make Alex one of its people (#33)."""
     data = ParcelsData()
     items = (
         (sams_private_order(), alexs_gls_news())
@@ -506,18 +506,19 @@ def test_a_private_parcel_isnt_joined_to_someone_elses_email(
     for item in items:
         apply_contribution(data, item, at(hours=72))
 
-    check_private_apart(data, reconcile(data, at(hours=73)).suggestions)
+    check_private_joined(data)
+    assert not reconcile(data, at(hours=73)).suggestions
 
 
-def test_the_repair_doesnt_join_a_private_parcel_to_someone_elses_email() -> None:
-    """Version 8's repair leaves them apart too, and the next reconcile asks Sam."""
+def test_the_repair_joins_a_private_parcel_without_someone_elses_people() -> None:
+    """Version 8's repair joins them too, Sam's alone (#33)."""
     data = ParcelsData()
     made_apart(data, sams_private_order(), alexs_gls_news())
 
     repair_store(data, at(hours=73), since=7)
 
-    assert data.engine[NUMBER_REPAIR_KEY] == {"parcels": 0}
-    check_private_apart(data, reconcile(data, at(hours=74)).suggestions)
+    assert data.engine[NUMBER_REPAIR_KEY] == {"parcels": 1}
+    check_private_joined(data)
 
 
 def test_a_private_parcel_joins_its_owners_email() -> None:
@@ -534,3 +535,147 @@ def test_a_private_parcel_joins_its_owners_email() -> None:
     (parcel,) = data.parcels.values()
     assert parcel.private
     assert parcel.state.tracking_number == GLS_NUMBER
+
+
+# -- Repair 9: the AI's GLS orders that are tracking numbers (#35) -------------
+
+
+def test_the_repair_makes_the_ai_s_checked_order_the_tracking_number() -> None:
+    """Version 9's repair: the local AI gave GLS's 12-digit number, check digit
+    right, as an order: it becomes the tracking number, with GLS's link,
+    once, and counts for the diagnostics (#35)."""
+    data = ParcelsData()
+    (parcel_id,) = made_apart(data, carrier_news(orders=(GLS_12,)))
+
+    repair_store(data, at(hours=73), since=8)
+
+    parcel = data.parcels[parcel_id]
+    ((origin),) = parcel.origins.values()
+    assert (origin.tracking_number, origin.order_numbers) == (GLS_12, ())
+    assert (parcel.state.tracking_number, parcel.state.carrier) == (GLS_12, "gls")
+    assert parcel.state.tracking_url == f"https://gls-group.com/track/{GLS_12}"
+    counts = {"parcels": 1, "answers": 0, "joined": 0}
+    assert data.engine[AI_ORDER_REPAIR_KEY] == counts
+    repair_store(data, at(hours=74), since=8)
+    assert data.engine[AI_ORDER_REPAIR_KEY] == {"parcels": 0, "answers": 0, "joined": 0}
+    assert origin.tracking_number == GLS_12
+
+
+@pytest.mark.parametrize(
+    "news",
+    [
+        {"orders": (GLS_NUMBER,)},
+        {"orders": (GLS_12_UNCHECKED,)},
+        {"orders": (GLS_12,), "carrier": None},
+        {"orders": (GLS_12,), "source": Source.PARSER},
+        {"orders": (GLS_12, OTHER_GLS_12)},
+        {"orders": (GLS_12,), "number": OTHER_GLS_NUMBER},
+    ],
+    ids=["11-digits", "unchecked", "no-carrier", "parser", "two", "own-number"],
+)
+def test_the_repair_leaves_other_orders(news: dict[str, object]) -> None:
+    """Only the local AI's, with its carrier, the one checked order of a
+    reading without a tracking number of its own (#35)."""
+    data = ParcelsData()
+    (parcel_id,) = made_apart(data, carrier_news(**news))
+    before = data.parcels[parcel_id].as_dict()
+
+    repair_store(data, at(hours=73), since=8)
+
+    assert data.parcels[parcel_id].as_dict() == before
+    assert data.engine[AI_ORDER_REPAIR_KEY]["parcels"] == 0
+
+
+@pytest.mark.parametrize("source", [Source.PARSER, Source.AI])
+def test_the_repair_joins_what_has_or_gives_the_number(source: Source) -> None:
+    """Now the number is the tracking number, the one other parcel that gives
+    it as an order joins, as #32 joins them (#35). The shop's e-mail keeps
+    it as its order, whether a parser or the local AI read it: GLS's check
+    digit counts only in GLS's own e-mails."""
+    data = ParcelsData()
+    news, shop = made_apart(
+        data,
+        carrier_news(orders=(GLS_12,), hours=0),
+        shop_shipped(number=None, orders=(GLS_12,), time=at(hours=1), source=source),
+    )
+
+    repair_store(data, at(hours=73), since=8)
+
+    assert list(data.parcels) == [news]
+    assert data.parcels[news].state.tracking_number == GLS_12
+    counts = {"parcels": 1, "answers": 0, "joined": 1}
+    assert data.engine[AI_ORDER_REPAIR_KEY] == counts
+    assert shop not in data.parcels
+    assert data.parcels[news].origins["msg:shop#0"].order_numbers == (GLS_12,)
+
+
+def test_the_repair_leaves_a_shop_s_order_that_passes_gls_check_digit() -> None:
+    """A shop's order number passes GLS's check digit one time in 10: the
+    local AI's reading of the shop's own e-mail, naming GLS, keeps it as
+    its order, labelled or not, and the answers waiting too (#35)."""
+    data = ParcelsData()
+    (parcel_id,) = made_apart(
+        data, shop_shipped(number=None, orders=("400012345677",), time=at(hours=1))
+    )
+    before = data.parcels[parcel_id].as_dict()
+    data.review["r1"] = ReviewItem(
+        id="r1",
+        created=T0,
+        message="m-r1",
+        received=T0,
+        sender="Exemplo Store <encomendas@exemplostore.com>",
+        sender_domain="exemplostore.com",
+        subject="A sua encomenda foi enviada",
+        mailbox="entry",
+        owner="person.one",
+        reason="ai_suggestion",
+        authenticated=True,
+        source=Source.AI,
+        suggestion=Suggestion(
+            kind=MailKind.SHIPPED, carrier="gls", order_numbers=("400012345677",)
+        ),
+    )
+
+    repair_store(data, at(hours=73), since=8)
+
+    assert data.parcels[parcel_id].as_dict() == before
+    assert data.review["r1"].suggestion.order_numbers == ("400012345677",)
+    assert data.review["r1"].suggestion.tracking_numbers == ()
+    assert data.engine[AI_ORDER_REPAIR_KEY] == {
+        "parcels": 0,
+        "answers": 0,
+        "joined": 0,
+    }
+
+
+def test_the_repair_fixes_an_answer_waiting_in_needs_review() -> None:
+    """An AI answer waiting in "Needs review" gives the number as its
+    tracking number when accepted (#35)."""
+    data = ParcelsData()
+    data.review["r1"] = ReviewItem(
+        id="r1",
+        created=T0,
+        message="m-r1",
+        received=T0,
+        sender="GLS PT Informa <noreply@gls-portugal.com>",
+        sender_domain="gls-portugal.com",
+        subject="Que comece a contagem decrescente!",
+        mailbox="entry",
+        owner="person.one",
+        reason="ai_suggestion",
+        authenticated=True,
+        source=Source.AI,
+        suggestion=Suggestion(
+            kind=MailKind.IN_TRANSIT, carrier="gls", order_numbers=(GLS_12, SHOP_ORDER)
+        ),
+    )
+
+    repair_store(data, at(hours=1), since=8)
+
+    suggestion = data.review["r1"].suggestion
+    assert suggestion is not None
+    assert (suggestion.tracking_numbers, suggestion.order_numbers) == (
+        (GLS_12,),
+        (SHOP_ORDER,),
+    )
+    assert data.engine[AI_ORDER_REPAIR_KEY] == {"parcels": 0, "answers": 1, "joined": 0}

@@ -16,6 +16,7 @@ from custom_components.parcels.parsers.tracking import (
     correos_express_number,
     detect_carrier,
     find_tracking_numbers,
+    gls_check_digit_ok,
     is_s10,
     normalize_tracking_number,
     numbers_from_url,
@@ -107,6 +108,23 @@ def test_other_check_digits() -> None:
     assert check_digit_ok("RR123456785PT")
     assert check_digit_ok(UPS)
     assert not check_digit_ok("ABCDEF12345")
+
+
+def test_gls_twelve_digit_check_digit() -> None:
+    """GLS's 12-digit parcel number has a check digit: the first 11 digits
+    weighted 3, 1 from the right, then (-sum - 1) mod 10 (#35). It counts
+    only with GLS named, and only as evidence: a 12-digit number that fails
+    it is still GLS's, and the 11-digit number has none."""
+    assert gls_check_digit_ok("123456789011")
+    assert validate_tracking_number("123456789011", "gls")
+    assert check_digit_ok("123456789011", "gls")
+    assert not check_digit_ok("123456789011")
+    assert not gls_check_digit_ok("123456789012")
+    assert not check_digit_ok("123456789012", "gls")
+    assert validate_tracking_number("123456789012", "gls")
+    assert validate_tracking_number("12345678901", "gls")
+    assert not check_digit_ok("12345678901", "gls")
+    assert validate_tracking_number("12345678901234", "gls")
 
 
 def _wide(number: str) -> str:

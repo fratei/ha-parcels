@@ -41,6 +41,7 @@ import {
   RECIPIENT_OUTCOMES,
   REPLACED_LABELS,
   SAMPLE_REFUSALS,
+  SAMPLE_REFUSALS_FILE,
   STRINGS,
   fmt,
 } from "./strings.ts";
@@ -125,6 +126,8 @@ export interface TestEmail {
   subject: string;
   sender: string;
   received: string | null;
+  /** The text Parcels read, codes and links' secrets hidden; null from an older version. */
+  text: string | null;
   reading: TestReading;
   why: { sender: TestSender; notes: string[] };
   would: TestWould;
@@ -138,6 +141,15 @@ export interface ReplacedKind {
   formats: { before: string; after: string }[];
 }
 
+/** One part of an e-mail as it was sent: never what it holds, nor a file's name. */
+export interface SentPart {
+  type: string;
+  bytes: number | null;
+  encoding: string | null;
+  charset: string | null;
+  file: boolean;
+}
+
 export interface EmailSample {
   ok: boolean;
   reason: string | null;
@@ -145,6 +157,8 @@ export interface EmailSample {
   originalText: string;
   sampleText: string;
   replaced: ReplacedKind[];
+  /** How the e-mail was sent, when Parcels can't read it so. */
+  parts: SentPart[];
 }
 
 type Json = Record<string, unknown>;
@@ -285,6 +299,7 @@ export function normalizeTestEmail(value: unknown): TestEmail | null {
     subject: typeof data.subject === "string" ? data.subject : "",
     sender: typeof data.sender === "string" ? data.sender : "",
     received: text(data.received),
+    text: typeof data.text === "string" ? data.text : null,
     reading,
     why: {
       sender: {
@@ -336,7 +351,37 @@ export function normalizeSample(value: unknown): EmailSample | null {
           ]
         : [],
     ),
+    parts: records(data.parts)
+      .slice(0, 40)
+      .flatMap((part) =>
+        typeof part.type === "string"
+          ? [
+              {
+                type: part.type,
+                bytes: typeof part.bytes === "number" ? part.bytes : null,
+                encoding: text(part.encoding),
+                charset: text(part.charset),
+                file: part.file === true,
+              },
+            ]
+          : [],
+      ),
   };
+}
+
+/** One part of an e-mail as sent: "text/html, 0 bytes, quoted-printable, utf-8". */
+export function partText(part: SentPart): string {
+  const pieces = [
+    part.bytes === null
+      ? part.type
+      : part.bytes === 1
+        ? fmt(STRINGS.testSamplePartByte, { type: part.type })
+        : fmt(STRINGS.testSamplePartBytes, { type: part.type, bytes: part.bytes }),
+    part.encoding,
+    part.charset,
+    part.file ? STRINGS.testSamplePartFile : null,
+  ];
+  return pieces.filter((piece): piece is string => Boolean(piece)).join(", ");
 }
 
 /** Who read the e-mail: a carrier's or a shop's reader, the local AI, or none. */
@@ -447,9 +492,13 @@ export function replacedText(entry: ReplacedKind): string {
   return formats.length ? `${line} (${formats.join(", ")})` : line;
 }
 
-/** Why there's no sample. */
-export function refusalText(reason: string | null): string {
-  const why = reason && Object.hasOwn(SAMPLE_REFUSALS, reason) ? SAMPLE_REFUSALS[reason] : null;
+/** Why there's no sample, of an e-mail from a mailbox or of an .eml file. */
+export function refusalText(reason: string | null, source: "mailbox" | "file" = "mailbox"): string {
+  const reasons =
+    source === "file" && reason && Object.hasOwn(SAMPLE_REFUSALS_FILE, reason)
+      ? SAMPLE_REFUSALS_FILE
+      : SAMPLE_REFUSALS;
+  const why = reason && Object.hasOwn(reasons, reason) ? reasons[reason] : null;
   return why ? `${STRINGS.testSampleRefused} ${why}` : STRINGS.testSampleRefused;
 }
 
@@ -565,6 +614,12 @@ export class ParcelsTestEmailDialog extends ParcelsDialogBase {
       }
       .row-actions {
         margin-top: 8px;
+      }
+      .read-text {
+        margin-top: 8px;
+      }
+      .read-text summary {
+        cursor: pointer;
       }
     `,
   ];
@@ -831,6 +886,21 @@ export class ParcelsTestEmailDialog extends ParcelsDialogBase {
       <section aria-labelledby="test-reading-title">
         <h3 class="section-title" id="test-reading-title">${STRINGS.testReadingTitle}</h3>
         ${this._renderReading(test.reading, "parcels")}
+        ${test.text === null
+          ? nothing
+          : html`<details class="read-text" data-read-text>
+              <summary>${STRINGS.testReadText}</summary>
+              <p class="hint">${STRINGS.testReadTextHint}</p>
+              ${test.text
+                ? html`<div
+                    class="mail-text"
+                    role="region"
+                    tabindex="0"
+                    aria-label=${STRINGS.testReadText}
+                    data-text
+                  >${test.text}</div>`
+                : html`<p class="hint" data-text-empty>${STRINGS.testReadTextEmpty}</p>`}
+            </details>`}
       </section>
       <section aria-labelledby="test-why-title">
         <h3 class="section-title" id="test-why-title">${STRINGS.testWhyTitle}</h3>
@@ -992,6 +1062,12 @@ export class ParcelsTestEmailDialog extends ParcelsDialogBase {
         </button>
       </div>
       <p class="hint status" role="status" data-sample-status>${this._sampleStatus()}</p>
+      ${sample && !sample.ok && sample.parts.length
+        ? html`<p class="sub-title" id="test-parts-title">${STRINGS.testSampleParts}</p>
+            <ul class="lines" aria-labelledby="test-parts-title" data-parts>
+              ${sample.parts.map((part) => html`<li>${partText(part)}</li>`)}
+            </ul>`
+        : nothing}
       ${sample?.ok && sample.file ? this._renderReview(sample, sample.file) : nothing}
     </section>`;
   }
@@ -1007,7 +1083,9 @@ export class ParcelsTestEmailDialog extends ParcelsDialogBase {
     if (!sample) {
       return "";
     }
-    return sample.ok ? STRINGS.testSampleSame : refusalText(sample.reason);
+    return sample.ok
+      ? STRINGS.testSampleSame
+      : refusalText(sample.reason, this._test?.source ?? "mailbox");
   }
 
   /** The original and the sample side by side, with what was replaced, before the download. */

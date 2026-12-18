@@ -171,17 +171,27 @@ KNOWN_SENDERS: dict[str, SenderInfo] = {
         "dpd",
         "dpd",
     ),
-    # GLS Portugal sends from both its domains (TEXT:
-    # https://gls-group.com/PT/en/gls-informs/security-advice/).
+    # GLS's countries send from the domains their security pages list (TEXT):
+    # PT https://gls-group.com/PT/en/gls-informs/security-advice/, ES
+    # https://gls-group.com/ES/es/gls-informa/consejos-de-seguridad/ (also
+    # comunicaciones.gls-spain.com and mail.gls-spain.es), FR
+    # https://gls-group.com/FR/fr/actualites/conseil-securite/, IT
+    # https://gls-group.com/IT/it/gls-informa/sicurezza/, NL
+    # https://gls-group.com/NL/en/about-us/gls-up-to-date/security/fake-websites/phishing-emails/
+    # (research-071-gls).
     **_entries(
         (
             "gls-group.eu",
             "gls-group.com",
             "gls-portugal.pt",
             "gls-portugal.com",
-            "gls-spain.es",  # unverified
-            "gls-pakete.de",
+            "gls-spain.es",
+            "gls-spain.com",
+            "gls-france.com",
             "gls-italy.com",
+            "gls-netherlands.com",
+            "gls.nl",
+            "gls-pakete.de",  # unverified as a sender: GLS Germany's website
         ),
         "GLS",
         "carrier",

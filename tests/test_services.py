@@ -1266,7 +1266,10 @@ async def test_split(hass: HomeAssistant, engine: ParcelsEngine) -> None:
 async def test_split_shared_number(hass: HomeAssistant, engine: ParcelsEngine) -> None:
     """Origins with the same number stay together."""
     parcel_id = await add(hass, CTT_NUMBER)
-    assert await add(hass, CTT_NUMBER) == parcel_id
+    now = dt_util.utcnow()
+    email = contribution("msg:ctt#0", carrier="ctt", number=CTT_NUMBER)
+    assert apply_contribution(engine.data, email, now).parcel_id == parcel_id
+    engine.async_changed()
     _, second = engine.data.parcels[parcel_id].origins
 
     await refused(
@@ -1317,7 +1320,11 @@ async def test_split_shared_shipment(
 async def test_undo_merge(hass: HomeAssistant, engine: ParcelsEngine) -> None:
     """An automatic merge can be undone once."""
     parcel_id = await add(hass, LOOSE_NUMBER, carrier="dhl")
-    assert await add(hass, LOOSE_NUMBER, carrier="gls") == parcel_id
+    email = contribution("msg:gls#0", carrier="gls", number=LOOSE_NUMBER)
+    assert apply_contribution(engine.data, email, dt_util.utcnow()).parcel_id == (
+        parcel_id
+    )
+    engine.async_changed()
     parcel = engine.data.parcels[parcel_id]
     assert parcel.auto_merged is not None
     merged = parcel.auto_merged.origin
@@ -1335,7 +1342,9 @@ async def test_undo_merge(hass: HomeAssistant, engine: ParcelsEngine) -> None:
 async def test_confirm_merge(hass: HomeAssistant, engine: ParcelsEngine) -> None:
     """Confirming an automatic merge keeps the parcels together."""
     parcel_id = await add(hass, LOOSE_NUMBER, carrier="dhl")
-    await add(hass, LOOSE_NUMBER, carrier="gls")
+    email = contribution("msg:gls#0", carrier="gls", number=LOOSE_NUMBER)
+    apply_contribution(engine.data, email, dt_util.utcnow())
+    engine.async_changed()
 
     await call(hass, "update", {"parcel_id": parcel_id, "confirm_merge": True})
 
@@ -2185,15 +2194,16 @@ async def test_private_parcel_refused(
 async def test_private_number_refused(
     hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser, sam: User
 ) -> None:
-    """Nobody reaches a private parcel through its number or a merge."""
+    """Nobody reaches a private parcel through its number or a merge.
+
+    Added by hand, its number leaves it as it is: it stays private to its
+    owner, and "Private parcel" to the adder (#33).
+    """
     private = await add(hass, CTT_NUMBER, user=hass_admin_user, private=True)
     mine = await add(hass, DHL_NUMBER, user=sam, carrier="dhl")
 
     await refused(
         hass, "merge", {"parcel_ids": [mine, private]}, "not_allowed", user=sam
-    )
-    await refused(
-        hass, "add", {"tracking_number": "rr482915732pt"}, "not_allowed", user=sam
     )
     await refused(
         hass,
@@ -2204,14 +2214,130 @@ async def test_private_number_refused(
     )
     assert set(engine.data.parcels) == {private, mine}
     assert len(engine.data.parcels[private].origins) == 1
+
+    data = {"tracking_number": "rr482915732pt", "merchant": "Worten", "private": True}
+    result = await call(hass, "add", data, user=sam, response=True)
+
+    assert result == {"parcel_id": private, "already_tracked": True}
+    assert set(engine.data.parcels) == {private, mine}
+    parcel = engine.data.parcels[private]
+    assert len(parcel.origins) == 1
+    assert parcel.private
+    assert parcel.state.owners == (OWNER,)
+    assert parcel.state.merchant is None
+    assert not viewer_for(hass, sam).can_see(parcel)
     # An automation may add to it.
     assert await add(hass, CTT_NUMBER) == private
+
+
+@pytest.mark.parametrize(
+    ("adder", "private"),
+    [
+        pytest.param("sam", True, id="someone-elses-private"),
+        pytest.param("sam", False, id="shared"),
+        pytest.param("alex", False, id="own"),
+        pytest.param("alex", True, id="own-private"),
+    ],
+)
+async def test_a_number_already_tracked_stays_as_it_is(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    hass_admin_user: MockUser,
+    sam: User,
+    adder: str,
+    private: bool,
+) -> None:
+    """A hand add of a number already tracked changes nothing on its parcel (#33).
+
+    Someone else's private parcel, a shared one and the adder's own: the
+    carrier, shop and Private typed with it don't apply, for anyone, the
+    parcel's owners included, who edit it to change it. Nothing joins it,
+    so nothing is saved.
+    """
+    alexs = await add(
+        hass, CTT_NUMBER, user=hass_admin_user, merchant="Worten", private=private
+    )
+    before = engine.data.parcels[alexs].as_dict()
+    data = {
+        "tracking_number": CTT_NUMBER.lower(),
+        "carrier": "dpd",
+        "merchant": "Loja do Sam",
+        "private": not private,
+    }
+    user = sam if adder == "sam" else hass_admin_user
+
+    with patch.object(engine, "async_changed", wraps=engine.async_changed) as changed:
+        result = await call(hass, "add", data, user=user, response=True)
+
+    changed.assert_not_called()
+    assert result == {"parcel_id": alexs, "already_tracked": True}
+    assert set(engine.data.parcels) == {alexs}
+    parcel = engine.data.parcels[alexs]
+    assert parcel.as_dict() == before
+    assert (parcel.state.carrier, parcel.state.merchant) == ("ctt", "Worten")
+    assert parcel.private is private
+    assert parcel.state.owners == (OWNER,)
+    assert viewer_for(hass, sam).can_see(parcel) is not private
+
+
+async def test_a_package_s_own_number_wins_over_its_shipment(
+    hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser
+) -> None:
+    """Of a shipment's packages, a number typed by hand is its own package's (#33).
+
+    Paack's packages share their shipment's reference ("…_1", "…_2", "…_3"):
+    the one with the typed number comes back, not a sibling.
+    """
+    stem = PAACK_ID.split("_")[0]
+    now = dt_util.utcnow()
+    packages = [
+        apply_contribution(
+            engine.data,
+            contribution(f"msg:paack{i}#0", carrier="paack", number=f"{stem}_{i}"),
+            now,
+        ).parcel_id
+        for i in (1, 2, 3)
+    ]
+    assert len(set(packages)) == 3
+    engine.async_changed()
+
+    result = await call(
+        hass,
+        "add",
+        {"tracking_number": f"{stem}_2"},
+        user=hass_admin_user,
+        response=True,
+    )
+
+    assert result == {"parcel_id": packages[1], "already_tracked": True}
+
+
+async def test_a_number_tracked_with_another_carrier_stays_as_it_is(
+    hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser
+) -> None:
+    """The same number typed with another carrier is tracked too: its parcel stays."""
+    gls = await add(hass, "12345678901", user=hass_admin_user, carrier="gls")
+    before = engine.data.parcels[gls].as_dict()
+
+    result = await call(
+        hass,
+        "add",
+        {"tracking_number": "12345678901", "carrier": "dpd"},
+        user=hass_admin_user,
+        response=True,
+    )
+
+    assert result == {"parcel_id": gls, "already_tracked": True}
+    assert engine.data.parcels[gls].as_dict() == before
 
 
 async def test_private_reference_refused(
     hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser, sam: User
 ) -> None:
-    """Nobody reaches a private parcel through the Paack shipment it names."""
+    """Nobody reaches a private parcel through the Paack shipment it names.
+
+    Added by hand, the shipment joins it as it is (#33).
+    """
     private = apply_contribution(
         engine.data,
         contribution(
@@ -2227,13 +2353,21 @@ async def test_private_reference_refused(
     ).parcel_id
     mine = await add(hass, DHL_NUMBER, user=sam, carrier="dhl")
 
-    await refused(hass, "add", {"tracking_number": PAACK_ID}, "not_allowed", user=sam)
     data = {"parcel_id": mine, "tracking_number": PAACK_ID, "carrier": "paack"}
     await refused(hass, "update", data, "not_allowed", user=sam)
 
     assert set(engine.data.parcels) == {private, mine}
     assert list(engine.data.parcels[private].origins) == ["msg:alexmail#0"]
     assert engine.data.parcels[mine].state.tracking_number == DHL_NUMBER
+    # Added by hand, it joins the parcel as it is (#33).
+    result = await call(
+        hass, "add", {"tracking_number": PAACK_ID}, user=sam, response=True
+    )
+    assert result == {"parcel_id": private, "already_tracked": True}
+    parcel = engine.data.parcels[private]
+    assert parcel.private
+    assert parcel.state.owners == (OWNER,)
+    assert not viewer_for(hass, sam).can_see(parcel)
     # Its owner may add the order ID: it goes to the parcel.
     assert await add(hass, PAACK_ID, user=hass_admin_user) == private
 
@@ -2360,7 +2494,11 @@ async def test_tracking_number_given_as_a_private_parcel_s_order_refused(
 async def test_shared_and_own_parcels_allowed(
     hass: HomeAssistant, engine: ParcelsEngine, hass_admin_user: MockUser, sam: User
 ) -> None:
-    """Anyone may change a shared parcel, and owners their private ones."""
+    """Anyone may change a shared parcel, and owners their private ones.
+
+    A shared parcel merged into a private one is the private one's people's
+    alone: its own people see "Private parcel" (#33).
+    """
     shared = await add(hass, CTT_NUMBER, user=hass_admin_user)
     private = await add(hass, DHL_NUMBER, user=sam, carrier="dhl", private=True)
 
@@ -2374,9 +2512,11 @@ async def test_shared_and_own_parcels_allowed(
     parcel = engine.data.parcels[private]
     assert parcel.private
     assert parcel.state.merchant == "Worten"
-    assert parcel.state.owners == (OWNER, OTHER_OWNER)
-    # Alex owns part of it now.
-    await call(hass, "archive", {"parcel_id": private}, user=hass_admin_user)
+    assert parcel.state.owners == (OTHER_OWNER,)
+    await refused(
+        hass, "archive", {"parcel_id": private}, "not_allowed", user=hass_admin_user
+    )
+    await call(hass, "archive", {"parcel_id": private}, user=sam)
     assert parcel.archived is not None
 
 
@@ -2403,6 +2543,18 @@ async def test_private_parcel_without_owner(
 
     state = engine.data.parcels[parcel_id].state
     assert (state.merchant, state.pickup_code) == ("Fnac", "4711")
+
+
+async def test_marked_private_without_owners_it_is_its_markers(
+    hass: HomeAssistant, engine: ParcelsEngine, sam: User
+) -> None:
+    """A parcel no one's mailbox gave, marked private, is its marker's (#33)."""
+    parcel_id = await add(hass, CTT_NUMBER)
+    assert engine.data.parcels[parcel_id].state.owners == ()
+
+    await call(hass, "update", {"parcel_id": parcel_id, "private": True}, user=sam)
+
+    assert engine.data.parcels[parcel_id].state.owners == (OTHER_OWNER,)
 
 
 async def test_unknown_user(

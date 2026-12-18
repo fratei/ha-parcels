@@ -426,6 +426,9 @@ class DeadlineReminders:
         for tag in list(data["shown"]):
             if tag not in wanted or data["said"].get(tag, wanted[tag]) != wanted[tag]:
                 await self._async_take_off(tag)
+        for parcel, item in items:
+            if parcel.private and item.tag in data["shown"]:
+                await self._async_take_off_private(parcel, item.tag)
         for tag in [tag for tag in data["said"] if tag not in wanted]:
             del data["said"][tag]
         if due and self.enabled and notifier.live_activities_enabled:
@@ -642,6 +645,22 @@ class DeadlineReminders:
         payload = {"message": "clear_notification", "data": {"tag": tag}}
         for service, kind in devices.items():
             await notifier.async_notify(service, DeviceKind(kind), payload)
+
+    async def _async_take_off_private(self, parcel: Parcel, tag: str) -> None:
+        """Take a private parcel's reminder off the devices of people who aren't
+        its owners, once (#33)."""
+        notifier = self._notifier
+        if notifier is None:
+            return
+        devices: dict[str, str] = self._data["shown"][tag]
+        payload = {"message": "clear_notification", "data": {"tag": tag}}
+        for service, kind in list(devices.items()):
+            if not notifier.may_show(service, parcel) and await notifier.async_notify(
+                service, DeviceKind(kind), payload
+            ):
+                del devices[service]
+        if not devices:
+            del self._data["shown"][tag]
 
     def _forget(self, today: date) -> None:
         """Forget reminders of days long past."""

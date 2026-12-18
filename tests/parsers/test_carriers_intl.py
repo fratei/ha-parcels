@@ -18,6 +18,7 @@ from custom_components.parcels.parsers.base import (
     SenderVerdict,
 )
 from custom_components.parcels.parsers.carriers import parse_carrier
+from custom_components.parcels.parsers.carriers._common import NOTE_KINDS_DIFFER
 from custom_components.parcels.parsers.customs import read_customs
 from custom_components.parcels.parsers.normalize import (
     html_to_text,
@@ -1881,9 +1882,13 @@ INTERNATIONAL = "CO402173968DE"
 
 
 def _dhl_notice(
-    body: str, subject: str = "Your DHL shipment", *, day: int = 4
+    body: str, subject: str = "Your DHL shipment", *, day: int = 4, hour: int = 9
 ) -> MailMessage:
-    """Build a DHL e-mail of ``day`` December 2026, a Friday by default."""
+    """Build a DHL e-mail of ``day`` December 2026, a Friday by default.
+
+    It's sent at ``hour``:46 UTC, 10:46 in Berlin by default: a delivery
+    told for a later time of its day is still to come.
+    """
     return MailMessage(
         message_id="<20261204094600.intl@dhl.de>",
         provider_id="test",
@@ -1892,7 +1897,7 @@ def _dhl_notice(
         sender="noreply@dhl.de",
         sender_name="DHL",
         subject=subject,
-        date=datetime(2026, 12, day, 9, 46, tzinfo=UTC),
+        date=datetime(2026, 12, day, hour, 46, tzinfo=UTC),
         text=f"Hello Alex,\n\n{body}\n",
     )
 
@@ -2010,8 +2015,11 @@ def test_tomorrow_with_a_clock_is_still_forecast(line: str) -> None:
     ],
 )
 def test_past_expected_delivery_with_a_clock_stays_delivered(line: str) -> None:
-    """A dated delivery after a past expectation is a completed delivery."""
-    message = _dhl_notice(f"{line.format(n=INTERNATIONAL)}")
+    """A dated delivery after a past expectation is a completed delivery.
+
+    The e-mail is sent after the delivery's time.
+    """
+    message = _dhl_notice(f"{line.format(n=INTERNATIONAL)}", hour=16)
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.DELIVERED
@@ -2052,18 +2060,846 @@ def test_delivery_on_a_later_day_is_a_forecast(line: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
-        "Erwartet am 03.12., zugestellt von DPD am 04.12. Sendung {n}",
-        "Expected: 3 December · Delivered by DPD on 4 December · Tracking {n}",
+        "Erwartet am 02.12., zugestellt von DPD am 03.12. Sendung {n}",
+        "Expected: 2 December · Delivered by DPD on 3 December · Tracking {n}",
+        "Erwartet am 03.12., zugestellt von DPD am 04.12. um 08:10 Uhr. Sendung {n}",
         "Your shipment {n} was expected on Monday and delivered by our partner on"
         " 3 December at 14:32.",
     ],
 )
-def test_delivery_on_the_mails_day_or_before_needs_no_clock(line: str) -> None:
-    """Delivered by someone on the e-mail's day or before is a delivery."""
+def test_delivery_before_the_mails_day_needs_no_clock(line: str) -> None:
+    """Delivered by someone before the e-mail's day, or on it at a time, is a delivery.
+
+    On the e-mail's day without a time, it's still to come (see
+    ``test_a_delivery_told_with_who_brings_it_is_to_come``).
+    """
     message = _dhl_notice(line.format(n=INTERNATIONAL))
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.DELIVERED
+
+
+# Any expected day, for a forecast whose day depends on business days.
+ANY_DAY = "any"
+
+
+@pytest.mark.parametrize(
+    ("line", "start"),
+    [
+        # No day, in news that the parcel is on its way or was sent.
+        ("Your order has been dispatched. Delivered by DPD. Tracking {n}", None),
+        ("Your shipment {n} is on its way, delivered by our partner.", None),
+        # A time to come in days.
+        ("Your shipment {n} is delivered by DPD within 2 days.", date(2026, 12, 5)),
+        ("A sua encomenda {n} é entregue pelos CTT em 2 a 3 dias úteis.", ANY_DAY),
+        ("Tu envío {n} es entregado por SEUR en 24-48 horas.", ANY_DAY),
+        ("Entregue pelos CTT em 24 horas. Envio {n}", ANY_DAY),
+        ("Delivered by DPD in 24 hours. Tracking {n}", ANY_DAY),
+        ("Zugestellt von DHL innerhalb von 24 Stunden. Sendung {n}", ANY_DAY),
+        ("Livré par DPD sous 48 h. Colis {n}", ANY_DAY),
+        ("Consegnato da DHL entro 24 ore. Spedizione {n}", ANY_DAY),
+        ("Bezorgd door DPD binnen 24 uur. Zending {n}", ANY_DAY),
+        # The e-mail's own date, or a part of its day, without a time.
+        ("Delivered by DPD on 4 December. Tracking {n}", date(2026, 12, 4)),
+        ("Zugestellt von DPD am 04.12. Sendung {n}", date(2026, 12, 4)),
+        ("Delivered by DPD this morning. Tracking {n}", date(2026, 12, 4)),
+        ("Tracking {n}\n\nDelivered by:\nDPD\nDate: today", None),
+        # Without who brings it.
+        ("Delivered on Monday.\n\nTracking {n}", date(2026, 12, 7)),
+        ("Zugestellt am Montag.\n\nSendung {n}", date(2026, 12, 7)),
+        # After an arrival at a depot.
+        (
+            "Arrived at local depot \u2013 delivered by DPD on Monday. Tracking {n}",
+            date(2026, 12, 7),
+        ),
+        (
+            "Chegou ao centro operacional, entregue pela DPD na segunda-feira."
+            " Envio {n}",
+            date(2026, 12, 7),
+        ),
+        (
+            "Ha llegado a la delegación, entregado por SEUR el lunes. Envío {n}",
+            date(2026, 12, 7),
+        ),
+        (
+            "Im Depot angekommen, zugestellt von DPD am Montag. Sendung {n}",
+            date(2026, 12, 7),
+        ),
+        (
+            "Arrivato al deposito, consegnato da DPD lunedì. Spedizione {n}",
+            date(2026, 12, 7),
+        ),
+        (
+            "Aangekomen in het depot, bezorgd door DPD op maandag. Zending {n}",
+            date(2026, 12, 7),
+        ),
+        # Another event's date after a time window.
+        (
+            "Delivered by DPD on Monday between 10:49 and 11:49, ordered on"
+            " 30 November. Tracking {n}",
+            date(2026, 12, 7),
+        ),
+        # A weekday placed in a month or before a day: no day of its own.
+        ("Delivered by DPD on the last Monday before Christmas. Tracking {n}", None),
+        ("Zugestellt von DPD am letzten Montag des Monats. Sendung {n}", None),
+        # A time later than the e-mail's, 10:46 in Berlin.
+        ("Delivered by DPD on Friday at 14:32. Tracking {n}", date(2026, 12, 4)),
+        ("Delivered by DPD today at 2pm. Tracking {n}", date(2026, 12, 4)),
+    ],
+)
+def test_a_delivery_told_with_who_brings_it_is_to_come(
+    line: str, start: date | str | None
+) -> None:
+    """In doubt, a delivery told without a fact of its own is still to come (#36).
+
+    Who brings it, with no day, in news that the parcel is on its way; a
+    time to come in days; the e-mail's own date, a part of its day or "Date:
+    today", without a time; a bare participle dated only by a weekday; a
+    delivery after an arrival at a depot; a time window with another
+    event's date; a weekday placed in a month or before a day, which gives
+    no day; and a time later than the e-mail's. The e-mail is Friday 4
+    December's.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+    [shipment] = result.shipments
+    if start is None:
+        assert shipment.eta is None
+    elif start != ANY_DAY:
+        assert shipment.eta is not None
+        assert shipment.eta.start == start
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Delivered by DPD. Signed for by Alex. Tracking {n}",
+        "Delivered on Monday at 08:10.\n\nTracking {n}",
+        "Your shipment {n} was delivered on Monday.",
+        "Delivered last Monday.\n\nTracking {n}",
+        "Delivered to your neighbour on Monday.\n\nTracking {n}",
+        "Delivered on Thursday.\n\nTracking {n}",
+        "Delivered by DPD today at 08:10. Tracking {n}",
+        "Delivered by DPD yesterday. Tracking {n}",
+        "Your shipment {n} was delivered by DPD within 2 days of dispatch.",
+        "Zugestellt am Montag um 08:10 Uhr an Ihren Nachbarn.\n\nSendung {n}",
+    ],
+)
+def test_a_delivery_told_with_a_fact_of_its_own_stays_one(line: str) -> None:
+    """A delivery told with who took it, a time, a past day or a past auxiliary stays one.
+
+    So does one dated by yesterday's weekday without its agent, and one
+    whose next sentence says who signed for it. The e-mail is Friday 4
+    December's, 10:46 in Berlin.
+    """
+    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+def test_who_signed_for_it_keeps_a_delivery_under_a_coming_subject() -> None:
+    """Under a subject that says the parcel is on its way, a signature next keeps it."""
+    message = _dhl_notice(
+        f"Delivered by DPD. Signed for by Alex. Tracking {INTERNATIONAL}",
+        "Your shipment is on its way",
+    )
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+
+
+def test_a_delivery_told_with_who_brings_it_is_to_come_under_a_coming_subject() -> None:
+    """A subject that says the parcel was sent makes "Delivered by DPD." who brings it."""
+    message = _dhl_notice(
+        f"Delivered by DPD.\n\nTracking {INTERNATIONAL}",
+        "Your order has been dispatched",
+    )
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    ("subject", "body", "kind"),
+    [
+        (
+            "Sendungsstatus: Zugestellt",
+            "Sendung {n}\n\nElektronisch angekündigt ✓\nUnterwegs ✓\nIn Zustellung",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Your parcel has been delivered",
+            "Your shipment {n} is out for delivery today.",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Your parcel has been delivered",
+            "Your shipment {n} is on its way. Delivered by DPD on Monday.",
+            MailKind.IN_TRANSIT,
+        ),
+    ],
+)
+def test_a_delivered_subject_over_an_earlier_stage_waits_for_the_user(
+    subject: str, body: str, kind: MailKind
+) -> None:
+    """A subject that says delivered over a text of an earlier stage waits in Needs review.
+
+    A tracking bar that stops at "In Zustellung", or news that the parcel is
+    out for delivery or on its way: the text tells no delivery (#36). It
+    waits as the text's stage.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is kind
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Sendung {n}\n\nElektronisch angekündigt ✓\nUnterwegs ✓\nIn Zustellung ✓"
+        "\nZugestellt ✓",
+        "Your shipment {n} was out for delivery this morning and was delivered at"
+        " 08:10.",
+        "Your shipment {n} was delivered today at 08:10.\n\nFollow your shipments"
+        " on their way in the DHL app.",
+        "Your shipment {n} was delivered.\n\nShipped with Example Shop \u00b7"
+        " Delivered by DHL",
+        "Sendung {n}\n\nAuftrag erteilt ✓\nUnterwegs ✓\nIn Zustellung ✓\nErledigt ✓",
+        "Sendung {n}\n\n02.12. Versandt\n03.12. Unterwegs\n04.12. 08:10 Erledigt",
+    ],
+)
+def test_a_delivered_subject_over_a_delivery_stays_one(body: str) -> None:
+    """A text that tells the delivery too, or a bar that ends with it, keeps it.
+
+    So does a footer about parcels in general or of roles, which names no
+    parcel, a bar whose last step is in words the parsers don't read
+    ("Erledigt"), and a dated history, whose newest step may be such a
+    step.
+    """
+    message = _dhl_notice(
+        body.format(n=INTERNATIONAL), "Your parcel has been delivered"
+    )
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    assert NOTE_KINDS_DIFFER not in result.notes
+
+
+@pytest.mark.parametrize(
+    ("body", "collect_by"),
+    [
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Kiosk Sonne zugestellt, wo Sie"
+            " sie bis 10.12. abholen können.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Ihr Paket {n} wurde an unseren Partner Paketshop Exemplo übergeben."
+            " Abholbar bis 24.12.",
+            date(2026, 12, 24),
+        ),
+    ],
+)
+@pytest.mark.parametrize("subject", ["Ihre DHL Sendung", "Ihre Sendung ist unterwegs"])
+def test_a_german_pickup_point_named_as_a_partner_waits_there(
+    subject: str, body: str, collect_by: date
+) -> None:
+    """A pickup point named as a partner, with a day to collect it by, waits there (#36)."""
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert result.confidence >= CONFIDENCE_APPLY
+    [shipment] = result.shipments
+    assert shipment.collect_by == collect_by
+
+
+@pytest.mark.parametrize(
+    ("body", "collect_by"),
+    [
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Kiosk Sonne zugestellt, wo Sie"
+            " sie bis 10.12. abholen können.",
+            date(2026, 12, 10),
+        ),
+        ("Your shipment {n} was delivered to the parcel locker.", None),
+        ("Ihre Sendung {n} wurde in die Packstation zugestellt.", None),
+    ],
+)
+def test_a_delivered_subject_over_a_pickup_point_waits_there(
+    body: str, collect_by: date | None
+) -> None:
+    """A subject that says delivered over a delivery to a pickup point waits there.
+
+    The subject's delivery is to that point, and the user still collects
+    the parcel there.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihr Paket wurde zugestellt")
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+    [shipment] = result.shipments
+    assert shipment.collect_by == collect_by
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Ihre Sendung {n} wurde an DHL übergeben.",
+        "Ihre Sendung {n} wurde an unseren Partner Paketshop Exemplo übergeben.",
+    ],
+)
+def test_a_hand_over_without_a_day_to_collect_stays_a_dispatch(body: str) -> None:
+    """A hand-over to a carrier, or to a point without the user collecting it there, is sent."""
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihre DHL Sendung")
+    result = parse_carrier(message, DHL_DE, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+
+
+_DELIVERED_SUBJECTS = ("Your shipment has been delivered", "Ihre DHL Sendung")
+
+
+@pytest.mark.parametrize("subject", _DELIVERED_SUBJECTS)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Your shipment {n} was delivered to the parcel locker and collected at 08:40.",
+        "Your shipment {n} was delivered to the parcel locker and picked up at 08:40.",
+        "Your shipment {n} was delivered to the parcel locker. Collected today at"
+        " 08:40.",
+        "Your shipment {n} was delivered to the DHL Service Point and picked up by"
+        " the receiver on 4/12 at 08:40.",
+        "Your shipment {n} was delivered to the locker and collected by you on 4/12"
+        " at 08:40.",
+        "Your shipment {n} was delivered to the parcel locker on 3/12 and collected"
+        " on 4/12 at 08:40.",
+        "Your shipment {n} was delivered to the parcel locker on 3/12. Picked up on"
+        " 4/12.",
+        "A sua encomenda {n} foi entregue no Cacifo Exemplo e recolhida por si hoje"
+        " às 08:40.",
+        "A sua encomenda {n} foi entregue no Cacifo Exemplo e levantada hoje às 08:40.",
+        "Tu envío {n} ha sido entregado en el punto de recogida Exemplo y recogido"
+        " hoy a las 08:40.",
+        "Tu envío {n} ha sido entregado en el punto Pickup Exemplo y retirado hoy a"
+        " las 08:40.",
+        "Ihre Sendung {n} wurde in die Packstation 123 zugestellt und am 4.12. um"
+        " 08:40 Uhr abgeholt.",
+        "Votre colis {n} a été livré au point relais Exemplo et retiré aujourd'hui à"
+        " 08:40.",
+        "Votre colis {n} a été livré au point relais Exemplo. Retiré le 4/12 à 08:40.",
+        "Votre colis {n} a été livré au point relais Exemplo et récupéré"
+        " aujourd'hui à 08:40.",
+        "La tua spedizione {n} è stata consegnata al punto di ritiro Exemplo e"
+        " ritirata oggi alle 08:40.",
+        "Je pakket {n} is bezorgd bij het afhaalpunt Exemplo en vandaag om 08:40"
+        " opgehaald.",
+    ],
+)
+def test_a_parcel_collected_at_its_pickup_point_was_delivered(
+    subject: str, body: str
+) -> None:
+    """A delivery to a pickup point that the text says was then collected is a delivery.
+
+    In the 7 languages, with or without a time, under a delivered subject
+    or another: the pickup point's wait is over.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.DELIVERED
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Your shipment {n} was delivered to the pickup point.\n\nStatus: Collected",
+        "Ihre Sendung {n} wurde in die Packstation 123 zugestellt.\n\nStatus: Abgeholt",
+        "A sua encomenda {n} foi entregue no Cacifo Exemplo.\n\nEstado: Levantada",
+        "A sua encomenda {n} foi entregue no Cacifo Exemplo.\n\nEstado: Recolhida",
+        "Tu envío {n} ha sido entregado en el punto Pickup Exemplo.\n\nEstado: Recogido",
+        "Votre colis {n} a été livré au point relais Exemplo.\n\nStatut : Retiré",
+        "Votre colis {n} a été livré au point relais Exemplo.\n\nStatut : Récupéré",
+        "La tua spedizione {n} è stata consegnata al Fermopoint Exemplo.\n\nStato:"
+        " Ritirata",
+        "Je pakket {n} is bezorgd bij het DPD Pickup-punt Exemplo.\n\nStatus:"
+        " Opgehaald",
+        "A sua encomenda {n} foi entregue no Cacifo Exemplo e recolhida hoje às 08:40.",
+    ],
+)
+def test_a_status_label_or_a_carriers_word_leaves_a_pickup_to_review(
+    body: str,
+) -> None:
+    """A status label's collection never confirms a delivered subject (#36).
+
+    After a delivery to a pickup point, "Status: Collected" in the 7
+    languages, and Portuguese "recolhida" without a cue that the user took
+    it: the parcel waits there, in Needs review.
+    """
+    message = _dhl_notice(
+        body.format(n=INTERNATIONAL), "Your shipment has been delivered"
+    )
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        (
+            "Your shipment {n} was delivered to the pickup point.\n\nStatus: Collected",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        (
+            "Ihre Sendung {n} wurde in die Packstation 123 zugestellt.\n\n"
+            "Status: Abgeholt",
+            MailKind.READY_FOR_PICKUP,
+        ),
+        # Earlier releases read these words as the user's collection.
+        (
+            "A sua encomenda {n} foi entregue no Cacifo Exemplo.\n\nEstado: Levantada",
+            MailKind.DELIVERED,
+        ),
+        (
+            "Votre colis {n} a été livré au point relais Exemplo.\n\nStatut : Récupéré",
+            MailKind.DELIVERED,
+        ),
+    ],
+)
+def test_a_status_label_s_collection_doesn_t_undo_a_later_stage(
+    body: str, kind: MailKind
+) -> None:
+    """A collection read as where the journey starts gives no status over a wait (#36)."""
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihre DHL Sendung")
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is kind
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Votre colis {n} a été retiré du point relais et sera retourné à l'expéditeur.",
+        "Votre colis {n} a été retiré du point relais car le délai de retrait est"
+        " dépassé.",
+        "A sua encomenda {n} foi retirada do cacifo por ter expirado o prazo de"
+        " levantamento.",
+        "Tu envío {n} ha sido retirado del punto de recogida y será devuelto al"
+        " remitente.",
+        "La tua spedizione {n} è stata ritirata dal punto di ritiro e sarà"
+        " restituita al mittente.",
+        "La tua spedizione {n} è stata ritirata dal Fermopoint per mancato ritiro.",
+        "Il tuo reso {n} è stato ritirato presso il Fermopoint Edicola Esempio.",
+        "Votre retour {n} a été récupéré au point relais Tabac du Centre.",
+        "A sua devolução {n} foi recolhida no cacifo.",
+        "A encomenda {n} que enviou foi recolhida no Ponto CTT Papelaria Sol e segue"
+        " para o destinatário.",
+        "A sua encomenda {n} foi recolhida hoje às 14:25 no Cacifo CTT Bloco B.",
+        "Je pakket {n} is opgehaald uit het pakketpunt Exemplo.",
+    ],
+)
+def test_returns_expiries_and_drop_offs_aren_t_collections(body: str) -> None:
+    """A collection whose sentence names a return, an expiry, the way back, a
+    parcel the user sent, the parcel going on or a withdrawal is no delivery (#36).
+
+    So is Portuguese "recolhida" without a cue of the user's.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihre DHL Sendung")
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Vous avez retiré votre colis {n} du casier aujourd'hui à 08h40.",
+        "Recolheu a sua encomenda {n} no Ponto CTT Papelaria Sol hoje às 10:12.",
+        "A sua encomenda {n} foi recolhida por si no Cacifo CTT Avenida hoje às 10:12.",
+        "Votre colis {n} a été retiré au point relais Tabac du Centre aujourd'hui"
+        " à 10h12.",
+    ],
+)
+def test_a_users_cue_keeps_a_collection(body: str) -> None:
+    """The user's own collection stays a delivery, out of a locker too (#36)."""
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihre DHL Sendung")
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.DELIVERED
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize("subject", _DELIVERED_SUBJECTS)
+@pytest.mark.parametrize(
+    ("body", "collect_by"),
+    [
+        (
+            "Ihre Sendung {n} wurde in die Packstation 123 zugestellt. Sie kann bis"
+            " 10.12. abgeholt werden.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Ihre Sendung {n} wurde in die Packstation 123 zugestellt. Sie muss bis"
+            " 10.12. abgeholt werden.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Your shipment {n} was delivered to the parcel locker and can be"
+            " collected until 10 December.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Your shipment {n} was delivered to the parcel locker and is ready to be"
+            " picked up until 10 December.",
+            None,
+        ),
+        (
+            "A sua encomenda {n} foi entregue no Cacifo Exemplo e pode ser levantada"
+            " até 10/12.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Tu envío {n} ha sido entregado en el punto Pickup Exemplo y puede ser"
+            " recogido hasta el 10/12.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Votre colis {n} a été livré au point relais Exemplo et peut être retiré"
+            " jusqu'au 10/12.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Your shipment {n} was delivered to the parcel locker. It hasn't been"
+            " collected yet.",
+            None,
+        ),
+        (
+            "Ihre Sendung {n} wurde in die Packstation zugestellt und noch nicht"
+            " abgeholt.",
+            None,
+        ),
+        (
+            "Your shipment {n} was delivered to the parcel locker. If not collected"
+            " by 10 December, it will be returned.",
+            date(2026, 12, 10),
+        ),
+        (
+            "A sua encomenda {n} foi entregue no Cacifo Exemplo. Caso não seja"
+            " levantada até 10/12, será devolvida.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Tu envío {n} ha sido entregado en el punto de recogida Exemplo. Fecha"
+            " límite de recogida: 10/12.",
+            date(2026, 12, 10),
+        ),
+        (
+            "Your shipment {n} was delivered to the parcel locker. It was picked up"
+            " by our courier from the sender on 1/12.",
+            None,
+        ),
+    ],
+)
+def test_a_parcel_still_to_collect_at_its_pickup_point_waits_there(
+    subject: str, body: str, collect_by: date | None
+) -> None:
+    """A collection that's possible, still to come, denied or the carrier's keeps the wait.
+
+    "Sie muss bis 10.12. abgeholt werden" gives the day to collect it by,
+    as "kann … abgeholt werden" does, and "Fecha límite de recogida" names
+    no collection.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert result.confidence >= CONFIDENCE_APPLY
+    [shipment] = result.shipments
+    assert shipment.collect_by == collect_by
+
+
+@pytest.mark.parametrize(
+    ("subject", "body", "kind"),
+    [
+        (
+            "Sendungsstatus: Zugestellt",
+            "Ihre Sendung {n} ist heute in Zustellung.\nSendungsverlauf: Abgeholt >"
+            " Unterwegs > In Zustellung",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Sendungsstatus: Zugestellt",
+            "Ihre Sendung {n}\nAbgeholt\nUnterwegs\nIn Zustellung",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Sendungsstatus: Zugestellt",
+            "Ihre Sendung {n} wurde abgeholt und ist unterwegs zu Ihnen.",
+            MailKind.IN_TRANSIT,
+        ),
+        (
+            "Sendungsstatus: Zugestellt",
+            "Ihre Sendung {n} wurde gestern beim Absender abgeholt und ist heute in"
+            " Zustellung.",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Your shipment has been delivered",
+            "Your shipment {n} was collected from the sender yesterday and is out for"
+            " delivery today.",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Your shipment has been delivered",
+            "Shipment {n}\nCollected\nIn transit\nOut for delivery",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Encomenda entregue",
+            "A sua encomenda {n} foi recolhida pelo nosso estafeta e está hoje em"
+            " distribuição.",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Envío entregado",
+            "Tu envío {n} ha sido recogido en origen y está hoy en reparto.",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Votre colis a été livré",
+            "Colis {n}\nPris en charge\nEn transit\nEn cours de livraison",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Votre colis a été livré",
+            "Colis {n}\nStatut : Pris en charge",
+            MailKind.SHIPPED,
+        ),
+        (
+            "Your shipment has been delivered",
+            "Shipment {n}\n03/12 18:00 Collected\n04/12 07:30 Out for delivery",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+        (
+            "Sendungsstatus: Zugestellt",
+            "Sendung {n}\n04.12. 07:30 In Zustellung\n03.12. 18:00 Abgeholt",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+    ],
+)
+def test_a_carriers_collection_leaves_a_delivered_subject_over_an_earlier_stage(
+    subject: str, body: str, kind: MailKind
+) -> None:
+    """The carrier's collection, a bar's step or a list's line confirms no delivery.
+
+    "Abgeholt" in a bar or a list is where the journey started, and so is
+    a collection from the sender, by a courier, at the origin, or with no
+    one and nowhere: the body's earlier stage waits for the user (#36). A
+    status label's value and a bar's last step count as they are, and a
+    dated history by its newest step, oldest or newest first.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is kind
+    assert NOTE_KINDS_DIFFER in result.notes
+    assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("subject", "body"),
+    [
+        (
+            "Sendungsstatus: Zugestellt",
+            "Sie haben Ihre Sendung {n} heute um 08:40 in der Filiale abgeholt.",
+        ),
+        (
+            "Encomenda entregue",
+            "A sua encomenda {n} foi levantada hoje às 08:40 no Ponto CTT Exemplo.",
+        ),
+        (
+            "Your shipment has been delivered",
+            "You collected your shipment {n} from the Service Point today at 08:40.",
+        ),
+        (
+            "Your shipment has been delivered",
+            "Your shipment {n} was collected from the parcel locker today at 08:40.",
+        ),
+    ],
+)
+def test_the_users_collection_confirms_a_delivered_subject(
+    subject: str, body: str
+) -> None:
+    """The user's collection, or one at a pickup point the sentence names, is the delivery."""
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.DELIVERED
+    assert NOTE_KINDS_DIFFER not in result.notes
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Your shipment {n} was collected from the sender yesterday.",
+        "A sua encomenda {n} foi recolhida pelo nosso estafeta.",
+        "Tu envío {n} ha sido recogido en origen.",
+        "Votre colis {n} a été enlevé chez l'expéditeur hier.",
+        "Ihre Sendung {n} wurde abgeholt und ist unterwegs zu Ihnen.",
+        "Je pakket {n} is opgehaald en is onderweg naar je.",
+        "Ihre Sendung {n}\nStatus: Abgeholt",
+        "Pakket {n}\nOpgehaald\nOnderweg\nIn bezorging",
+        "Sendung {n}\n03.12. 18:00 Abgeholt\n04.12. 07:30 In Zustellung",
+    ],
+)
+def test_a_collection_that_isnt_the_users_is_no_delivery(body: str) -> None:
+    """The carrier's collection, a step, a status or a history's line isn't one (#36).
+
+    With no one and nowhere ("wurde abgeholt und ist unterwegs"), the
+    sender, a courier or the origin, a collection starts the journey.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihre DHL Sendung")
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Levantou a sua encomenda {n} no Ponto CTT Papelaria Sol hoje às 08:40.",
+        "Tu envío {n} fue recogido en la oficina de Correos Exemplo hoy a las 08:40.",
+        "Vous avez retiré votre colis {n} au Relais Pickup Tabac du Centre"
+        " aujourd'hui à 08h40.",
+        "Votre colis {n} a été retiré aujourd'hui à 08h40.",
+    ],
+)
+def test_the_users_collection_is_a_delivery(body: str) -> None:
+    """The user's collection, or one at a place the sentence names, is the delivery.
+
+    French "retirer", as Portuguese "levantar", is only the user's.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihre DHL Sendung")
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.DELIVERED
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize("subject", ["Ihre DHL Sendung", "Ihr Paket wurde zugestellt"])
+@pytest.mark.parametrize(
+    ("body", "collect_by", "point"),
+    [
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Kiosk Sonne zugestellt. Sie"
+            " können sie dort bis zum 10.12. abholen.",
+            date(2026, 12, 10),
+            "Kiosk Sonne",
+        ),
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Kiosk Sonne zugestellt."
+            " Abholung bis 10.12.",
+            date(2026, 12, 10),
+            "Kiosk Sonne",
+        ),
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Kiosk Sonne zugestellt. Bitte"
+            " holen Sie sie bis 10.12. ab.",
+            date(2026, 12, 10),
+            "Kiosk Sonne",
+        ),
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Tabakladen Mond zugestellt."
+            " Sie kann dort bis 10.12.2026 abgeholt werden.",
+            date(2026, 12, 10),
+            "Tabakladen Mond",
+        ),
+        (
+            "Ihr Paket {n} wurde an unseren Partner Kiosk Sonne übergeben. Sie können"
+            " es dort bis 10.12. abholen.",
+            date(2026, 12, 10),
+            "Kiosk Sonne",
+        ),
+        (
+            "Ihr Paket {n} wurde an unseren Partner Paketshop Exemplo zugestellt, wo"
+            " Sie es bis 10.12. abholen können.",
+            date(2026, 12, 10),
+            "Paketshop Exemplo",
+        ),
+        (
+            "Your shipment {n} was delivered to our partner Papelaria Sol. Collect it"
+            " by 10 December.",
+            date(2026, 12, 10),
+            "Papelaria Sol",
+        ),
+        (
+            "Your shipment {n} was delivered to our partner Papelaria Sol. You can"
+            " collect it there until 10 December.",
+            date(2026, 12, 10),
+            "Papelaria Sol",
+        ),
+        (
+            "Ihre Sendung {n} wurde heute in die Packstation 123 eingeliefert. Bitte"
+            " holen Sie sie bis 10.12.2026 ab.",
+            date(2026, 12, 10),
+            "Packstation 123",
+        ),
+    ],
+)
+def test_a_partner_or_point_with_a_day_to_collect_waits_there(
+    subject: str, body: str, collect_by: date, point: str
+) -> None:
+    """Delivered or handed over to a partner or a point, with a day to collect it by, it waits.
+
+    The rest of the sentence or the next gives the day, and the partner's
+    name is the pickup point: in doubt, not in hand.
+    """
+    message = _dhl_notice(body.format(n=INTERNATIONAL), subject)
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert result.confidence >= CONFIDENCE_APPLY
+    [shipment] = result.shipments
+    assert shipment.collect_by == collect_by
+    assert shipment.pickup_point == point
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Kiosk Sonne zugestellt und"
+            " heute um 08:40 Uhr abgeholt.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "Ihre Sendung {n} wurde an unseren Partner Kiosk Sonne zugestellt. Sie"
+            " können sie dort bis zum 10.12. abholen. Sie haben sie heute um 08:40"
+            " Uhr abgeholt.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "Ihre Sendung {n} wurde an unseren Partner in Portugal übergeben. Die"
+            " weitere Zustellung erfolgt durch CTT.",
+            MailKind.SHIPPED,
+        ),
+        (
+            "Your shipment {n} was delivered to our partner. Our partner CTT will"
+            " deliver it within 2 days.",
+            MailKind.IN_TRANSIT,
+        ),
+        ("Ihre Sendung {n} wurde in der Filiale eingeliefert.", None),
+    ],
+)
+def test_a_partner_without_a_wait_leaves_its_reading(
+    body: str, kind: MailKind | None
+) -> None:
+    """A partner's collection, one who delivers it on, or a hand-in alone makes no wait."""
+    message = _dhl_notice(body.format(n=INTERNATIONAL), "Ihre DHL Sendung")
+    result = parse_message(message, DHL_DE, LISBON)
+    assert result.kind is not MailKind.READY_FOR_PICKUP
+    if kind is not None:
+        assert result.kind is kind
 
 
 @pytest.mark.parametrize(
@@ -2161,9 +2997,10 @@ def test_hand_over_to_a_partner_to_collect_from_waits(line: str) -> None:
 def test_a_clock_or_an_address_is_no_later_day(line: str) -> None:
     """A clock written with a dot, a house number or "am Morgen" isn't a day to come.
 
-    Today's words beat any number: "heute um 11.05 Uhr" isn't 11 May.
+    Today's words beat any number: "heute um 11.05 Uhr" isn't 11 May. The
+    e-mail is sent after the delivery's time.
     """
-    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    message = _dhl_notice(line.format(n=INTERNATIONAL), hour=16)
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.DELIVERED
@@ -2275,9 +3112,10 @@ def test_a_dated_or_told_delivery_with_by_is_a_delivery(line: str) -> None:
     """A label of who delivered, dated or under a delivery, a clock after
     "até", a past date and a delivery to an address in a town stay deliveries,
     and so does a "Delivered by:" label among labels of a delivery: a date on
-    or before the e-mail's, a time, a recipient or nothing more.
+    or before the e-mail's, a time, a recipient or nothing more. The e-mail
+    is sent after the delivery's time.
     """
-    message = _dhl_notice(line.format(n=INTERNATIONAL))
+    message = _dhl_notice(line.format(n=INTERNATIONAL), hour=16)
     result = parse_carrier(message, DHL_DE, LISBON, "dhl")
     assert result is not None
     assert result.kind is MailKind.DELIVERED
@@ -5006,6 +5844,253 @@ def test_the_parcels_own_day_with_also_dates_it(lang: str, text: str, day: int) 
     assert shipment.eta.start == date(2026, 12, day)
 
 
+# GLS's notices in the wordings GLS's customers quote publicly
+# (research-071-gls); made-up numbers and shops.
+COUNTDOWN = (
+    "Que comece a contagem decrescente! Temos o seu envio {n} de Exemplostore.com "
+    "para entregar nos próximos dias."
+)
+
+
+def _gls(subject: str, text: str, sender: str = "noreply@gls-portugal.com"):
+    message = _news(sender, subject, text)
+    verdict = SenderVerdict(domain=sender.split("@")[1], authenticated=True, known=True)
+    return parse_carrier(message, verdict, LISBON, "gls")
+
+
+@pytest.mark.parametrize("number", ["123456789011", "12345678901"])
+def test_gls_portugal_s_countdown_from_its_subject(number: str) -> None:
+    """GLS Portugal's countdown notice says it in its subject: the parcel's
+    number, the shop, and that GLS has its data, with no day of its own (#35)."""
+    result = _gls(COUNTDOWN.format(n=number), "")
+    assert result is not None
+    assert (result.kind, result.merchant) == (MailKind.IN_TRANSIT, "Exemplostore.com")
+    [shipment] = result.shipments
+    assert (shipment.carrier, shipment.tracking_number) == ("gls", number)
+    assert (shipment.kind, shipment.eta) == (MailKind.IN_TRANSIT, None)
+
+
+def test_gls_portugal_s_countdown_with_its_day() -> None:
+    """Its text may give the expected day and window: read as well (#35)."""
+    result = _gls(
+        COUNTDOWN.format(n="123456789011"),
+        "Olá Alex,\n\nData de entrega prevista: 14/12/2026\nEntre as 09:00 e as "
+        "18:00\n\nGLS Portugal",
+    )
+    assert result is not None
+    [shipment] = result.shipments
+    assert (shipment.kind, shipment.tracking_number) == (
+        MailKind.IN_TRANSIT,
+        "123456789011",
+    )
+    assert shipment.eta == Eta(
+        date(2026, 12, 14), date(2026, 12, 14), time(9), time(18)
+    )
+
+
+@pytest.mark.parametrize(
+    ("sender", "subject", "text"),
+    [
+        (
+            "noreply@gls-portugal.com",
+            "Oops! não foi possível entregar o seu envio",
+            "Olá Alex,\n\nO seu envio 123456789011 de Exemplostore.com não pode ser "
+            "entregue por a: Destinatário ausente.",
+        ),
+        (
+            "noreply@gls-spain.com",
+            "Oops! Tu envío no se ha podido entregar por Ausente",
+            "Hola Alex,\n\nTu envío 123456789011 de Casa Ejemplo no se ha podido "
+            "entregar por Ausente.",
+        ),
+    ],
+    ids=["pt", "es"],
+)
+def test_gls_s_missed_deliveries(sender: str, subject: str, text: str) -> None:
+    """GLS's "Oops!" notices: a delivery attempted (#35)."""
+    result = _gls(subject, text, sender)
+    assert result is not None
+    [shipment] = result.shipments
+    assert (shipment.kind, shipment.tracking_number) == (
+        MailKind.ATTEMPTED,
+        "123456789011",
+    )
+
+
+def test_gls_portugal_s_delivered_notice() -> None:
+    """The number after "N.º de seguimento GLS", 10 digits there too; the
+    "pedido" is the shop's order, and the shop the one it's "de" (#35)."""
+    result = _gls(
+        "O seu pedido foi entregue",
+        "Olá Alex,\n\nO seu pedido 45210000001 de Casa Exemplo com o N.º de "
+        "seguimento GLS 1234567890, já foi entregue.",
+    )
+    assert result is not None
+    assert (result.kind, result.merchant, result.order_numbers) == (
+        MailKind.DELIVERED,
+        "Casa Exemplo",
+        ("45210000001",),
+    )
+    [shipment] = result.shipments
+    assert (shipment.carrier, shipment.tracking_number) == ("gls", "1234567890")
+    # Without that label, 10 digits are no GLS number.
+    assert _gls("O seu envio", "Olá Alex,\n\nO seu envio 1234567890 segue.") is None
+
+
+_GLS_DELIVERED = (
+    "Olá Alex,\n\nO seu pedido {order} de {shop} com o N.º de seguimento GLS"
+    " 1234567890, já foi entregue."
+)
+
+
+@pytest.mark.parametrize(
+    ("subject", "text", "sender", "merchant", "orders"),
+    [
+        (
+            "O seu envio GLS foi entregue",
+            _GLS_DELIVERED.format(order="4521-77", shop=shop),
+            "noreply@gls-portugal.com",
+            merchant,
+            ("4521-77",),
+        )
+        for shop, merchant in (
+            ("Casa do Gato", "Casa do Gato"),
+            ("Loja do Gato", "Loja do Gato"),
+            ("Mundo dos Brinquedos", "Mundo dos Brinquedos"),
+            ("Pão de Açúcar", "Pão de Açúcar"),
+            ("Casa das Flores do Porto", "Casa das Flores do Porto"),
+            ("Exemplo e Filhos, Lda.", "Exemplo e Filhos"),
+            ("Loja", None),
+            ("Loja Exemplo <vendas@loja-exemplo.pt>", "Loja Exemplo"),
+            ("Loja Exemplo (www.loja-exemplo.pt)", "Loja Exemplo"),
+            ("Exemplo e Filhos, Lda. <vendas@exemplo.pt>", "Exemplo e Filhos"),
+            ("Lda.", None),
+            ("S.A.", None),
+            ("Unipessoal Lda", None),
+            (
+                "Associação Cultural, Recreativa e Desportiva dos Amigos do Rancho"
+                " Folclórico de Vila Exemplo",
+                None,
+            ),
+        )
+    ]
+    + [
+        (
+            "O seu envio GLS foi entregue",
+            _GLS_DELIVERED.format(order="4521-77", shop="Casa do Gato").replace(
+                "Gato com", gap
+            ),
+            "noreply@gls-portugal.com",
+            "Casa do Gato",
+            ("4521-77",),
+        )
+        for gap in ("Gato\ncom", "Gato \n com", "Gato\n\ncom")
+    ]
+    + [
+        (
+            "O seu envio GLS foi entregue",
+            _GLS_DELIVERED.format(order="4521-77", shop="Casa do Gato").replace(
+                "de Casa", "de\nCasa"
+            ),
+            "noreply@gls-portugal.com",
+            "Casa do Gato",
+            ("4521-77",),
+        )
+    ]
+    + [
+        (
+            "O seu envio GLS foi entregue",
+            _GLS_DELIVERED.format(order=order, shop="Bambu Exemplo"),
+            "noreply@gls-portugal.com",
+            "Bambu Exemplo",
+            (),
+        )
+        for order in ("12.05", "18/12", "31-12")
+    ]
+    + [
+        (
+            COUNTDOWN.format(n="123456789011").replace(
+                "Exemplostore.com", "Casa do Gato"
+            ),
+            "",
+            "noreply@gls-portugal.com",
+            "Casa do Gato",
+            (),
+        ),
+        (
+            "Oops! Tu envío 123456789011 de Mundo de los Juguetes no se ha podido entregar"
+            " por Ausente",
+            "",
+            "noreply@gls-spain.es",
+            "Mundo de los Juguetes",
+            (),
+        ),
+        (
+            "Oops! Tu envío 123456789011 de la tienda Ejemplo no se ha podido entregar"
+            " por Ausente",
+            "",
+            "noreply@gls-spain.es",
+            "Ejemplo",
+            (),
+        ),
+        (
+            "Oops! Tu envío 123456789011 de Tienda Ejemplo (pedidos@tienda-ejemplo.es)"
+            " no se ha podido entregar por Ausente",
+            "",
+            "noreply@gls-spain.es",
+            "Tienda Ejemplo",
+            (),
+        ),
+    ],
+)
+def test_gls_templates_name_the_whole_shop(
+    subject: str, text: str, sender: str, merchant: str | None, orders: tuple[str, ...]
+) -> None:
+    """GLS's templates name the shop up to their own next words (#35).
+
+    Connectors such as "do", "dos", "das" and "de los" stay in the name, its
+    legal form doesn't, and "Loja" or a legal form alone names none, nor does
+    a name of over 60 characters. An address or link after the name ends it,
+    with its brackets; a line break may come before or after it. A "pedido"
+    refused as a date still has its shop.
+    """
+    result = _gls(subject, text, sender)
+    assert result is not None
+    assert (result.merchant, result.order_numbers) == (merchant, orders)
+
+
+@pytest.mark.parametrize(
+    ("reference", "shop", "merchant"),
+    [
+        ("PT-458213", "Casa Exemplo", "Casa Exemplo"),
+        ("#100234", "Casa Exemplo", "Casa Exemplo"),
+        ("PT100234", "Casa Exemplo", "Casa Exemplo"),
+        ("ORD-2026-4521", "Casa Exemplo", "Casa Exemplo"),
+        ("4521-77", "Loja Exemplo Online", "Loja Exemplo Online"),
+        ("4521-77", "Tienda Exemplo", "Tienda Exemplo"),
+        ("4521-77", "loja Exemplo", "Exemplo"),
+        ("4521-77", "Loja do Gato", "Loja do Gato"),
+        ("4521-77", "Loja", None),
+    ],
+)
+def test_gls_portugal_s_delivered_notice_names_the_shop(
+    reference: str, shop: str, merchant: str | None
+) -> None:
+    """The shop after any of its order references; a capitalised "Loja" is its name's (#35).
+
+    "da loja Exemplo" names the shop Exemplo; "Loja" alone names none. The
+    reference is the shop's order, "4521-77" too, which can't be a date.
+    """
+    result = _gls(
+        "O seu envio GLS foi entregue",
+        f"Olá Alex,\n\nO seu pedido {reference} de {shop} com o N.º de seguimento"
+        " GLS 1234567890, já foi entregue.",
+    )
+    assert result is not None
+    assert (result.kind, result.merchant) == (MailKind.DELIVERED, merchant)
+    assert result.order_numbers == (reference.removeprefix("#"),)
+
+
 @pytest.mark.parametrize("domain", ["gls-portugal.pt", "gls-portugal.com"])
 def test_gls_portugal_sends_from_both_its_domains(
     domain: str, verdict_for: VerdictFor
@@ -5028,3 +6113,258 @@ def test_gls_portugal_sends_from_both_its_domains(
     assert result.kind is MailKind.OUT_FOR_DELIVERY
     [shipment] = result.shipments
     assert (shipment.carrier, shipment.tracking_number) == ("gls", "620417393436")
+
+
+# Carriers' e-mails in each language, with the status label of a parcel on
+# its way expected today (#34): sender, parser, number, subject, label.
+_ON_ITS_WAY = {
+    "pt": (
+        "noreply@ctt.pt",
+        "ctt",
+        "RR123456785PT",
+        "A sua encomenda",
+        "Estado: Em trânsito\n\nData prevista de entrega: 10/12/2026",
+    ),
+    "en": (
+        "noreply@dpd.com",
+        "dpd",
+        "09981234567890",
+        "Your parcel",
+        "Status: In transit\n\nExpected delivery: today",
+    ),
+    "es": (
+        "notificaciones@seur.com",
+        "seur",
+        "0628174539",
+        "Tu envío",
+        "Estado: En tránsito\n\nFecha prevista de entrega: hoy",
+    ),
+    "de": (
+        "noreply@dhl.de",
+        "dhl",
+        "JJD000390001234567890",
+        "Ihre Sendung",
+        "Sendungsstatus: Unterwegs\n\nVoraussichtliche Zustellung: heute",
+    ),
+    "fr": (
+        "noreply@dpd.fr",
+        "dpd",
+        "09981234567890",
+        "Votre colis",
+        "Statut : En transit\n\nLivraison prévue : aujourd'hui",
+    ),
+    "it": (
+        "noreply@dhl.it",
+        "dhl",
+        "1234567891",
+        "La tua spedizione",
+        "Stato: In transito\n\nConsegna prevista: oggi",
+    ),
+    "nl": (
+        "noreply@dpd.nl",
+        "dpd",
+        "09981234567890",
+        "Je pakket",
+        "Status: Onderweg\n\nVerwachte bezorging: vandaag",
+    ),
+}
+
+
+def _carrier_mail(
+    lang: str, line: str, *, label: bool = True, hour: int = 9
+) -> ParseResult | None:
+    """Read a carrier's e-mail of Thursday 10 December 2026 in ``lang``.
+
+    ``line`` follows the status label of a parcel on its way expected
+    today, with ``label``; the e-mail is sent at ``hour`` in Lisbon.
+    """
+    sender, parser, number, subject, status = _ON_ITS_WAY[lang]
+    domain = sender.split("@")[1]
+    body = f"{status}\n\n{line}" if label else line
+    message = MailMessage(
+        message_id=f"<34.{lang}@{domain}>",
+        provider_id="test",
+        provider="google",
+        mailbox="alex@example.com",
+        sender=sender,
+        sender_name="Carrier",
+        subject=f"{subject} {number}",
+        date=datetime(2026, 12, 10, hour, 0, tzinfo=LISBON),
+        text=f"Hello Alex,\n\n{body}\n\nTracking number: {number}\n",
+    )
+    verdict = SenderVerdict(domain=domain, authenticated=True, known=True)
+    return parse_carrier(message, verdict, LISBON, parser)
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        ("pt", "As suas 2 encomendas foram entregues hoje às 14:32."),
+        ("es", "Tus 2 envíos han sido entregados hoy a las 14:32."),
+        ("es", "Tus envíos fueron entregados hoy a las 14:32."),
+        ("fr", "Vos 2 colis ont été livrés aujourd'hui à 14h32."),
+        ("it", "Le tue spedizioni sono state consegnate oggi alle 14:32."),
+        ("pt", "As encomendas foram entregues hoje às 14:32."),
+        ("pt", "Encomendas entregues: 2"),
+        ("fr", "Colis livrés : 2"),
+    ],
+)
+def test_several_parcels_delivered_in_one_sentence(lang: str, line: str) -> None:
+    """The e-mail's parcels delivered today, at a time, or counted on a label (#34)."""
+    result = _carrier_mail(lang, line, label=False, hour=16)
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED
+    assert result.confidence >= CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        (
+            "pt",
+            "As encomendas que foram entregues podem ser devolvidas no prazo de 30 dias.",
+        ),
+        ("pt", "Em 2025 foram entregues mais de 100 milhões de encomendas pelos CTT."),
+        ("es", "En 2025, el 98 % de los envíos fueron entregados a tiempo."),
+        ("pt", "As encomendas entregues em Cacifo ficam disponíveis durante 3 dias."),
+        ("fr", "Vos colis livrés peuvent être notés dans l'app."),
+        ("pt", "As suas encomendas foram entregues à transportadora e chegam amanhã."),
+        ("pt", "Encomendas entregues: avalie-as na app."),
+        ("it", "Le tue spedizioni non sono ancora state consegnate."),
+        ("pt", "As suas encomendas foram entregues hoje em 98% dos casos no prazo."),
+    ],
+)
+def test_plural_deliveries_in_general_stay_out(lang: str, line: str) -> None:
+    """Relative clauses, statistics, footers, hand-overs and negations deliver nothing."""
+    result = _carrier_mail(lang, f"{_ON_ITS_WAY[lang][3]} está a caminho.\n\n{line}")
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        ("en", "Your parcel can't be out for delivery today."),
+        ("en", "Out for delivery - not today."),
+        ("pt", "Em distribuição: hoje não."),
+        ("en", "Out for delivery: tomorrow."),
+        ("pt", "Em distribuição: amanhã."),
+        ("en", "Your parcel will be out for delivery on the 14th."),
+        ("de", "Ihre Sendung geht erst nächste Woche in Zustellung."),
+        ("fr", "Votre colis ne partira en livraison que demain."),
+        ("it", "La spedizione andrà in consegna solo domani."),
+        ("es", "Tu envío tampoco está hoy en reparto."),
+        ("pt", "Nenhuma encomenda está hoje em distribuição na sua zona."),
+        ("en", "Next: Out for delivery"),
+        ("pt", "Próxima etapa: em distribuição"),
+        ("de", "Nächster Status: In Zustellung"),
+        ("en", "Not today, but out for delivery tomorrow."),
+        ("de", "Heute nicht - morgen in Zustellung."),
+        ("en", "Not yet: out for delivery."),
+        ("de", "Noch nicht: in Zustellung."),
+        ("pt", "Talvez hoje: em distribuição."),
+    ],
+)
+def test_an_early_out_for_delivery_mention_keeps_the_label(
+    lang: str, line: str
+) -> None:
+    """A mention for another day, denied, or a next step keeps a parcel in transit (#34).
+
+    The carrier's label says in transit, expected today: the Live
+    Activity waits for real news that it's out for delivery.
+    """
+    result = _carrier_mail(lang, line)
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        ("de", "Keine Sorge Ihre Sendung ist heute in Zustellung."),
+        ("es", "Tu envío está en reparto y llegará a media mañana."),
+        ("nl", "Je pakket is in bezorging en komt in de loop van de morgen."),
+        ("en", "The parcel you ordered on Monday is out for delivery."),
+        ("pt", "A sua encomenda já não está atrasada e está hoje em distribuição."),
+        ("en", "Your parcel is out for delivery today."),
+        ("en", "No worries: out for delivery today!"),
+        ("en", "Today, not tomorrow: your parcel is out for delivery."),
+        ("en", "Not tomorrow, today: your parcel is out for delivery."),
+        ("fr", "Pas demain, aujourd'hui : votre colis est en cours de livraison."),
+        ("it", "Non domani, oggi: la tua spedizione è in consegna."),
+        ("de", "Nicht morgen \u2013 heute: Ihre Sendung ist in Zustellung."),
+        ("es", "Hoy, no mañana: tu envío está en reparto."),
+        ("pt", "Nenhuma encomenda fica para trás e a sua está hoje em distribuição."),
+        ("de", "Ihre Sendung ist seit dem frühen Morgen in Zustellung."),
+    ],
+)
+def test_a_real_out_for_delivery_statement_beats_the_label(
+    lang: str, line: str
+) -> None:
+    """A real statement still makes the parcel out for delivery under the label."""
+    result = _carrier_mail(lang, line)
+    assert result is not None
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        ("pt", "Nenhuma das suas encomendas foi entregue hoje."),
+        ("en", "None of your parcels have been delivered yet."),
+        ("it", "Nessuna delle tue spedizioni è stata consegnata oggi."),
+        ("es", "Ninguno de tus envíos ha sido entregado todavía."),
+    ],
+)
+def test_none_of_the_parcels_delivered_is_no_delivery(lang: str, line: str) -> None:
+    """A statement about none of the parcels gives no status (#34)."""
+    result = _carrier_mail(lang, line, label=False, hour=16)
+    assert result is not None
+    assert result.kind is not MailKind.DELIVERED
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        ("pt", "As suas encomendas foram entregues hoje à transportadora."),
+        ("pt", "As suas 2 encomendas foram entregues hoje às 08:42 ao estafeta."),
+        ("pt", "Os seus pedidos foram entregues hoje ao nosso parceiro logístico."),
+        ("es", "Tus envíos fueron entregados a SEUR a las 08:42."),
+        (
+            "fr",
+            "Vos 2 colis ont été livrés aujourd'hui à notre partenaire de livraison.",
+        ),
+        ("it", "I tuoi pacchi sono stati consegnati al corriere alle 08:42."),
+        ("pt", "A sua encomenda foi entregue hoje à transportadora."),
+        ("es", "Tu envío ha sido entregado hoy a SEUR."),
+        ("it", "La tua spedizione è stata consegnata oggi al corriere."),
+    ],
+)
+def test_parcels_delivered_to_a_carrier_were_handed_over(lang: str, line: str) -> None:
+    """Delivered to a carrier, a courier, an agency or a partner: on their way.
+
+    One parcel or several, past a day or a time.
+    """
+    result = _carrier_mail(lang, line, label=False, hour=16)
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+
+
+@pytest.mark.parametrize(
+    ("lang", "line"),
+    [
+        (
+            "nl",
+            "Je pakket is vandaag om 08:42 bezorgd bij het DHL ServicePoint Tabak Zon.",
+        ),
+        (
+            "en",
+            "Your parcel was delivered today at 08:42 to the DPD Pickup shop Exemplo.",
+        ),
+    ],
+)
+def test_a_carriers_point_is_no_hand_over(lang: str, line: str) -> None:
+    """A carrier's name before its point names a place, not the carrier."""
+    result = _carrier_mail(lang, line, label=False, hour=16)
+    assert result is not None
+    assert result.kind is not MailKind.IN_TRANSIT

@@ -117,6 +117,7 @@ from .ai.validate import (
     NOTE_CARRIER_UNPROVEN,
     NOTE_ITEM_FRAGMENT,
     NOTE_ITEM_PLACEHOLDER,
+    domain_carrier,
 )
 from .const import MailKind, ParcelStatus
 from .models import (
@@ -178,6 +179,7 @@ from .parsers.tracking import (
     normalize_tracking_number,
     number_key_text,
     paack_stem,
+    proves_tracking_number,
     tracking_url,
     ups_check_digit_ok,
     validate_tracking_number,
@@ -253,12 +255,13 @@ KEPT_APART = "kept_apart"
 HELD_GUESSES = "held_guesses"
 REPAIR_KEY = "repair"
 # 7 was an unreleased candidate's: stores it wrote must run 8's steps too.
-REPAIR_VERSION = 8
+REPAIR_VERSION = 9
 AMAZON_REPAIR_KEY = "amazon_carrier_repaired"
 PLACEHOLDER_REPAIR_KEY = "placeholder_items_repaired"
 FRAGMENT_REPAIR_KEY = "fragment_items_repaired"
 AMAZON_LINKS_KEY = "amazon_links"
 NUMBER_REPAIR_KEY = "number_order_joined"
+AI_ORDER_REPAIR_KEY = "ai_order_tracking_moved"
 ORDER_FOLD_KEY = "order_fold"
 TYPED_JOIN_KEY = "typed_join"
 RELAY_LINKS_KEY = "relay_links"
@@ -2396,10 +2399,11 @@ def _number_join(tracked: Parcel, ordered: Parcel, number: str) -> bool | None:
     the user to say, when only the format is missing; when ``ordered`` gives
     another number of that carrier's that ``tracked`` doesn't have, as an
     order sent in two packages does ("Volumes: 620417393436 e 620417393016"):
-    it may be either; or when one is private and the other someone else's
-    (see :func:`_private_apart`). None when their carriers differ, or
-    anything else tells them apart, such as another tracking number or other
-    orders. Not their shops: a marketplace's carrier names the seller
+    it may be either. A private parcel joins someone else's e-mail as any
+    parcel does: its people stay its own (see :func:`joined_owners`, #33).
+    None when their carriers differ, or anything else tells them apart, such
+    as another tracking number or other orders. Not their shops: a
+    marketplace's carrier names the seller
     ("Exemplo Bricolage" and "EXAMPLE SUPPLY (EXEMPLO)"). A number typed by
     hand that may be the order's is the typed order's to weigh (see
     :func:`typed_order_key`).
@@ -2425,7 +2429,7 @@ def _number_join(tracked: Parcel, ordered: Parcel, number: str) -> bool | None:
         return tracking_format(value, given) if given else check_digit_ok(value)
 
     formats = [carrier for carrier in agreeing if fits(number, carrier)]
-    if not formats or _private_apart(tracked, ordered):
+    if not formats:
         return False
     held = {key.number for key in parcel_numbers(tracked)}
     return not any(
@@ -2444,18 +2448,6 @@ def _shops_differ(parcels: Collection[Parcel]) -> bool:
         not any(a in b or b in a for a in one for b in two)
         for index, one in enumerate(named)
         for two in named[index + 1 :]
-    )
-
-
-def _private_apart(first: Parcel, second: Parcel) -> bool:
-    """Return True when one parcel is private and the other has an owner it hasn't.
-
-    Joined, that owner would see the private parcel: only its owners may join
-    them, from a suggestion only they see. A parcel without owners has none.
-    """
-    return any(
-        private.private and not set(other.state.owners) <= set(private.state.owners)
-        for private, other in ((first, second), (second, first))
     )
 
 
@@ -2938,6 +2930,12 @@ def apply_contribution(
         if existing is not None
         else placed_by_order or created or guessed
     ) and (_order_mail(origin, events) or _order_closing(origin, events))
+    if contribution.private and not parcel.private:
+        # Joined to a private order: its people's alone (#33).
+        parcel.private_owners = tuple(sorted(set(origin.owners)))
+    else:
+        # News from someone else's mailbox joins it, not its people.
+        fix_private_owners(parcel)
     parcel.origins[origin.id] = origin
     # News about the parcel replaces a delivery Parcels only inferred.
     parcel.events = [
@@ -3067,6 +3065,25 @@ def _place_undated(
             event.dayless = True
 
 
+def fix_private_owners(parcel: Parcel) -> None:
+    """Fix a private parcel's owners as they are, before news joins it (#33).
+
+    One made private before 0.7.1 has none fixed: its owners are those its
+    e-mails gave until then, and stay those.
+    """
+    if parcel.private and parcel.private_owners is None:
+        parcel.private_owners = parcel.state.owners
+
+
+def joined_owners(*parcels: Parcel) -> tuple[str, ...] | None:
+    """Return the owners of parcels joined into one: only the private ones',
+    whose people they are (#33); None when none is private."""
+    private = [parcel for parcel in parcels if parcel.private]
+    if not private:
+        return None
+    return tuple(sorted({owner for parcel in private for owner in parcel.state.owners}))
+
+
 def merge_parcels(
     data: ParcelsData,
     target_id: str,
@@ -3085,6 +3102,8 @@ def merge_parcels(
     """
     target = data.parcels[target_id]
     others = [data.parcels[pid] for pid in dict.fromkeys(other_ids) if pid != target_id]
+    # A private parcel's people stay its own: the others' don't join them.
+    private_owners = joined_owners(target, *others)
     not_mine = [parcel for parcel in (target, *others) if parcel.not_mine]
     if not_mine:
         target.not_mine = True
@@ -3116,6 +3135,7 @@ def merge_parcels(
         del data.parcels[other.id]
     if others and not keep_inferred:
         target.events = [event for event in target.events if not event.inferred]
+    target.private_owners = private_owners
     target.touch(now)
     _record_orders(data, target, now)
     return target
@@ -3182,7 +3202,12 @@ def split_parcel(
 def _split(
     data: ParcelsData, parcel: Parcel, moving: Collection[str], now: datetime
 ) -> Parcel:
-    """Move origins and their events out of a parcel into a new one."""
+    """Move origins and their events out of a parcel into a new one.
+
+    A private parcel's part stays private, its people those of its e-mails
+    (#33): the rest keeps its own.
+    """
+    fix_private_owners(parcel)
     new = Parcel(id=new_id("p"), created=now, updated=now, private=parcel.private)
     for oid in sorted(moving):
         new.origins[oid] = parcel.origins.pop(oid)
@@ -3194,6 +3219,7 @@ def _split(
     data.parcels[new.id] = new
     parcel.touch(now)
     new.touch(now)
+    fix_private_owners(new)
     _record_orders(data, parcel, now)
     _record_orders(data, new, now)
     return new
@@ -3309,6 +3335,7 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
     for parcel in data.parcels.values():
         if not (own := _message_origins(parcel, message_hash)):
             continue
+        fix_private_owners(parcel)
         rest = [origin for oid, origin in parcel.origins.items() if oid not in own]
         lost = all(origin.source is Source.MANUAL for origin in rest)
         flag = parcel.auto_merged
@@ -3326,6 +3353,7 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
                 ),
                 status=parcel.state.news_status,
                 private=parcel.private,
+                private_owners=parcel.private_owners,
                 archived=parcel.archived,
                 delivery_rejected=parcel.delivery_rejected,
                 not_mine=parcel.not_mine,
@@ -3407,6 +3435,7 @@ def revive_shell(
         },
         events=[ParcelEvent.from_dict(event.as_dict()) for event in shell.kept_events],
         private=shell.private,
+        private_owners=shell.private_owners,
         archived=shell.archived,
         delivery_rejected=shell.delivery_rejected,
         not_mine=shell.not_mine,
@@ -3537,12 +3566,21 @@ def add_owner_to(
             affected.add(parcel.id)
             affected.update(new.id for new in _undo_guesses(data, parcel, now))
     for parcel in data.parcels.values():
+        fix_private_owners(parcel)
         changed = False
         for origin in parcel.origins.values():
             if origin.message in keys and owner not in origin.owners:
                 origin.owners = tuple(sorted({*origin.owners, owner}))
                 changed = True
         if changed:
+            if parcel.private and all(
+                owner in origin.owners for origin in parcel.origins.values()
+            ):
+                # Every e-mail that made it is theirs too: nothing in it is
+                # news to them. Else its people stay its own (#33).
+                parcel.private_owners = tuple(
+                    sorted({*(parcel.private_owners or ()), owner})
+                )
             parcel.touch(now)
             affected.add(parcel.id)
     for entry in data.returns.values():
@@ -3627,7 +3665,11 @@ def _edit_origin(parcel: Parcel, now: datetime) -> Origin:
 
 
 def update_parcel(
-    data: ParcelsData, parcel_id: str, changes: Mapping[str, Any], now: datetime
+    data: ParcelsData,
+    parcel_id: str,
+    changes: Mapping[str, Any],
+    now: datetime,
+    marker: Collection[str] = (),
 ) -> Parcel:
     """Apply the user's edits to a parcel.
 
@@ -3636,10 +3678,13 @@ def update_parcel(
     a number typed as an order's joins the order's only open parcel, as
     when adding it. Besides the fields, ``confirm`` confirms what the local
     AI found, ``confirm_merge`` keeps an automatic merge and
-    ``confirm_delivery`` keeps an inferred delivery.
+    ``confirm_delivery`` keeps an inferred delivery. Made private, a parcel
+    keeps the owners it has then, or ``marker``, the people of who marks it,
+    when it has none (#33).
     """
     parcel = data.parcels[parcel_id]
     typed_order = parcel.state.typed_order
+    owners = parcel.state.owners
     # Where the parcel was, for him: a pickup point or code he types is the
     # point's, the delivery's or ahead of the point (see derive_state).
     shown = parcel.state.news_status
@@ -3661,7 +3706,12 @@ def update_parcel(
         if any(key in changes for key in ETA_FIELDS):
             parcel.events.append(_eta_event(parcel, changes, origin.id, now))
     if "private" in changes:
-        parcel.private = bool(changes["private"])
+        private = bool(changes["private"])
+        if private and not parcel.private:
+            parcel.private_owners = owners or tuple(sorted(set(marker)))
+        elif not private:
+            parcel.private_owners = None
+        parcel.private = private
     if changes.get("confirm"):
         for origin in parcel.origins.values():
             if origin.source is Source.AI:
@@ -7266,11 +7316,14 @@ def _place_order_mail(
         side = _side(parcel, moving)
         if apart(side, target) or not _may_share_parcels(side, target):
             continue
+        private_owners = joined_owners(target, parcel)
+        fix_private_owners(parcel)
         for mover in sorted(moving):
             target.origins[mover] = parcel.origins.pop(mover)
         target.events.extend(e for e in parcel.events if e.origin in moving)
         parcel.events = [e for e in parcel.events if e.origin not in moving]
         target.private = target.private or parcel.private
+        target.private_owners = private_owners
         parcel.auto_merged = _shrunk(parcel.auto_merged, parcel)
         if closing:
             target.auto_merged = _guessed(target, moving, REASON_SAME_ORDER, now)
@@ -7946,6 +7999,112 @@ def _forget_unproven_amazon_answers(data: ParcelsData) -> int:
     return changed
 
 
+def _ai_order_number(
+    carrier: str | None,
+    tracking: Collection[str],
+    orders: Collection[str],
+    domain: str | None,
+) -> str | None:
+    """Return the one order number of a local AI reading that a check digit
+    makes its carrier's tracking number (see proves_tracking_number).
+
+    ``domain`` sent the e-mail: GLS's 12-digit number counts only from GLS's
+    own. None when the reading has a tracking number of its own, or when
+    none or several of its orders are: an order sent in two packages names
+    both.
+    """
+    if tracking:
+        return None
+    own = carrier is not None and domain_carrier(domain) == carrier
+    found = [
+        order
+        for order in orders
+        if proves_tracking_number(order, carrier, from_carrier=own)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _move_ai_orders(data: ParcelsData, now: datetime) -> tuple[set[str], int]:
+    """Make tracking numbers of the local AI's order numbers that are its
+    carrier's, as it reads them since 0.7.1 (#35).
+
+    In the readings stored on parcels and in the answers waiting in "Needs
+    review". Returns the changed parcels and how many answers changed.
+    """
+    changed: set[str] = set()
+    for parcel in data.parcels.values():
+        for origin in parcel.origins.values():
+            if origin.source is not Source.AI:
+                continue
+            tracking = (origin.tracking_number,) if origin.tracking_number else ()
+            order = _ai_order_number(
+                origin.carrier, tracking, origin.order_numbers, origin.label
+            )
+            if order is None:
+                continue
+            origin.tracking_number = normalize_tracking_number(order)
+            origin.order_numbers = tuple(o for o in origin.order_numbers if o != order)
+            parcel.touch(now)
+            changed.add(parcel.id)
+    answers = 0
+    for item in data.review.values():
+        suggestion = item.suggestion
+        if item.source is not Source.AI or suggestion is None:
+            continue
+        order = _ai_order_number(
+            suggestion.carrier,
+            suggestion.tracking_numbers,
+            suggestion.order_numbers,
+            item.sender_domain,
+        )
+        if order is None:
+            continue
+        item.suggestion = replace(
+            suggestion,
+            tracking_numbers=(normalize_tracking_number(order),),
+            order_numbers=tuple(o for o in suggestion.order_numbers if o != order),
+        )
+        answers += 1
+    return changed, answers
+
+
+def _join_same_numbers(
+    data: ParcelsData,
+    wanted: Collection[str],
+    apart: Callable[[Parcel, Parcel], bool],
+    now: datetime,
+    result: Reconciled,
+) -> int:
+    """Join a parcel of ``wanted`` and the one other parcel with its tracking
+    number, as their numbers join an e-mail's parcel when it arrives.
+
+    Repair 9 gives tracking numbers to parcels that had them only as orders:
+    two such parcels made apart now have the same one. Not when several
+    parcels have it, nor parcels the user keeps apart or that something
+    tells apart (see :func:`_parcels_conflict`). A private parcel's people
+    stay its own (see :func:`joined_owners`). Returns how many joined.
+    """
+    joined = 0
+    for parcel_id in sorted(wanted):
+        if (parcel := data.parcels.get(parcel_id)) is None:
+            continue
+        keys = parcel_numbers(parcel)
+        others = [
+            other
+            for other in data.parcels.values()
+            if other.id != parcel_id and keys & parcel_numbers(other)
+        ]
+        if len(others) != 1:
+            continue
+        (other,) = others
+        if apart(parcel, other) or _parcels_conflict(parcel, other, numbers=True):
+            continue
+        target, joining = sorted((parcel, other), key=lambda p: (p.created, p.id))
+        _join_by_number(data, target, joining, now, result)
+        joined += 1
+    return joined
+
+
 def repair_store(data: ParcelsData, now: datetime, since: int = 0) -> set[str]:
     """Fix what earlier versions stored; returns the changed parcel IDs.
 
@@ -7969,6 +8128,12 @@ def repair_store(data: ParcelsData, now: datetime, since: int = 0) -> set[str]:
     * (8) Parcels where one's tracking number is what the other gives as an
       order number or a reference join, as :func:`_pair_by_number` joins
       them, however old they are.
+    * (9) An order number the local AI read that a check digit makes its
+      carrier's tracking number becomes the tracking number, as the AI's
+      readings are checked since 0.7.1 (GLS's 12-digit numbers): on parcels
+      and in answers waiting in "Needs review". The one other parcel with
+      that tracking number, or that gives it as an order, then joins, as
+      e-mails and step 8 join them.
     * A shop's recommendations read as items are dropped.
     * Parcels of one order that are the same package are merged, undoably.
     * Orders are recorded again under the current order keys.
@@ -7978,8 +8143,9 @@ def repair_store(data: ParcelsData, now: datetime, since: int = 0) -> set[str]:
 
     The other steps can run again harmlessly. The fourth step's counts go to
     the engine state under ``AMAZON_REPAIR_KEY``, the fifth's under
-    ``PLACEHOLDER_REPAIR_KEY``, the sixth's under ``FRAGMENT_REPAIR_KEY``
-    and the eighth's under ``NUMBER_REPAIR_KEY``.
+    ``PLACEHOLDER_REPAIR_KEY``, the sixth's under ``FRAGMENT_REPAIR_KEY``,
+    the eighth's under ``NUMBER_REPAIR_KEY`` and the ninth's under
+    ``AI_ORDER_REPAIR_KEY``.
     """
     unproven = {"origins": 0, "senders": 0, "answers": 0}
     for domain, prefs in data.senders.items():
@@ -8042,6 +8208,23 @@ def repair_store(data: ParcelsData, now: datetime, since: int = 0) -> set[str]:
             "parcels": _pair_by_number(
                 data, list(data.parcels.values()), apart, now, merged, suggest=False
             )
+        }
+    if since < 9:
+        moved, answers = _move_ai_orders(data, now)
+        changed |= moved
+        joined = _join_same_numbers(data, moved, apart, now, merged)
+        joined += _pair_by_number(
+            data,
+            [data.parcels[pid] for pid in moved if pid in data.parcels],
+            apart,
+            now,
+            merged,
+            suggest=False,
+        )
+        data.engine[AI_ORDER_REPAIR_KEY] = {
+            "parcels": len(moved),
+            "answers": answers,
+            "joined": joined,
         }
     _merge_by_order(data, None, apart, now, merged)
     _pair_by_day(data, _reconcile_pool(data, _EPOCH), apart, now, merged)

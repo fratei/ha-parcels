@@ -1414,6 +1414,24 @@ NEWS_WITH_SURVEYS = [
             MailKind.DELIVERED,
         ),
         (
+            "ups-picked-up",
+            "mcinfo@ups.com",
+            "ups",
+            "Parcel picked up! Tell us how we did",
+            "Hello Alex,\n\nYour package 1Z999AA10123456784 was collected today at "
+            "08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            "ups-youve-collected",
+            "mcinfo@ups.com",
+            "ups",
+            "You've collected your order \u2013 rate us",
+            "Hello Alex,\n\nYour package 1Z999AA10123456784 was collected today at "
+            "08:12.\n",
+            MailKind.DELIVERED,
+        ),
+        (
             "gls-bien-retire",
             "noreply@gls-group.com",
             "gls",

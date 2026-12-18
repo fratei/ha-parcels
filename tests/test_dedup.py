@@ -47,12 +47,14 @@ from custom_components.parcels.dedup import (
 )
 from custom_components.parcels.models import (
     Origin,
+    Parcel,
     ParcelEvent,
     ParcelsData,
     Source,
     Suggestion,
 )
 from custom_components.parcels.parsers.base import Eta
+from custom_components.parcels.views import Viewer
 
 from .factories import T0, at, contribution
 
@@ -2310,7 +2312,8 @@ def _shop_news(
 def test_guess_never_shows_a_private_parcel_to_someone_else(accept: bool) -> None:
     """Someone else's e-mail isn't guessed into a private parcel: it's suggested.
 
-    Accepting the suggestion shares the parcel, as merging by hand does.
+    Accepting the suggestion joins them: the private parcel stays its
+    people's alone, as when merging by hand (#33).
     """
     data = ParcelsData()
     tracked = apply_contribution(data, _tracked_shop(private=True), T0)
@@ -2338,7 +2341,7 @@ def test_guess_never_shows_a_private_parcel_to_someone_else(accept: bool) -> Non
             data, tracked.parcel_id, str(news.parcel_id), at(hours=6)
         )
         assert merged.private
-        assert merged.state.owners == ("person.one", "person.two")
+        assert merged.state.owners == ("person.one",)
         assert list(data.parcels) == [tracked.parcel_id]
     else:
         dismiss_suggestion(data, tracked.parcel_id, [str(news.parcel_id)])
@@ -2498,6 +2501,168 @@ def test_new_owner_of_a_private_parcel_doesnt_see_its_guesses() -> None:
     assert add_owner(data, "b", "person.two", at(hours=4)) == {public.parcel_id}
     assert len(data.parcels) == 1
     assert add_owner(data, "a", "person.one", at(hours=4)) == set()
+
+
+# -- Private parcels keep their people (#33) ---------------------------------
+
+GIFT = "RR123456785PT"
+
+
+def _sams_gift(**kwargs: object) -> Contribution:
+    return contribution(
+        "msg:gift#0",
+        carrier="ctt",
+        number=GIFT,
+        merchant="Loja Exemplo",
+        items=("Board game",),
+        owner="person.sam",
+        private=True,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def _alexs_news(owner: str = "person.alex", hours: int = 30) -> Contribution:
+    return contribution(
+        f"msg:news-{owner}#0",
+        kind=MailKind.IN_TRANSIT,
+        time=at(hours=hours),
+        carrier="ctt",
+        number=GIFT,
+        owner=owner,
+    )
+
+
+@pytest.mark.parametrize("private_first", [True, False])
+def test_someone_elses_email_joins_a_private_parcel_without_them(
+    private_first: bool,
+) -> None:
+    """Sam's private parcel and the carrier's e-mail in Alex's mailbox are one
+    parcel, in either order of arrival, Sam's alone: Alex's e-mail doesn't
+    make Alex one of its people, and joined to Sam's private order, Alex's
+    parcel is Sam's (#33)."""
+    data = ParcelsData()
+    items = (
+        (_sams_gift(), _alexs_news())
+        if private_first
+        else (_alexs_news(hours=0), _sams_gift(time=at(hours=1)))
+    )
+    for item in items:
+        apply_contribution(data, item, item.origin.time)
+
+    (parcel,) = data.parcels.values()
+    assert len(parcel.origins) == 2
+    assert parcel.private
+    assert parcel.state.owners == ("person.sam",)
+    alex = Viewer(is_admin=True, persons=frozenset({"person.alex"}))
+    assert not alex.can_see(parcel)
+
+
+def test_made_private_it_keeps_the_owners_it_has() -> None:
+    """Marked private, a parcel keeps the owners it has then; news from a
+    third mailbox doesn't add theirs. Made shared again, its owners are its
+    e-mails' again (#33)."""
+    data = ParcelsData()
+    first = apply_contribution(data, _alexs_news(hours=0), T0)
+    apply_contribution(data, _alexs_news("person.sam", hours=1), at(hours=1))
+    parcel = data.parcels[str(first.parcel_id)]
+    assert parcel.state.owners == ("person.alex", "person.sam")
+
+    update_parcel(data, parcel.id, {"private": True}, at(hours=2), ("person.kim",))
+    apply_contribution(data, _alexs_news("person.kim", hours=3), at(hours=3))
+
+    assert parcel.private_owners == ("person.alex", "person.sam")
+    assert parcel.state.owners == ("person.alex", "person.sam")
+    update_parcel(data, parcel.id, {"private": False}, at(hours=4))
+    assert parcel.private_owners is None
+    assert parcel.state.owners == ("person.alex", "person.kim", "person.sam")
+
+
+def test_made_private_without_owners_it_is_its_markers() -> None:
+    """A parcel nobody's mailbox gave is its marker's once private (#33)."""
+    data = ParcelsData()
+    added = apply_contribution(data, _alexs_news(owner=None), T0)  # type: ignore[arg-type]
+    parcel = data.parcels[str(added.parcel_id)]
+    assert parcel.state.owners == ()
+
+    update_parcel(data, parcel.id, {"private": True}, at(hours=1), ("person.sam",))
+
+    assert parcel.state.owners == ("person.sam",)
+
+
+def test_a_private_parcels_part_split_off_is_its_emails_people() -> None:
+    """Split, a private parcel's part stays private, its people its own
+    e-mails'; the rest keeps its own people (#33)."""
+    data = ParcelsData()
+    gift = apply_contribution(data, _sams_gift(), T0)
+    other = dataclasses.replace(
+        _alexs_news(),
+        origin=dataclasses.replace(
+            _alexs_news().origin, tracking_number="RR987654321PT"
+        ),
+    )
+    news = apply_contribution(data, other, at(hours=30))
+    parcel = merge_parcels(
+        data, str(gift.parcel_id), [str(news.parcel_id)], at(hours=30)
+    )
+    assert parcel.state.owners == ("person.sam",)
+
+    new = split_parcel(data, parcel.id, ["msg:news-person.alex#0"], at(hours=31))
+
+    assert (new.private, new.state.owners) == (True, ("person.alex",))
+    assert (parcel.private, parcel.state.owners) == (True, ("person.sam",))
+
+
+def test_a_private_parcel_stored_by_0_7_0_keeps_its_owners() -> None:
+    """A 0.7.0 store loads as it was, with no repair: a private parcel's
+    owners are its e-mails' until news joins it, and then stay those (#33).
+    Only a private parcel stores its fixed owners."""
+    data = ParcelsData()
+    gift = apply_contribution(data, _sams_gift(), T0)
+    stored = data.parcels[str(gift.parcel_id)].as_dict()
+    del stored["private_owners"]
+    old = Parcel.from_dict(stored)
+    assert old.private_owners is None
+    assert old.state.owners == ("person.sam",)
+    data.parcels = {old.id: old}
+
+    apply_contribution(data, _alexs_news(), at(hours=30))
+
+    assert old.state.owners == ("person.sam",)
+    assert old.as_dict()["private_owners"] == ["person.sam"]
+    old.private = False
+    assert "private_owners" not in old.as_dict()
+
+
+@pytest.mark.parametrize("restart_first", [True, False])
+def test_a_private_parcel_of_no_one_stays_no_ones_over_a_restart(
+    restart_first: bool,
+) -> None:
+    """Made private with no owners, by an automation or a user without a
+    person, a parcel stays no one's over a restart: the e-mail from Sam's
+    mailbox that joins it, before or after, doesn't make it Sam's (#33)."""
+    data = ParcelsData()
+    added = apply_contribution(data, _alexs_news(owner=None), T0)  # type: ignore[arg-type]
+    update_parcel(data, str(added.parcel_id), {"private": True}, at(hours=1))
+
+    def restart() -> Parcel:
+        (parcel,) = data.parcels.values()
+        stored = json.loads(json.dumps(parcel.as_dict()))
+        assert stored["private_owners"] == []
+        data.parcels = {parcel.id: Parcel.from_dict(stored)}
+        return data.parcels[parcel.id]
+
+    if restart_first:
+        restart()
+    apply_contribution(data, _alexs_news("person.sam", hours=30), at(hours=30))
+    parcel = restart()
+
+    assert len(parcel.origins) == 2
+    assert parcel.private_owners == ()
+    assert parcel.state.owners == ()
+    sam = Viewer(is_admin=False, persons=frozenset({"person.sam"}))
+    alex = Viewer(is_admin=True, persons=frozenset({"person.alex"}))
+    assert not sam.can_see(parcel)
+    assert alex.can_see(parcel)
 
 
 def _guessed_and_unowned() -> ParcelsData:

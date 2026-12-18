@@ -13,6 +13,20 @@ export function callParcelsService(
 }
 
 /**
+ * Calls a `parcels.*` service that answers, and returns its answer, or null
+ * when it has none. Failures are thrown.
+ */
+export async function callParcelsServiceForResponse(
+  hass: HomeAssistant,
+  service: string,
+  data: Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
+  const result = await hass.callService(DOMAIN, service, data, undefined, false, true);
+  const response = (result as { response?: unknown } | null | undefined)?.response;
+  return typeof response === "object" && response !== null ? (response as Record<string, unknown>) : null;
+}
+
+/**
  * Calls a `parcels.*` service that answers with `{parcel_id}` (split and merge)
  * and returns that ID, or null when the answer has none. Failures are thrown.
  */
@@ -21,12 +35,7 @@ export async function callParcelsServiceForParcel(
   service: string,
   data: Record<string, unknown>,
 ): Promise<string | null> {
-  const result = await hass.callService(DOMAIN, service, data, undefined, false, true);
-  const response = (result as { response?: unknown } | null | undefined)?.response;
-  if (typeof response !== "object" || response === null) {
-    return null;
-  }
-  const parcelId = (response as { parcel_id?: unknown }).parcel_id;
+  const parcelId = (await callParcelsServiceForResponse(hass, service, data))?.parcel_id;
   return typeof parcelId === "string" && parcelId !== "" ? parcelId : null;
 }
 

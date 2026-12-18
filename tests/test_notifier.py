@@ -59,7 +59,9 @@ from custom_components.parcels.dedup import (
     repair_store,
     unarchive_parcel,
     undo_delivery,
+    update_parcel,
 )
+from custom_components.parcels.engine import AddedParcel, add_by_hand
 from custom_components.parcels.models import (
     Origin,
     Parcel,
@@ -1634,6 +1636,195 @@ async def test_archiving_takes_a_parcels_notification_off(env: Env) -> None:
     assert restored["data"]["push"] == {"interruption-level": "passive"}
     assert android["data"]["alert_once"] is True
     assert "priority" not in android["data"]
+
+
+async def test_a_parcel_made_private_leaves_other_peoples_devices(env: Env) -> None:
+    """Made private, a parcel leaves the devices of people who aren't its
+    owners, once: its notification on iPads and Android phones, its activity
+    on iPhones. Its owner's devices keep theirs, and only they hear of it
+    after (#33)."""
+    alex_iphone = env.phone("Alex iPhone", ALEX)
+    alex_ipad = env.phone("Alex iPad", ALEX, "ipad")
+    alex_pixel = env.phone("Alex Pixel", ALEX, "android")
+    sam = env.phone("Sam iPhone", SAM)
+    env.hub()
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="gls", owners=(SAM,))
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    for phone in (alex_iphone, alex_ipad, alex_pixel, sam):
+        assert phone.take()
+
+    await env.goto(at(9, 30))
+    update_parcel(env.host.data, parcel.id, {"private": True}, dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert parcel.state.owners == (SAM,)
+    assert alex_ipad.take() == alex_pixel.take() == [end(tag_of(parcel))]
+    assert alex_iphone.take() == [end(tag_of(parcel))]
+    assert sam.take() == []
+    await env.goto(at(9, 45))
+    env.changed()
+    await env.settle()
+    assert alex_iphone.take() == alex_ipad.take() == alex_pixel.take() == []
+
+    await env.goto(at(10))
+    env.change(parcel, S.DELIVERED, when=at(10))
+    await env.settle()
+    assert alex_iphone.take() == alex_ipad.take() == alex_pixel.take() == []
+    assert sam.take()
+
+
+async def test_a_parcel_joined_to_a_private_order_leaves_its_devices(
+    env: Env,
+) -> None:
+    """Alex's parcel joins Sam's private order: it's Sam's alone, so it leaves
+    Alex's iPad and Android phone, once; Sam's iPhone keeps its activity (#33)."""
+    alex_ipad = env.phone("Alex iPad", ALEX, "ipad")
+    alex_pixel = env.phone("Alex Pixel", ALEX, "android")
+    sam = env.phone("Sam iPhone", SAM)
+    env.hub()
+    carrier_news = env.parcel(eta=on(), carrier="gls", owners=(ALEX,))
+    gift = env.parcel(eta=on(), merchant="Etsy", owners=(SAM,), private=True)
+    await env.start()
+    await env.goto(at(9))
+    env.change(carrier_news, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    assert summary(alex_ipad.take()) == summary(alex_pixel.take())
+    sam.take()
+
+    await env.goto(at(9, 30))
+    merged = merge_parcels(env.host.data, carrier_news.id, [gift.id], dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert merged.private
+    assert merged.state.owners == (SAM,)
+    assert alex_ipad.take() == alex_pixel.take() == [end(tag_of(carrier_news))]
+    await env.goto(at(9, 45))
+    env.changed()
+    await env.settle()
+    assert alex_ipad.take() == alex_pixel.take() == []
+
+
+@pytest.mark.parametrize("at_start", [False, True], ids=["merged", "at-start"])
+async def test_a_shared_parcel_merged_into_a_private_one_leaves_other_devices(
+    env: Env, at_start: bool
+) -> None:
+    """Alex's shared parcel merged into Sam's private one, by hand, by an
+    automatic join of the newer into the older, or by repair 9 as the engine
+    starts: it leaves Alex's iPad, Android phone and iPhone, once, its
+    survivor found by its origins (#33)."""
+    alex_iphone = env.phone("Alex iPhone", ALEX)
+    alex_ipad = env.phone("Alex iPad", ALEX, "ipad")
+    alex_pixel = env.phone("Alex Pixel", ALEX, "android")
+    sam = env.phone("Sam iPhone", SAM)
+    env.hub()
+    gift = env.parcel(eta=on(), merchant="Etsy", owners=(SAM,), private=True)
+    shared = env.parcel(eta=on(), carrier="gls", owners=(ALEX,))
+    await env.start()
+    await env.goto(at(9))
+    env.change(shared, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    for phone in (alex_iphone, alex_ipad, alex_pixel, sam):
+        assert phone.take()
+
+    await env.goto(at(9, 30))
+
+    def merge() -> None:
+        merge_parcels(env.host.data, gift.id, [shared.id], dt_util.utcnow())
+
+    if at_start:
+        await env.restart(merge)
+    else:
+        merge()
+        env.changed()
+    await env.settle()
+    assert env.host.data.parcels[gift.id].state.owners == (SAM,)
+    assert alex_ipad.take() == alex_pixel.take() == [end(tag_of(shared))]
+    assert alex_iphone.take() == [end(tag_of(shared))]
+    await env.goto(at(9, 45))
+    env.changed()
+    await env.settle()
+    assert alex_iphone.take() == alex_ipad.take() == alex_pixel.take() == []
+
+
+async def test_a_parcel_shared_again_comes_back_quietly(env: Env) -> None:
+    """Made shared again, a parcel's news comes back quietly to the devices it
+    left: they had it, as after muting (#33)."""
+    alex_ipad = env.phone("Alex iPad", ALEX, "ipad")
+    alex_pixel = env.phone("Alex Pixel", ALEX, "android")
+    env.phone("Sam iPhone", SAM)
+    env.hub()
+    parcel = env.parcel(eta=on(), merchant="Zalando", carrier="gls", owners=(SAM,))
+    await env.start()
+    await env.goto(at(9))
+    env.change(parcel, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    out = summary(alex_ipad.take())
+    assert summary(alex_pixel.take()) == out
+
+    await env.goto(at(9, 30))
+    update_parcel(env.host.data, parcel.id, {"private": True}, dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert alex_ipad.take() == alex_pixel.take() == [end(tag_of(parcel))]
+
+    await env.goto(at(10))
+    update_parcel(env.host.data, parcel.id, {"private": False}, dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    [restored] = alex_ipad.take()
+    [android] = alex_pixel.take()
+    assert summary([restored]) == summary([android]) == out
+    assert restored["data"]["push"] == {"interruption-level": "passive"}
+    assert android["data"]["alert_once"] is True
+    assert "priority" not in android["data"]
+
+
+async def test_someone_elses_number_added_as_private_leaves_its_devices_alone(
+    env: Env,
+) -> None:
+    """Sam types the number of Alex's shared parcel with Private on: it joins
+    the parcel, which stays shared, and Alex's devices hear nothing (#33)."""
+    alex_iphone = env.phone("Alex iPhone", ALEX)
+    alex_ipad = env.phone("Alex iPad", ALEX, "ipad")
+    alex_pixel = env.phone("Alex Pixel", ALEX, "android")
+    env.hub()
+    shared = env.parcel(eta=on(), carrier="gls", owners=(ALEX,))
+    await env.start()
+    await env.goto(at(9))
+    env.change(shared, S.OUT_FOR_DELIVERY, eta=on())
+    await env.settle()
+    for phone in (alex_iphone, alex_ipad, alex_pixel):
+        assert phone.take()
+
+    await env.goto(at(9, 30))
+    now = dt_util.utcnow()
+    origin = Origin(
+        id="man:p_typed",
+        source=Source.MANUAL,
+        time=now,
+        carrier="gls",
+        tracking_number=shared.state.tracking_number,
+        owners=(SAM,),
+        confirmed=True,
+    )
+    event = ParcelEvent(
+        time=now,
+        source=Source.MANUAL,
+        origin=origin.id,
+        status=S.SHIPPED,
+        kind=MailKind.SHIPPED,
+    )
+    added = add_by_hand(env.host.data, origin, event, True, None, now)
+    env.changed()
+    await env.settle()
+
+    assert added == AddedParcel(shared.id, already_tracked=True)
+    assert not shared.private
+    assert shared.state.owners == (ALEX,)
+    assert alex_iphone.take() == alex_ipad.take() == alex_pixel.take() == []
 
 
 async def test_a_parcel_brought_back_delivered_reaches_iphones_quietly(

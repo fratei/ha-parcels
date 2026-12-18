@@ -103,6 +103,7 @@ from .customer_returns import (
     return_origin,
 )
 from .dedup import (
+    AI_ORDER_REPAIR_KEY,
     AMAZON_LINKS_KEY,
     AMAZON_REPAIR_KEY,
     FRAGMENT_REPAIR_KEY,
@@ -138,6 +139,8 @@ from .dedup import (
     message_outputs,
     message_shells,
     number_key_text,
+    parcel_numbers,
+    parcel_reference_keys,
     reconcile,
     relay_tie_count,
     remove_message,
@@ -649,6 +652,60 @@ class Refetch:
     gone: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class AddedParcel:
+    """The result of adding a parcel by hand."""
+
+    parcel_id: str
+    # The number was already a parcel's, which stays as it is (#33).
+    already_tracked: bool = False
+
+
+def _tracked_keys(parcel: Parcel) -> set[JoinKey]:
+    """Return the keys of what a parcel is tracked by.
+
+    Its tracking numbers, whatever their carrier, shipment references and
+    Amazon shipments: not its orders, even one that may be a tracking
+    number (see ``join_keys``).
+    """
+    keys: set[JoinKey] = {("number", key.number) for key in parcel_numbers(parcel)}
+    keys.update(("reference", *key) for key in parcel_reference_keys(parcel))
+    keys.update(("shipment", value) for value in parcel.state.amazon_shipment_ids)
+    return keys
+
+
+def tracked_by_hand(data: ParcelsData, origin: Origin) -> str | None:
+    """Return the parcel a number typed by hand already tracks, if any.
+
+    ``origin`` is the hand add's. The same number counts whatever carrier
+    was typed with it. Of several parcels, one with that very number comes
+    first, not a package that only shares its shipment's reference (Paack's
+    "…_1", "…_2"), then one of who adds it, then a shared one.
+    """
+    added = Parcel(
+        id=origin.id,
+        created=origin.time,
+        updated=origin.time,
+        origins={origin.id: origin},
+    )
+    keys = _tracked_keys(added)
+    tracked = [
+        p for p in data.parcels.values() if not keys.isdisjoint(_tracked_keys(p))
+    ]
+    if not tracked:
+        return None
+    owners = set(origin.owners)
+    numbers = {key for key in keys if key[0] == "number"}
+    return min(
+        tracked,
+        key=lambda p: (
+            numbers.isdisjoint(_tracked_keys(p)),
+            owners.isdisjoint(p.state.owners),
+            p.private,
+        ),
+    ).id
+
+
 @callback
 def get_engine(hass: HomeAssistant) -> ParcelsEngine | None:
     """Return the engine of the loaded hub entry."""
@@ -680,6 +737,41 @@ def _held(parcel: Parcel) -> tuple[Any, ...]:
     """Return what a parcel shows devices: its statuses and when it's due."""
     state = parcel.state
     return (state.status, state.news_status, state.eta)
+
+
+def add_by_hand(
+    data: ParcelsData,
+    origin: Origin,
+    event: ParcelEvent,
+    private: bool,
+    check: KeyCheck | None,
+    now: datetime,
+) -> AddedParcel:
+    """Add the parcel of a number typed by hand: ``origin`` and its ``event``.
+
+    A number or shipment reference that's already a parcel's leaves that
+    parcel as it is, for everyone, its owners included (#33): nothing
+    joins it, so the carrier, shop and Private typed with it don't apply,
+    and its owners edit it to change it (see ``tracked_by_hand``).
+    Otherwise ``check`` gets the keys the parcel can join others by, such
+    as the order a typed number may be (see ``typed_order_key``), and
+    raises to refuse them.
+    """
+    if (tracked := tracked_by_hand(data, origin)) is not None:
+        return AddedParcel(tracked, already_tracked=True)
+    added = Parcel(
+        id=origin.id,
+        created=now,
+        updated=now,
+        origins={origin.id: origin},
+        events=[event],
+    )
+    if check is not None:
+        check(join_keys(added))
+    applied = apply_contribution(
+        data, Contribution(origin=origin, events=[event], private=private), now
+    )
+    return AddedParcel(str(applied.parcel_id))
 
 
 class ParcelsEngine:
@@ -5033,10 +5125,30 @@ class ParcelsEngine:
         owners: Sequence[str] = (),
         check: KeyCheck | None = None,
     ) -> str:
-        """Add a parcel by tracking number; returns its ID.
+        """Add a parcel by tracking number; returns its ID (see ``add_by_number``)."""
+        return self.add_by_number(
+            tracking_number,
+            carrier=carrier,
+            merchant=merchant,
+            private=private,
+            owners=owners,
+            check=check,
+        ).parcel_id
 
-        ``check`` gets the keys the parcel can join others by, and raises to
-        refuse them.
+    def add_by_number(
+        self,
+        tracking_number: str,
+        *,
+        carrier: str | None = None,
+        merchant: str | None = None,
+        private: bool = False,
+        owners: Sequence[str] = (),
+        check: KeyCheck | None = None,
+    ) -> AddedParcel:
+        """Add a parcel by tracking number (see ``add_by_hand``).
+
+        ``owners`` are the people of who adds it, and ``check`` may refuse
+        the keys it can join others by.
         """
         carrier = manual_carrier(tracking_number, carrier)
         number = manual_number(tracking_number, carrier)
@@ -5054,6 +5166,9 @@ class ParcelsEngine:
             owners=tuple(owners),
             confirmed=True,
         )
+        if (tracked := tracked_by_hand(self.data, origin)) is not None:
+            # Nothing changes, so nothing is saved or told.
+            return AddedParcel(tracked, already_tracked=True)
         event = ParcelEvent(
             time=now,
             source=Source.MANUAL,
@@ -5061,21 +5176,7 @@ class ParcelsEngine:
             status=ParcelStatus.SHIPPED,
             kind=MailKind.SHIPPED,
         )
-        if check is not None:
-            added = Parcel(
-                id=origin.id,
-                created=now,
-                updated=now,
-                origins={origin.id: origin},
-                events=[event],
-            )
-            check(join_keys(added))
-        applied = self._run(
-            apply_contribution,
-            Contribution(origin=origin, events=[event], private=private),
-            now,
-        )
-        return applied.parcel_id
+        return self._run(add_by_hand, origin, event, private, check, now)
 
     def update(
         self,
@@ -5083,12 +5184,14 @@ class ParcelsEngine:
         changes: Mapping[str, Any],
         *,
         check: KeyCheck | None = None,
+        marker: Iterable[str] = (),
     ) -> None:
         """Edit a parcel.
 
         ``check`` gets the keys the edit gives the parcel, and raises to refuse
         them. A tracking number the edit sets counts even if the parcel had it:
-        any parcel with it joins.
+        any parcel with it joins. ``marker`` are the people of who edits it:
+        made private without owners, it's theirs (#33).
         """
         parcel = self.parcel(parcel_id)
         remind = changes.get(RETURN_REMINDER)
@@ -5113,7 +5216,7 @@ class ParcelsEngine:
             if not changes:
                 self.async_changed(reconcile=False)
                 return
-        self._run(update_parcel, parcel_id, dict(changes), now)
+        self._run(update_parcel, parcel_id, dict(changes), now, tuple(marker))
 
     @staticmethod
     def _edited_keys(
@@ -5372,6 +5475,7 @@ class ParcelsEngine:
             "placeholder_items_repaired": data.engine.get(PLACEHOLDER_REPAIR_KEY),
             "fragment_items_repaired": data.engine.get(FRAGMENT_REPAIR_KEY),
             "number_order_joined": data.engine.get(NUMBER_REPAIR_KEY),
+            "ai_order_tracking_moved": data.engine.get(AI_ORDER_REPAIR_KEY),
             # The months whose totals hold parcels retention forgot.
             "statistics_months": len(stored_months(data)),
             "owner_tools": dict(self.owner_counts),

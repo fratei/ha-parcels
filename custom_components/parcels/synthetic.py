@@ -23,6 +23,7 @@ from .parsers.tracking import (
     check_digit_ok,
     correos_express_shipment,
     detect_carrier,
+    gls_check_digit,
     is_s10,
     normalize_tracking_number,
     s10_check_digit,
@@ -102,8 +103,7 @@ def _dhl20(body: str) -> str:
 
 def _gls12(body: str) -> str:
     """GLS's 12 digits: the first 11 weighted 3, 1 from the right, then -sum-1."""
-    total = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(body[::-1]))
-    return str((-total - 1) % 10)
+    return str(gls_check_digit(body))
 
 
 def _fedex12(body: str) -> str:
