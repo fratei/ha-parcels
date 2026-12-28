@@ -7,6 +7,7 @@ export function makeParcel(overrides: Partial<Parcel> = {}): Parcel {
     merchant: null,
     seller: null,
     name: null,
+    carried_orders: 0,
     carrier: null,
     carrier_name: null,
     tracking_number: null,

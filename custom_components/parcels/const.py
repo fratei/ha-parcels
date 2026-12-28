@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.7.1"
+VERSION: Final = "0.7.2"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1
@@ -385,3 +385,7 @@ REASON_AI_FILL: Final = "ai_fill"
 # A carrier that says it never asks for payment online asked to pay (GLS):
 # it may be a scam.
 REASON_PAYMENT_REQUEST: Final = "payment_request"
+# A shop's news that its order came, or went back, names no package while
+# the order's packages with tracking numbers are all on their way: the user
+# says which it's about (#39).
+REASON_ORDER_NEWS: Final = "order_news"

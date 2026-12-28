@@ -4,7 +4,8 @@ The model reads one e-mail at a time. The e-mail is untrusted data: it is
 placed between fixed markers, marker-like runs of angle brackets and
 invisible control characters in it are removed, and links are reduced to
 their domain plus any tracking numbers in the URL. Links are never fetched
-and full URLs are never shown to the model.
+and full URLs are never shown to the model. Amazon's shipment ID in its
+links is no tracking number, so the model never sees it as one (#41).
 
 The output structure asks for every field and uses only text and select
 selectors: optional fields were left out by small models, and the date and
@@ -30,6 +31,7 @@ import probatio
 
 from ..const import AI_MAX_INPUT_CHARS, MailKind
 from ..parsers.base import MailMessage
+from ..parsers.senders import lookup
 from ..parsers.tracking import (
     is_s10,
     normalize_tracking_number,
@@ -366,14 +368,21 @@ def _link_values(url: str) -> tuple[list[str], list[str]]:
     """
     try:
         parts = urlsplit(url)
+        host = parts.hostname
     except ValueError:
         return [], []
     values: list[str] = []
     nested: list[str] = []
+    amazon = (info := lookup(host) if host else None) is not None and (
+        info.parser == "amazon"
+    )
     for query in (parts.query, parts.fragment):
         for key, value in parse_qsl(query):
             if value.strip().lower().startswith(("http://", "https://")):
                 nested.append(value.strip())
+            elif amazon and key.lower() == "shipmentid":
+                # Amazon's shipment ID ("D1M2K3004" for a seller's order).
+                continue
             elif _LINK_KEY_RE.search(key) or key.lower() in _LINK_EXACT_KEYS:
                 values.extend(re.split(r"[,;|\s]+", value))
     segments = [unquote(segment) for segment in parts.path.split("/") if segment]

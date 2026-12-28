@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 import copy
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from http import HTTPStatus
 import json
@@ -49,16 +50,20 @@ from custom_components.parcels.const import (
     ParcelStatus,
 )
 from custom_components.parcels.dedup import (
+    REASON_AMAZON_TRACKING,
     REPAIR_KEY,
     REPAIR_VERSION,
     Contribution,
     apply_contribution,
     merge_parcels,
     split_parcel,
+    told_with_their_box,
+    undo_auto_merge,
 )
 from custom_components.parcels.engine import ParcelsEngine, get_engine
 from custom_components.parcels.models import (
     PARCELAPP_PREFIX,
+    AutoMerge,
     Origin,
     Parcel,
     ParcelEvent,
@@ -90,6 +95,7 @@ from custom_components.parcels.parcelapp.sync import (
     ParcelAppSync,
     delivery_key,
     order_number,
+    repair_ordered,
     status_code,
 )
 from custom_components.parcels.parsers.base import Eta
@@ -2243,6 +2249,7 @@ def amazon_order(
     *,
     eta: Eta | None = None,
     age: timedelta = timedelta(days=2),
+    kind: MailKind = MailKind.ORDER,
 ) -> Parcel:
     """Add the parcel of an Amazon order e-mail, without a tracking number."""
     return add_parcel(
@@ -2250,7 +2257,7 @@ def amazon_order(
         name,
         None,
         carrier=None,
-        kind=MailKind.ORDER,
+        kind=kind,
         merchant="Amazon",
         orders=(number,),
         eta=eta,
@@ -2504,10 +2511,17 @@ async def test_amazon_delivery_with_two_parcels_due_is_a_suggestion(
     engine: ParcelsEngine,
     parcel_app: FakeParcelApp,
 ) -> None:
-    """With two Amazon parcels due the day a delivery is out, the user picks."""
-    first = amazon_order(engine, "a", eta=Eta(TODAY, TODAY))
+    """With two Amazon parcels shipped and due the day a delivery is out, the
+    user picks."""
+    shipped = MailKind.SHIPPED
+    first = amazon_order(engine, "a", eta=Eta(TODAY, TODAY), kind=shipped)
     second = amazon_order(
-        engine, "b", "405-7654321-7654321", eta=Eta(TODAY, TODAY), age=timedelta(1)
+        engine,
+        "b",
+        "405-7654321-7654321",
+        eta=Eta(TODAY, TODAY),
+        age=timedelta(1),
+        kind=shipped,
     )
     assert first.id != second.id
     parcel_app.deliveries = [
@@ -3169,6 +3183,240 @@ async def test_shipment_read_again_keeps_its_box(
     assert joined.origins[oid].amazon_shipment_id == f"{SHIPMENT}#1"
 
 
+async def test_date_given_back_after_an_undo_is_no_news(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+) -> None:
+    """In a box whose e-mail gives a time window, Parcel's date of the orders
+    it carries is left out. After an Undo the next read gives it back: that
+    isn't news, as the orders were told with their box; another day is
+    (#38 round 3)."""
+    window = Eta(TODAY, TODAY, time(10), time(13))
+    box = add_parcel(
+        engine,
+        "box",
+        CTT_EXPRESS,
+        carrier="ctt_expresso",
+        kind=MailKind.OUT_FOR_DELIVERY,
+        eta=window,
+        label="cttexpress.com",
+        age=timedelta(hours=2),
+    )
+    orders = ("405-1234567-1234561", "405-1234567-1234562")
+    keys = [order.replace("-", "") for order in orders]
+    parcel_app.deliveries = [
+        amazon(
+            order,
+            extra_information=f"Sh{index}pment0",
+            date_expected="2026-11-17 00:00:00",
+        )
+        for index, order in enumerate(orders, 1)
+    ]
+    await read(hass, freezer, parcel_app)
+    followed = [holder(engine, key) for key in keys]
+    oids = [PARCELAPP_PREFIX + key for key in keys]
+    now = dt_util.utcnow()
+    merge_parcels(
+        engine.data, box.id, [parcel.id for parcel in followed if parcel], now
+    )
+    box = engine.data.parcels[box.id]
+    box.auto_merged = AutoMerge(
+        origin=oids[0],
+        at=now,
+        reason=REASON_AMAZON_TRACKING,
+        origins=tuple(oids[1:]),
+        groups=tuple((oid,) for oid in oids),
+    )
+    engine.async_changed()
+    await read(hass, freezer, parcel_app)
+    assert [holder(engine, key) for key in keys] == [box, box]
+    assert box.state.eta == window
+    assert all(expected_eta(box, key) == [] for key in keys)
+
+    undo_auto_merge(engine.data, box.id, dt_util.utcnow())
+    engine.async_changed()
+    undone = [holder(engine, key) for key in keys]
+    assert all(parcel is not None and parcel.state.eta is None for parcel in undone)
+    assert told_with_their_box(engine.data, TODAY) == {
+        parcel.id for parcel in undone if parcel
+    }
+
+    parcel_app.deliveries[1]["date_expected"] = "2026-11-18 00:00:00"
+    await read(hass, freezer, parcel_app)
+    first, second = (holder(engine, key) for key in keys)
+    assert first is not None
+    assert second is not None
+    assert first.state.eta == Eta(TODAY, TODAY)
+    assert second.state.eta == Eta(day(18), day(18))
+    assert told_with_their_box(engine.data, TODAY) == {first.id}
+
+
+CEX_BOX = "3230004517800079"
+CTT_BOX = "EA529184065PT"
+# Amazon's tracking of an order due today; then two more scans, which only
+# another carrier's box repeats (notify's M2, made up).
+ORDER_SCANS = (
+    ("Shipped", "2026-11-16 09:00:00"),
+    ("In transit", "2026-11-16 18:05:00"),
+)
+LATER_SCANS = (
+    ("In transit", "2026-11-16 22:40:00"),
+    ("In transit", "2026-11-17 06:15:00"),
+)
+
+
+def order_delivery(*events: tuple[str, str]) -> dict[str, Any]:
+    """Return the Amazon order's delivery, due today."""
+    return amazon(
+        extra_information=SHIPMENT,
+        date_expected="2026-11-17 00:00:00",
+        events=events or ORDER_SCANS,
+    )
+
+
+def box_delivery(number: str, code: str, *events: tuple[str, str]) -> dict[str, Any]:
+    """Return a carrier's box out for delivery today, naming no shop."""
+    return delivery(number, code=code, status=4, description=None, events=events)
+
+
+def ctt_box() -> dict[str, Any]:
+    """Return CTT's box, which repeats three of the order's scans."""
+    return box_delivery(
+        CTT_BOX,
+        "ctt",
+        ("In transit", "2026-11-16 18:05:00"),
+        *LATER_SCANS,
+        ("Out for delivery", "2026-11-17 08:05:00"),
+    )
+
+
+async def test_a_guess_by_the_day_leaves_for_another_carriers_box(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+) -> None:
+    """An Amazon order the shop and the day put in Correos Express's box
+    leaves it for CTT's box, which repeats three of its scans, in the same
+    look, also after a read while it was in the first: its own news never
+    takes the box's carrier (#38 round 3)."""
+    parcel_app.deliveries = [order_delivery()]
+    await read(hass, freezer, parcel_app)
+    window = Eta(TODAY, TODAY, time(9), time(14))
+    guessed = add_parcel(
+        engine,
+        "w",
+        CEX_BOX,
+        carrier="correos_express",
+        kind=MailKind.OUT_FOR_DELIVERY,
+        eta=window,
+        merchant="Amazon",
+        label="correosexpress.com",
+        age=timedelta(minutes=30),
+    )
+    assert guessed is holder(engine, ORDER_KEY)
+    cex = box_delivery(
+        CEX_BOX,
+        "chrexp",
+        ("In transit", "2026-11-16 18:05:00"),
+        ("In transit", "2026-11-17 06:20:00"),
+        ("Out for delivery", "2026-11-17 07:58:00"),
+    )
+    parcel_app.deliveries = [order_delivery(), cex]
+    await read(hass, freezer, parcel_app)
+    paired = holder(engine, ORDER_KEY)
+    assert paired is not None
+    assert paired is holder(engine, CEX_BOX)
+    assert paired.origins[PARCELAPP_PREFIX + ORDER_KEY].carrier is None
+
+    parcel_app.deliveries = [order_delivery(*ORDER_SCANS, *LATER_SCANS), cex, ctt_box()]
+    await read(hass, freezer, parcel_app)
+
+    joined = holder(engine, ORDER_KEY)
+    assert joined is not None
+    assert joined is holder(engine, CTT_BOX)
+    assert joined is not holder(engine, CEX_BOX)
+
+
+async def test_a_one_scan_join_leaves_for_another_carriers_box(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+) -> None:
+    """An Amazon order in Correos Express's box by one scan at the same place
+    leaves it for CTT's box, which repeats three of its scans, in the same
+    look, also after a read while it was in the first (#38 round 3)."""
+    cex = box_delivery(
+        CEX_BOX,
+        "chrexp",
+        ("In transit", "2026-11-16 18:05:00"),
+        ("Out for delivery", "2026-11-17 07:58:00"),
+    )
+    parcel_app.deliveries = [order_delivery(), cex]
+    await read(hass, freezer, parcel_app)
+    box = holder(engine, CEX_BOX)
+    assert box is not None
+    assert box is holder(engine, ORDER_KEY)
+    assert box.auto_merged is not None
+    assert box.auto_merged.reason == REASON_AMAZON_TRACKING
+    await read(hass, freezer, parcel_app)
+    assert holder(engine, ORDER_KEY) is holder(engine, CEX_BOX)
+
+    parcel_app.deliveries = [order_delivery(*ORDER_SCANS, *LATER_SCANS), cex, ctt_box()]
+    await read(hass, freezer, parcel_app)
+
+    joined = holder(engine, ORDER_KEY)
+    assert joined is not None
+    assert joined is holder(engine, CTT_BOX)
+    assert joined is not holder(engine, CEX_BOX)
+
+
+async def test_a_box_carrier_stored_on_an_order_goes_quietly(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+) -> None:
+    """An Amazon order's news that an earlier release stored with its box's
+    carrier loses it at the next read, which tells nothing new (#38 round 3).
+    """
+    cex = box_delivery(
+        CEX_BOX,
+        "chrexp",
+        ("In transit", "2026-11-16 18:05:00"),
+        ("Out for delivery", "2026-11-17 07:58:00"),
+    )
+    parcel_app.deliveries = [order_delivery(), cex]
+    await read(hass, freezer, parcel_app)
+    box = holder(engine, ORDER_KEY)
+    assert box is not None
+    assert box is holder(engine, CEX_BOX)
+    oid = PARCELAPP_PREFIX + ORDER_KEY
+    box.origins[oid] = replace(box.origins[oid], carrier="correos_express")
+    # What 0.7.1 stored: the news with the box's carrier, and its digest.
+    record(engine, ORDER_KEY)["fp"] = "0.7.1"
+    shown = (box.state.status, box.state.news_status, box.state.eta, box.state.carrier)
+    events = [(event.time, event.status) for event in own_events(box, ORDER_KEY)]
+    fired = capture_news(hass)
+
+    await read(hass, freezer, parcel_app)
+
+    cleaned = holder(engine, ORDER_KEY)
+    assert cleaned is box
+    assert cleaned.origins[oid].carrier is None
+    state = cleaned.state
+    assert (state.status, state.news_status, state.eta, state.carrier) == shown
+    assert state.carrier == "correos_express"
+    assert [
+        (event.time, event.status) for event in own_events(box, ORDER_KEY)
+    ] == events
+    assert record(engine, ORDER_KEY)["fp"] != "0.7.1"
+    assert fired == []
+
+
 @pytest.mark.parametrize(
     ("email", "outcome"), [(True, (1, 1, 0, 0)), (False, (1, 0, 1, 0))]
 )
@@ -3232,9 +3480,13 @@ def carrier_delivery(
     number: str = CORREOS,
     *,
     status: int = 2,
-    events: Iterable[tuple[str, str]] = (("Accepted", "2026-11-15 15:12:00"),),
+    events: Iterable[tuple[str, str]] = (("Accepted", "2026-11-15 16:40:00"),),
 ) -> dict[str, Any]:
-    """Return the carrier's delivery Parcel switched the Amazon order to."""
+    """Return the carrier's delivery Parcel switched the Amazon order to.
+
+    Its scan isn't the Amazon delivery's: a scan both repeat joins them by
+    Amazon's tracking whatever the switch decides (#38).
+    """
     return delivery(
         number,
         code="chrexp",
@@ -3645,7 +3897,7 @@ async def test_switch_tie_is_final(
         number=OTHER_CORREOS,
         status=0,
         events=(
-            ("Accepted", "2026-11-15 15:12:00"),
+            ("Accepted", "2026-11-15 16:40:00"),
             ("Delivered", "2026-11-18 11:15:00"),
         ),
     )
@@ -3666,6 +3918,37 @@ async def test_switch_tie_is_final(
         own = holder(engine, number)
         assert own is None or own.id != order.id
     assert switched(engine) == 0
+
+
+async def test_scans_put_tied_orders_in_their_box(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+) -> None:
+    """The switch can't tell two orders of one title apart, but Amazon's
+    tracking of both repeats the carrier's scan, the same minute at the same
+    place: both orders are in that box, undoably (#38)."""
+    order = amazon_order(engine, "a")
+    other = amazon_order(engine, "b", SECOND_ORDER)
+    parcel_app.deliveries = [
+        switched_amazon(),
+        switched_amazon(SECOND_ORDER, OTHER_SHIPMENT),
+    ]
+    await read(hass, freezer, parcel_app)
+    parcel_app.deliveries = [
+        carrier_delivery(events=(("Accepted", "2026-11-15 15:12:00"),))
+    ]
+    await read(hass, freezer, parcel_app)
+
+    box = holder(engine, CORREOS)
+    assert box is not None
+    assert record(engine, CORREOS)["switch"] == ""
+    assert box.auto_merged is not None
+    assert box.auto_merged.reason == "amazon_tracking"
+    assert holder(engine, ORDER_KEY) is box
+    assert holder(engine, SECOND_ORDER_KEY) is box
+    assert {order.id, other.id} & set(engine.data.parcels) <= {box.id}
 
 
 async def test_switch_tie_counts_orders_open_when_it_appeared(
@@ -4909,6 +5192,27 @@ async def test_carrier_code_follows_home_assistant_s_country(
     assert sent == [(CTT_EXPRESS, code)]
 
 
+async def test_deutsche_post_s_numbers_go_as_dp_once(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+) -> None:
+    """DHL's numbers that are Deutsche Post's go under "dp", once, and not a
+    number already in the user's list; DHL's others need a learned code
+    (#42)."""
+    add_parcel(engine, "post", "RR123456785DE", carrier="dhl")
+    add_parcel(engine, "paket", "JJD0001234567890", carrier="dhl")
+    add_parcel(engine, "listed", "RR876543216DE", carrier="dhl")
+    parcel_app.deliveries = [delivery("RR876543216DE", code="dp")]
+
+    await read(hass, freezer, parcel_app)
+    await read(hass, freezer, parcel_app, after=timedelta(days=1))
+
+    sent = [(add["tracking_number"], add["carrier_code"]) for add in parcel_app.adds]
+    assert sent == [("RR123456785DE", "dp")]
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -5185,3 +5489,95 @@ def test_order_number(
 ) -> None:
     """Amazon orders are told by their 3-7-7 form, or Amazon's code."""
     assert order_number(raw, key, code) == expected
+
+
+@pytest.mark.parametrize(
+    ("number", "event", "status"),
+    [
+        (ORDER, "Pedido", ParcelStatus.ORDERED),
+        (ORDER, "Ordered", ParcelStatus.ORDERED),
+        (ORDER, "Bestellt", ParcelStatus.ORDERED),
+        (ORDER, "Commandé", ParcelStatus.ORDERED),
+        (ORDER, "Enviado", ParcelStatus.SHIPPED),
+        (TBA, "Pedido", ParcelStatus.SHIPPED),
+    ],
+    ids=["pt", "en", "de", "fr", "shipped", "carrier-number"],
+)
+async def test_an_amazon_order_the_app_says_was_ordered_isnt_shipped(
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    engine: ParcelsEngine,
+    parcel_app: FakeParcelApp,
+    number: str,
+    event: str,
+    status: ParcelStatus,
+) -> None:
+    """The app's code 8 for an Amazon order whose only event says it was
+    ordered is ordered, not shipped; for a carrier's number it stays shipped
+    (#40)."""
+    amazon_order(engine, "a")
+    parcel_app.deliveries = [
+        amazon(number, status=8, events=((event, "2026-11-16 18:30:00"),))
+    ]
+    await read(hass, freezer, parcel_app)
+
+    key = ORDER_KEY if number == ORDER else number
+    parcel = holder(engine, key)
+    assert parcel is not None
+    assert [entry.status for entry in own_events(parcel, key)] == [status]
+
+
+def test_the_repair_reads_an_amazon_order_shipped_by_code_8_as_ordered() -> None:
+    """Repair 10 reads again as ordered what 0.7.1 read as shipped from the
+    app's code 8 with "Ordered" for an Amazon order, in the parcel and the
+    stored delivery; a carrier number's "shipped" stays (#40)."""
+    data = ParcelsData()
+    order = Origin(
+        id=PARCELAPP_PREFIX + ORDER,
+        source=Source.PARCELAPP,
+        time=at(16, 9),
+        order_numbers=(ORDER,),
+    )
+    carrier = Origin(
+        id=PARCELAPP_PREFIX + TBA,
+        source=Source.PARCELAPP,
+        time=at(16, 9),
+        tracking_number=TBA,
+    )
+    parcel = Parcel(
+        id="p_order",
+        created=at(16, 9),
+        updated=at(16, 9),
+        origins={order.id: order, carrier.id: carrier},
+        events=[
+            ParcelEvent(
+                time=at(16, 9),
+                source=Source.PARCELAPP,
+                origin=order.id,
+                status=ParcelStatus.SHIPPED,
+                label="Pedido",
+            ),
+            ParcelEvent(
+                time=at(16, 9),
+                source=Source.PARCELAPP,
+                origin=carrier.id,
+                status=ParcelStatus.SHIPPED,
+                label="Pedido",
+            ),
+        ],
+    )
+    data.parcels[parcel.id] = parcel
+    data.parcelapp["records"] = {
+        ORDER: {"history": [{"info": "Pedido", "status": "shipped"}], "fp": "x"}
+    }
+
+    assert repair_ordered(data, at(16, 10)) == 1
+
+    assert [event.status for event in parcel.events] == [
+        ParcelStatus.ORDERED,
+        ParcelStatus.SHIPPED,
+    ]
+    assert data.parcelapp["records"][ORDER] == {
+        "history": [{"info": "Pedido", "status": "ordered"}]
+    }
+    assert repair_ordered(data, at(16, 11)) == 0

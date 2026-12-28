@@ -102,6 +102,7 @@ from ..models import (
 from ..parsers.base import Eta, shipment_base
 from ..parsers.details import tracker_details
 from ..parsers.eta import days_off
+from ..parsers.lang import fold
 from ..parsers.tracking import normalize_tracking_number, validate_tracking_number
 from ..quiet import is_quiet
 from ..seventeentrack import add_order, clip_text, refine_status
@@ -118,6 +119,7 @@ from .carriers import (
     UNUSABLE,
     amazon_code,
     amazon_store,
+    deutsche_post_number,
     normalize_code,
     parcel_code,
     parcel_codes,
@@ -182,6 +184,17 @@ STATUSES: Final[dict[int, ParcelStatus]] = {
     7: ParcelStatus.EXCEPTION,
     8: ParcelStatus.SHIPPED,
 }
+# How many parcels repair 10 found ordered, not shipped (#40).
+ORDERED_REPAIR_KEY: Final = "parcelapp_ordered_repaired"
+# What the Parcel app's only event of an Amazon order it got no shipment
+# news of says in its languages: "Ordered", "Pedido". With code 8, that
+# order is ordered, not shipped (#40).
+ORDERED_EVENT_RE: Final = re.compile(
+    r"(?:ordered|order placed|pedido(?: (?:realizado|efetuado|efectuado))?"
+    r"|encomenda(?: efetuada)?|encomendado|bestellt|bestellung aufgegeben"
+    r"|commande(?: passee)?|ordinato|ordine effettuato|besteld"
+    r"|bestelling geplaatst)"
+)
 _KEY_RE: Final = re.compile(r"[!-~]+")
 _AMAZON_ORDER_RE: Final = re.compile(r"\d{3}-\d{7}-\d{7}")
 # Origins whose carrier says how Parcel names it.
@@ -193,6 +206,12 @@ _UNMATCHED: Final = "unmatched"
 _AMAZON_COUNTS: Final = ("by_shipment_id", "by_order", "imported", "other", "unmatched")
 # Between an order number and a shipment ID in the key of a delivery.
 SHIPMENT_SEPARATOR: Final = "#"
+
+
+def _post_number_of_dhl(carrier: str, number: str) -> bool:
+    """Return whether a DHL parcel's number is Deutsche Post's, which goes
+    under "dp" (see :func:`~.carriers.parcel_code`, #42)."""
+    return carrier == "dhl" and deutsche_post_number(number)
 
 
 class _Entry(NamedTuple):
@@ -431,6 +450,15 @@ def _event_text(item: Mapping[str, Any]) -> str | None:
     return clip_text(", ".join(parts))
 
 
+def ordered_event(info: str | None) -> bool:
+    """Return whether a Parcel app event says only that the order was placed,
+    wherever: "Pedido", "Ordered, Madrid"."""
+    if not info:
+        return False
+    text = fold(info).split(",", 1)[0].strip(" .")
+    return bool(ORDERED_EVENT_RE.fullmatch(text))
+
+
 def _stored_status(value: Any) -> ParcelStatus | None:
     try:
         return ParcelStatus(value) if value else None
@@ -621,6 +649,55 @@ def _date_stats(
         "day_only_shapes": _common(day_shapes),
         "marked": _common(marked),
     }
+
+
+def repair_ordered(data: ParcelsData, now: datetime) -> int:
+    """Read again as ordered what the Parcel app said of an Amazon order
+    before it shipped (#40).
+
+    Before 0.7.2, its code 8 with an event saying only "Ordered" made the
+    order shipped. The parcel's event, and the stored delivery's, become
+    ordered; what follows from the time it shipped (estimates, statistics)
+    is worked out from the events. Returns how many parcels changed.
+    """
+    records = data.parcelapp.get("records")
+    records = records if isinstance(records, dict) else {}
+    changed = 0
+    for parcel in data.parcels.values():
+        orders = {
+            oid
+            for oid, origin in parcel.origins.items()
+            if origin.source is Source.PARCELAPP
+            and origin.order_numbers
+            and not origin.tracking_number
+        }
+        fixed = False
+        for event in parcel.events:
+            if (
+                event.origin in orders
+                and event.source is Source.PARCELAPP
+                and event.status is ParcelStatus.SHIPPED
+                and not event.inferred
+                and ordered_event(event.label)
+            ):
+                event.status = ParcelStatus.ORDERED
+                fixed = True
+        for oid in orders:
+            record = records.get(oid.removeprefix(PARCELAPP_PREFIX))
+            if not isinstance(record, dict):
+                continue
+            for item in record.get("history") or ():
+                if (
+                    isinstance(item, dict)
+                    and item.get("status") == ParcelStatus.SHIPPED.value
+                    and ordered_event(item.get("info"))
+                ):
+                    item["status"] = ParcelStatus.ORDERED.value
+                    record.pop("fp", None)
+        if fixed:
+            parcel.touch(now)
+            changed += 1
+    return changed
 
 
 def repair_parcel_dates(data: ParcelsData, now: datetime, tz: tzinfo) -> int:
@@ -1552,7 +1629,7 @@ class ParcelAppSync:
         base = _without(holder or anchor, oid)
         base_state = base.state if base is not None else None
         expected = parse_expected(delivery, tz)
-        history = self._history(record, delivery, now, tz)
+        history = self._history(record, delivery, now, tz, amazon=order is not None)
         with days_off(self.engine.workdays.holidays):
             events = _history_events(
                 history, _known_times(base, base_state, expected, tz), now, tz
@@ -1572,6 +1649,15 @@ class ParcelAppSync:
         since = dt_from_str(record.get("since")) or now
         carrier = parcels_carrier(code, number)
         base_carrier = base_state.carrier if base_state else None
+        if record.get("switch"):
+            # The number Parcel switched an Amazon order to is the carrier's.
+            carrier = carrier or base_carrier
+        elif order is None:
+            # Parcel's carrier fills one the parcel doesn't know.
+            carrier = base_carrier or carrier
+        # Otherwise it's an Amazon order's own news: only Parcel's carrier,
+        # never its box's, so that weighed on its own the order may be in
+        # another carrier's box (#38 round 3).
         shipment = _record_shipment(record) if order is not None else None
         if shipment is not None:
             shipment = _box_shipment(holder or anchor, shipment)
@@ -1580,11 +1666,7 @@ class ParcelAppSync:
             source=Source.PARCELAPP,
             time=min([event.time for event in events] + [since]),
             label=ORIGIN_LABEL,
-            # Parcel's carrier fills one the parcel doesn't know; but the
-            # number Parcel switched an Amazon order to is the carrier's.
-            carrier=(carrier or base_carrier)
-            if record.get("switch")
-            else (base_carrier or carrier),
+            carrier=carrier,
             tracking_number=None if order is not None else number,
             merchant=merchant,
             order_numbers=(order,) if order is not None else (),
@@ -1621,13 +1703,17 @@ class ParcelAppSync:
         delivery: dict[str, Any],
         now: datetime,
         tz: tzinfo,
+        *,
+        amazon: bool = False,
     ) -> list[dict[str, Any]]:
         """Store a delivery's events, newest first, and return them.
 
         An event keeps the status it had when first read. The newest takes
-        the delivery's status: Parcel gives one for the whole delivery. An
-        event without a date keeps when it was first seen with its status:
-        it happened by then. An event whose date gave only its day keeps it.
+        the delivery's status: Parcel gives one for the whole delivery, but
+        an ``amazon`` order's code 8 with an event saying only "Ordered" is
+        ordered, not shipped (#40). An event without a date keeps when it was
+        first seen with its status: it happened by then. An event whose date
+        gave only its day keeps it.
         """
         # An event's text, its time, and its day when only that was read.
         read: list[tuple[str | None, datetime | None, date | None]] = []
@@ -1680,6 +1766,13 @@ class ParcelAppSync:
             status = stored
             if index == 0 and mapped is not None:
                 status = refine_status(mapped, info)
+                if (
+                    amazon
+                    and mapped is ParcelStatus.SHIPPED
+                    and status is ParcelStatus.SHIPPED
+                    and ordered_event(info)
+                ):
+                    status = ParcelStatus.ORDERED
             item: dict[str, Any] = {
                 "info": info,
                 "at": dt_to_str(at),
@@ -1838,6 +1931,9 @@ class ParcelAppSync:
             named = "amazon" if amazon_code(code) else parcels_carrier(code)
             if named is not None and carrier_family(named) != carrier_family(carrier):
                 continue
+            if _post_number_of_dhl(carrier, key):
+                # It goes under Deutsche Post's code: it tells nothing of DHL's.
+                continue
             entry = learned.get(key)
             if (
                 not isinstance(entry, dict)
@@ -1866,11 +1962,15 @@ class ParcelAppSync:
         """Return the code Parcel gives each carrier: the most common, then latest."""
         tally: dict[str, dict[str, tuple[int, str]]] = {}
         learned = self._state.get("learned")
-        for entry in learned.values() if isinstance(learned, dict) else ():
+        for key, entry in learned.items() if isinstance(learned, dict) else ():
             if not isinstance(entry, dict):
                 continue
             carrier, code = entry.get("carrier"), entry.get("code")
-            if not isinstance(carrier, str) or not isinstance(code, str):
+            if (
+                not isinstance(carrier, str)
+                or not isinstance(code, str)
+                or _post_number_of_dhl(carrier, key)
+            ):
                 continue
             codes = tally.setdefault(carrier, {})
             count, latest = codes.get(code, (0, ""))
@@ -1952,7 +2052,7 @@ class ParcelAppSync:
                 or any(oid.startswith(PARCELAPP_PREFIX) for oid in parcel.origins)
                 or not self._in_scope(state, mailbox_owners)
                 or (key := delivery_key(state.tracking_number)) is None
-                or (code := parcel_code(state.carrier, country, learned)) is None
+                or (code := parcel_code(state.carrier, country, learned, key)) is None
                 or code in UNUSABLE
                 or (code in NEEDS_POSTCODE and self.postcode is None)
                 or not validate_tracking_number(key, state.carrier)

@@ -42,10 +42,13 @@ check and records an error code for every value it drops:
   written in the e-mail and can't be one of the tracking or order numbers.
   Items the e-mail lists only under a recommendations heading ("Buy again",
   "Recommended for you") are dropped, as are generic placeholders ("Item 1")
-  that name no product, and repeated items are merged. The
+  that name no product, sizes alone and the labels of a shop's item table
+  ("S", "TAMANHO: Azul-M"), and repeated items are merged. The
   e-mail's carrier is never the merchant (unless it is also a shop, like
   Amazon), and a merchant given as a domain becomes the name the e-mail
-  spells for it. Unless the parcel waits for pickup or missed its
+  spells for it. A merchant cut in the middle of a word ("Exempl") becomes
+  the shop the parsers name when that holds it, else the whole words the
+  e-mail writes. Unless the parcel waits for pickup or missed its
   delivery, a pickup point must be written as one (a pickup, locker or
   collection word on its line or the line before) and name a place, not a
   kind of place ("a post office").
@@ -61,7 +64,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, time, timedelta, tzinfo
 from functools import cached_property
 import re
@@ -69,7 +72,7 @@ from typing import Any
 import unicodedata
 
 from ..const import CARRIER_NAMES, MailKind
-from ..parsers.amazon import product_buttons
+from ..parsers.amazon import link_shipment_ids, product_buttons
 from ..parsers.base import Eta, MailMessage, ParsedShipment, ParseResult
 from ..parsers.carriers import brand_carriers, phrase_regex
 from ..parsers.carriers._phrases import PICKUP_NAME_LABELS, PICKUP_POINT_LABELS
@@ -85,12 +88,14 @@ from ..parsers.generic import (
     KIND_PRECEDENCE,
     clean_sender_name,
     detect_kind,
+    reader_merchant,
     text_kinds,
 )
 from ..parsers.items import (
     drop_fragments,
     drop_recommended,
     is_placeholder_item,
+    is_size_or_label,
     unique_items,
 )
 from ..parsers.lang import (
@@ -99,6 +104,7 @@ from ..parsers.lang import (
     WEEKDAYS,
     detect_language,
     fold,
+    fold_aligned,
 )
 from ..parsers.senders import (
     KNOWN_SENDERS,
@@ -152,6 +158,7 @@ NOTE_ITEM_FRAGMENT = "item_fragment"
 NOTE_ITEM_IS_NUMBER = "item_is_number"
 NOTE_ITEM_PLACEHOLDER = "item_placeholder"
 NOTE_ITEM_IS_CARRIER_LABEL = "item_is_carrier_label"
+NOTE_ITEM_SIZE_OR_LABEL = "item_size_or_label"
 NOTE_KIND_FROM_TEXT = "kind_from_text"
 NOTE_NOT_OUT_TODAY = "out_for_delivery_not_today"
 NOTE_ETA_DROPPED_FOR_KIND = "eta_dropped_for_kind"
@@ -163,6 +170,11 @@ NOTE_MERCHANT_IS_CARRIER = "merchant_is_carrier"
 NOTE_CARRIER_UNPROVEN = "carrier_unproven"
 NOTE_MERCHANT_FROM_SENDER = "merchant_from_sender_name"
 NOTE_MERCHANT_FROM_TEXT = "merchant_from_text"
+NOTE_MERCHANT_WHOLE = "merchant_whole_words"
+# Kinds of Amazon's e-mails about a whole order, as its parser reads them.
+_AMAZON_ORDER_KINDS = frozenset(
+    {MailKind.ORDER, MailKind.CANCELLED, MailKind.RETURN, MailKind.NOT_PARCEL}
+)
 NOTE_PICKUP_POINT_DROPPED = "pickup_point_not_pickup"
 NOTE_PICKUP_POINT_GENERIC = "pickup_point_generic"
 
@@ -878,6 +890,7 @@ class _Checker:
             f"{subject}\n{text[:KIND_BODY_CHARS]}"
         )
         body = email_body(message)
+        self.body = body
         self.links = link_entries(link.url for link in message.links)
         link_numbers = [number for _, numbers in self.links for number in numbers]
         # Tracking numbers in links and in URLs written in the text.
@@ -966,7 +979,7 @@ class _Checker:
         pickup_code = self.pickup_code()
         orders = self.orders()
         carrier = self.carrier()
-        merchant = self.checked_merchant(merchant, carrier)
+        merchant = self.whole_merchant(self.checked_merchant(merchant, carrier))
         items = self.items_without_carrier_labels(
             self.items(), merchant=merchant, carrier=carrier
         )
@@ -1038,6 +1051,7 @@ class _Checker:
             items,
             reference,
         )
+        shipments = self.amazon_shipment(kind, shipments)
         grounded = kind is MailKind.NOT_PARCEL or (
             kind is not MailKind.UNKNOWN
             and (
@@ -1194,6 +1208,55 @@ class _Checker:
             return name
         return merchant
 
+    def whole_merchant(self, merchant: str | None) -> str | None:
+        """Return the merchant as whole words the e-mail writes (#41).
+
+        Models cut a shop's name in the middle of a word ("Exempl" for
+        "Exemplo Clothing"), which names a shop that doesn't exist. A
+        merchant the sender's name, the subject or the text writes as whole
+        words stays. One cut inside a word becomes the shop the parsers name
+        for the e-mail (its sender's name) when that holds it, else the whole
+        words of the e-mail around it. One the e-mail doesn't write stays.
+        """
+        if merchant is None or not (words := fold_aligned(merchant).split()):
+            return merchant
+        core = r"\s+".join(re.escape(word) for word in words)
+        whole = re.compile(rf"(?<![^\W_]){core}(?![^\W_])")
+        part = re.compile(core)
+        reader = reader_merchant(self.message)
+        subject = self.message.subject or ""
+        text = self.message.text or ""
+        sources = (
+            reader or "",
+            self.message.sender_name or "",
+            subject,
+            text,
+            self.body,
+        )
+        if any(whole.search(fold_aligned(source)) for source in sources):
+            return merchant
+        if (
+            reader
+            and not _DOMAIN_RE.fullmatch(reader)
+            and part.search(fold_aligned(reader))
+        ):
+            self.notes.append(NOTE_MERCHANT_WHOLE)
+            return reader
+        for source in (subject, text):
+            folded = fold_aligned(source)
+            if (match := part.search(folded)) is None:
+                continue
+            start, end = match.span()
+            while start > 0 and _word_char(folded[start - 1]):
+                start -= 1
+            while end < len(folded) and _word_char(folded[end]):
+                end += 1
+            name = " ".join(source[start:end].split())
+            if len(name) <= MAX_MERCHANT_CHARS and _is_plain(name):
+                self.notes.append(NOTE_MERCHANT_WHOLE)
+                return name
+        return merchant
+
     def domain_name(self, domain: str) -> tuple[str, str] | None:
         """Return the shop's name as the e-mail spells ``domain``'s name.
 
@@ -1246,6 +1309,13 @@ class _Checker:
         named = [item for item in items if not is_placeholder_item(item)]
         if len(named) < len(items):
             self.notes.append(NOTE_ITEM_PLACEHOLDER)
+        # A size alone ("S", "38") or a label of the shop's item table
+        # ("TAMANHO: Azul-M", "QUANTIDADE: 2") isn't a product (#41).
+        if len(sized := [item for item in named if not is_size_or_label(item)]) < len(
+            named
+        ):
+            self.notes.append(NOTE_ITEM_SIZE_OR_LABEL)
+            named = sized
         # Pieces of a promotion or a footer ("Recomende", "e ganhe") are no
         # products.
         products = drop_fragments(named)
@@ -2040,6 +2110,27 @@ class _Checker:
             self.error(f"{field}_unparsed")
         return span
 
+    def amazon_shipment(
+        self, kind: MailKind, shipments: list[ParsedShipment]
+    ) -> list[ParsedShipment]:
+        """Name the shipment of Amazon's e-mail as its links do (#41).
+
+        Amazon's "Track package" links name the shipment, which the Amazon
+        parser reads, never as a tracking number. One shipment the e-mail's
+        links name is the one shipment the model found, as the parser would
+        read it, so the parcel joins Amazon's other e-mails of it. E-mails
+        of a whole order, or naming several shipments, give none.
+        """
+        if (
+            len(shipments) != 1
+            or kind in _AMAZON_ORDER_KINDS
+            or (info := lookup(self.message.sender_domain or "")) is None
+            or info.parser != "amazon"
+            or len(ids := link_shipment_ids(self.message.links)) != 1
+        ):
+            return shipments
+        return [replace(shipments[0], amazon_shipment_id=ids[0])]
+
     def shipments(
         self,
         kind: MailKind,
@@ -2091,6 +2182,10 @@ def _compact(value: str) -> str:
 
 def _alnum(text: str) -> str:
     return re.sub(r"[^0-9a-z]", "", fold(text))
+
+
+def _word_char(char: str) -> bool:
+    return char.isalnum()
 
 
 # What names the shipper in a carrier's e-mail, in folded text: "from" and its

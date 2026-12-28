@@ -22,6 +22,7 @@ from custom_components.parcels.parsers.generic import (
     clean_sender_name,
     detect_kind,
     find_order_numbers,
+    order_completed,
     parse_generic,
     text_kinds,
 )
@@ -478,6 +479,22 @@ def test_carrier_brand_needs_the_carrier_format(tz: ZoneInfo) -> None:
     [shipment] = result.shipments
     assert shipment.tracking_number == "ABC123456789"
     assert shipment.carrier is None
+
+
+def test_shop_note_names_mrw_with_a_lettered_number(tz: ZoneInfo) -> None:
+    """A shop's note gives MRW's number with a letter in the sixth place:
+    the number keeps its carrier (#42)."""
+    message = _message(
+        "Anotação adicionada à sua encomenda de 16/11/2026 do Loja Exemplo",
+        "A seguinte nota foi adicionada à sua encomenda:\nBoa tarde,\n"
+        "Informo que a sua encomenda seguiu hoje pela transportadora MRW com "
+        "o tracking Nº: 02650A123456.\n[Encomenda #4521] (16/11/2026)\n",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    [shipment] = result.shipments
+    assert shipment.carrier == "mrw"
+    assert shipment.tracking_number == "02650A123456"
 
 
 # Out-for-delivery e-mails with a delivery PIN or one-time code: subject, body.
@@ -1313,3 +1330,340 @@ def test_find_order_numbers(text: str, expected: list[str]) -> None:
 def test_clean_sender_name(name: str, expected: str | None) -> None:
     """Noise words and addresses are dropped from display names."""
     assert clean_sender_name(name) == expected
+
+
+# WooCommerce's "completed order" e-mail: its subject, first sentence and
+# order line in our languages (#39).
+COMPLETED = [
+    (
+        "A sua encomenda em Loja Exemplo está concluída",
+        "A sua encomenda foi processada.",
+        "[Encomenda #4521] (10 de Dezembro de 2026)",
+    ),
+    (
+        "Tu pedido en Tienda Ejemplo ya está completo",
+        "Hemos terminado de procesar tu pedido.",
+        "[Pedido #4521] (10 de diciembre de 2026)",
+    ),
+    (
+        "Your order from Example Store is complete!",
+        "We have finished processing your order.",
+        "[Order #4521] (December 10, 2026)",
+    ),
+    (
+        "Deine Bestellung bei Beispiel Shop ist nun abgeschlossen",
+        "wir haben deine Bestellung abgeschlossen.",
+        "[Bestellung Nr. 4521] (10. Dezember 2026)",
+    ),
+    (
+        "Votre commande sur Boutique Exemple est maintenant terminée",
+        "Nous avons terminé de traiter votre commande.",
+        "[Commande n°4521] (10 décembre 2026)",
+    ),
+    (
+        "Il tuo ordine su Negozio Esempio è stato completato",
+        "Abbiamo terminato l\u2019elaborazione dell\u2019ordine.",
+        "[Ordine #4521] (10 dicembre 2026)",
+    ),
+    (
+        "Je bestelling bij Winkel Voorbeeld is nu afgerond",
+        "We zijn klaar met het verwerken van je bestelling.",
+        "[Bestelling #4521] (10 december 2026)",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("subject", "sentence", "order_line"),
+    COMPLETED,
+    ids=["pt", "es", "en", "de", "fr", "it", "nl"],
+)
+@pytest.mark.parametrize("tracked", [False, True], ids=["no-number", "tracked"])
+def test_a_completed_order_is_shipped_never_delivered(
+    tz: ZoneInfo, subject: str, sentence: str, order_line: str, tracked: bool
+) -> None:
+    """A shop's "your order is complete" names its order and reads as
+    shipped, never delivered. Without a tracking block, it isn't sure enough
+    to apply alone: the engine applies it to an order it knows (#39)."""
+    tracking = "\nCTT RR123456785PT 10/12/2026\n" if tracked else "\n"
+    result = _parse(
+        _message(
+            subject,
+            f"Olá Alex,\n{sentence}{tracking}{order_line}\nT-shirt Exemplo 1 19,90 €\n",
+        ),
+        tz,
+    )
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert "order_completed" in result.notes
+    assert [number.lstrip("#") for number in result.order_numbers] == ["4521"]
+    assert all(shipment.kind is not MailKind.DELIVERED for shipment in result.shipments)
+    if tracked:
+        [shipment] = result.shipments
+        assert shipment.tracking_number == "RR123456785PT"
+        assert result.confidence >= CONFIDENCE_APPLY
+    else:
+        assert result.confidence < CONFIDENCE_APPLY
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Your Glovo order 8H3K2 has been delivered",
+        "O seu pedido 8H3K2 foi entregue",
+        "Your Uber Eats order 4F2A9 is on its way",
+        "Your ticket order TK2026A is confirmed",
+    ],
+    ids=["glovo-en", "glovo-pt", "uber-eats", "tickets"],
+)
+def test_a_short_bare_order_name_is_no_parcel(tz: ZoneInfo, subject: str) -> None:
+    """From a sender without a reader of its own, a bare order name in the
+    subject is an order only with 8 characters and 4 digits or more: a meal
+    or a ticket order is no parcel (#39 round 2)."""
+    result = _parse(_message(subject, "Hi Alex,\nThanks for your order.\n"), tz)
+    assert result is None or not result.order_numbers
+
+
+@pytest.mark.parametrize(
+    ("subject", "order"),
+    [
+        (
+            "Your order EX104063771596259001 has been successfully delivered",
+            "EX104063771596259001",
+        ),
+        ("Your LEGO order T0028841177 is on its way", "T0028841177"),
+        ("Tu pedido 41207719 ya está en camino", "41207719"),
+        ("Tu pedido GSHN4X7Q1203 ha sido cancelado", "GSHN4X7Q1203"),
+    ],
+    ids=["spool-shop", "lego", "eight-digits", "letters-and-digits"],
+)
+def test_a_long_bare_order_name_is_the_order(
+    tz: ZoneInfo, subject: str, order: str
+) -> None:
+    """A long bare order name with digits is the e-mail's order (#39 round 2)."""
+    result = _parse(_message(subject, "Hi Alex,\nThanks for your order.\n"), tz)
+    assert result is not None
+    assert result.order_numbers == (order,)
+
+
+@pytest.mark.parametrize(
+    ("subject", "heading"),
+    [
+        (COMPLETED[0][0], "Obrigado por comprar na nossa loja"),
+        (COMPLETED[1][0], "Gracias por tu compra"),
+        (COMPLETED[2][0], "Thanks for shopping with us"),
+        (COMPLETED[3][0], "Danke für deinen Einkauf"),
+        (COMPLETED[4][0], "Merci pour vos achats"),
+        (COMPLETED[5][0], "Grazie per il tuo acquisto"),
+        (COMPLETED[6][0], "Bedankt voor je aankoop"),
+    ],
+    ids=["pt", "es", "en", "de", "fr", "it", "nl"],
+)
+def test_a_completed_order_s_thanks_is_no_order_confirmation(
+    tz: ZoneInfo, subject: str, heading: str
+) -> None:
+    """WooCommerce's "completed" e-mail opens by thanking for the purchase,
+    as an order confirmation does: its subject still reads it as shipped
+    (#39 round 1)."""
+    result = _parse(
+        _message(
+            subject,
+            f"{heading}\nHola Alex,\n[Pedido #4521] (10 de diciembre de 2026)\n"
+            "SEUR 07123456789012 10/12/2026\n",
+        ),
+        tz,
+    )
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert "order_completed" in result.notes
+
+
+@pytest.mark.parametrize(
+    ("subject", "text", "complete"),
+    [
+        ("[Loja Exemplo] A sua encomenda em Loja Exemplo está concluída", "", True),
+        ("A sua encomenda no Mercado Exemplo está concluída", "", True),
+        ("A sua encomenda não está concluída", "", False),
+        ("A sua encomenda ainda não está concluída", "", False),
+        ("A sua encomenda quase está concluída", "", False),
+        ("Tu pedido todavía no está completo", "", False),
+        ("Tu pedido no está completo", "", False),
+        ("Il tuo ordine non è stato completato", "", False),
+        ("Pedido #4521", "Olá Alex,\nA sua encomenda ainda não está concluída.", False),
+        (
+            "Encomenda #4521",
+            "Olá Alex,\nConcluímos o processamento da sua encomenda.",
+            True,
+        ),
+        ("Pedido #4521", "Hola Alex:\nHemos terminado de procesar tu pedido.", True),
+        (
+            "Order #4521",
+            "Thanks for shopping with us\nHi Alex,\nWe have finished processing your order.",
+            True,
+        ),
+        (
+            "Bestellung #4521",
+            "Hallo Alex,\nWir haben deine Bestellung abgeschlossen.",
+            True,
+        ),
+        (
+            "Commande n° 4521",
+            "Bonjour Alex,\nNous avons terminé de traiter votre commande.",
+            True,
+        ),
+        (
+            "Ordine #4521",
+            "Ciao Alex,\nAbbiamo terminato l\u2019elaborazione del tuo ordine.",
+            True,
+        ),
+        ("Bestelling #4521", "Hoi Alex,\nWe hebben je bestelling afgerond.", True),
+        ("Your order #4521 is complete?", "", False),
+        ("Your refund for order #4521 is complete", "", False),
+        (
+            "Order #4521",
+            "Hi Alex,\nWe'll e-mail you once your order is complete.",
+            False,
+        ),
+        (
+            "Order #4521",
+            "Hi Alex,\nWhen your order is complete, we'll send its tracking number.",
+            False,
+        ),
+        ("Order #4521", "Hi Alex,\nThe return of your order #4521 is complete.", False),
+        ("A sua encomenda está quase concluída", "", False),
+        (
+            "Encomenda #4521",
+            "Olá Alex,\nAvisamos assim que a sua encomenda está concluída.",
+            False,
+        ),
+        ("¿Tu pedido ya está completo?", "", False),
+        (
+            "Pedido #4521",
+            "Hola Alex:\nTe avisaremos cuando tu pedido esté completo.",
+            False,
+        ),
+        ("Deine Bestellung ist noch nicht abgeschlossen", "", False),
+        (
+            "Bestellung #4521",
+            "Hallo Alex,\nSobald deine Bestellung abgeschlossen ist, erhältst du eine E-Mail.",
+            False,
+        ),
+        ("Votre commande n'est pas encore terminée", "", False),
+        (
+            "Commande n° 4521",
+            "Bonjour Alex,\nDès que votre commande est terminée, vous recevrez un e-mail.",
+            False,
+        ),
+        ("Il tuo ordine è quasi completo", "", False),
+        (
+            "Ordine #4521",
+            "Ciao Alex,\nQuando il tuo ordine è stato completato, riceverai un'e-mail.",
+            False,
+        ),
+        ("Je bestelling is nog niet afgerond", "", False),
+        (
+            "Bestelling #4521",
+            "Hoi Alex,\nZodra je bestelling is afgerond, ontvang je een e-mail.",
+            False,
+        ),
+    ],
+)
+def test_order_complete_only_as_the_e_mails_own_news(
+    subject: str, text: str, complete: bool
+) -> None:
+    """ "Your order is complete" counts only as a whole statement of the
+    subject or the body's first statement: never after "once", "when" and
+    their translations, negated, "almost", in a question, or about a refund
+    or a return (#39 round 1)."""
+    assert order_completed(subject, text) is complete
+
+
+@pytest.mark.parametrize(
+    ("subject", "kind"),
+    [
+        ("Your order #4521 has been received", MailKind.ORDER),
+        ("Your order #4521 has been cancelled", MailKind.CANCELLED),
+        ("Your order #4521 is out for delivery", MailKind.OUT_FOR_DELIVERY),
+        ("Your order #4521 is ready for pickup", MailKind.READY_FOR_PICKUP),
+        ("Your order #4521 has been delivered", MailKind.DELIVERED),
+    ],
+)
+def test_order_complete_never_over_another_kind(
+    tz: ZoneInfo, subject: str, kind: MailKind
+) -> None:
+    """An e-mail whose own news is another kind keeps it, also when its body
+    says the order is complete (#39 round 1)."""
+    result = _parse(
+        _message(subject, "Hi Alex,\nYour order is complete.\nOrder #4521\n"), tz
+    )
+    assert result is not None
+    assert result.kind is kind
+    assert "order_completed" not in result.notes
+
+
+@pytest.mark.parametrize(
+    ("subject", "sentence", "kind"),
+    [
+        (
+            "[Loja Exemplo] A sua encomenda foi enviada",
+            "A sua encomenda com a referência KHWLILZLL foi enviada.",
+            MailKind.SHIPPED,
+        ),
+        (
+            "[Loja Exemplo] Encomenda cancelada",
+            "A sua encomenda com a referência KHWLILZLL da Loja Exemplo foi cancelada.",
+            MailKind.CANCELLED,
+        ),
+        (
+            "[Tienda Ejemplo] Tu pedido ha sido enviado",
+            "Tu pedido con la referencia KHWLILZLL ha sido enviado.",
+            MailKind.SHIPPED,
+        ),
+        (
+            "[Example Store] Package in transit",
+            "Your order with the reference KHWLILZLL is currently in transit.",
+            MailKind.IN_TRANSIT,
+        ),
+    ],
+    ids=["pt-shipped", "pt-cancelled", "es-shipped", "en-in-transit"],
+)
+def test_a_prestashop_reference_is_the_order(
+    tz: ZoneInfo, subject: str, sentence: str, kind: MailKind
+) -> None:
+    """PrestaShop's nine capital letters after "reference" are the order,
+    also without a tracking number (#39)."""
+    result = _parse(_message(subject, f"Olá Alex Exemplo,\n{sentence}\n"), tz)
+    assert result is not None
+    assert result.kind is kind
+    assert result.order_numbers == ("KHWLILZLL",)
+    assert all(shipment.tracking_number is None for shipment in result.shipments)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Referência: 123 456 789",
+        "Reference: ABCDEFGH",
+        "Referência Produto Preço unitário",
+        "the reference KHWLILZLLX here",
+        "Referência ENCOMENDA",
+        "Referencia PRODUCTOS",
+        "Référence LIVRAISON",
+        "Referenz LIEFERUNG",
+        "Referência ABRASIVOS\nDiscos abrasivos para madeira",
+    ],
+    ids=[
+        "multibanco",
+        "eight-letters",
+        "table-header",
+        "ten-letters",
+        "pt-word",
+        "es-word",
+        "fr-word",
+        "de-word",
+        "written-small",
+    ],
+)
+def test_a_reference_is_nine_capital_letters(text: str) -> None:
+    """Only nine capital letters after "reference" are PrestaShop's order."""
+    assert find_order_numbers(text) == []

@@ -202,7 +202,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   package, and isn't suggested either, nor is one that Amazon's tracking
   says came at another time, or that it points away from because other
   packages repeat its times.
-  With the [Parcel app](#parcel-app), Parcels undoes a guess about an Amazon
+  Parcels undoes a guess when the shop's e-mail says the order is out for
+  delivery on a later day than the package came, at least six hours after
+  it, and, with the [Parcel app](#parcel-app), a guess about an Amazon
   shipment that Amazon's tracking proves wrong later (see [How the day is
   counted](#how-the-day-is-counted)). Some shops tell their carrier's news
   again in their own e-mails, a while later and without the tracking number,
@@ -1106,8 +1108,15 @@ add a resource.
   **Merge** lists the likely matches first (same order or shop, still open,
   close dates), each with its items, order number, carrier, tracking number,
   status, date and time, and who wrote about it, such as "2 e-mails from CTT
-  Expresso". Older parcels, and deliveries made before the other parcel was
-  shipped, are behind **Show older** and the search. An Amazon shipment that
+  Expresso". A parcel that looks like another package, with its own tracking
+  number that differs, of another carrier's network, or delivered on another
+  day, comes after them and says so, as "Another package: DPD …00212, due
+  tomorrow", or only "Another package: …40001" without a carrier; merging it
+  asks first, with focus on **Cancel**, and **Merge anyway** takes no press
+  for a moment, so a double click doesn't answer. Older parcels, and
+  deliveries made
+  before the other parcel was shipped, are behind **Show older** and the
+  search. An Amazon shipment that
   the Parcel app follows also shows when, and where if known, Amazon's
   tracking says it was delivered, and the parcels that tracking rules out
   or points away from are marked so and listed last. For administrators,
@@ -1140,7 +1149,18 @@ add a resource.
   edit or dismiss, and to trust or ignore a sender Parcels doesn't know (see
   [Trusted and ignored senders](#trusted-and-ignored-senders)). It also
   lists parcels that may be the same one, to merge or keep apart; merging
-  two parcels you kept apart, later, forgets that you did. While
+  two parcels you kept apart, later, forgets that you did. A carrier's box
+  lists the shop's orders that have shipped and were expected on its day or
+  before; once you merge one, it asks for the others as **Merge another
+  order into this box?**, which takes the focus, until you merge them or
+  select **Done**. Merging a private parcel with one that isn't says that it
+  makes the merged parcel private. A shop's e-mail that its order came,
+  or went back, naming no package, waits here while all the order's
+  packages with a tracking number are on their way, and leaves by itself
+  when a carrier says one came: **Accept** closes the package when the
+  order has one on its way; with several, or one and another you put away
+  before it came, select **Edit** and add the tracking number of the one
+  that came. After a refusal, focus stays on that e-mail. While
   e-mails wait for the local AI, it says how many and, after the AI's first
   answer, about how long they'll take. When Parcels gave up on e-mails it
   couldn't download or read, it says how many and from which senders, where
@@ -1802,16 +1822,50 @@ repeats the carrier's scans on the way, as when the package reached a hub
 and left it. So a package carried a shipment that Amazon's tracking doesn't
 show delivered yet when two of the package's scans, from 17TRACK or the
 Parcel app, repeat two of the shipment's at two different times, each to
-the minute as above. The van leaving, the carrier's e-mails and times at
-midnight, which give only the day, don't count, and when both name a place,
-it must be the same one. A package delivered more than two hours before the
-shipment's latest news didn't carry it. Packages that travel together
-share their scans, so the shipment joins the package, marked as
+the minute as above. The van leaving, the carrier's e-mails, its
+"information received", which two packages of one sender can share, and
+times at midnight, which give only the day, don't count, and when both name
+a place, it must be the same one. A package delivered more than two hours
+before the shipment's latest news didn't carry it. Packages that travel
+together share their scans, so the shipment joins the package, marked as
 merged automatically, with **Undo**, only when it's the only package that
-agrees, no other shipment agrees with that package, no other package of the
-same carrier repeats even one of the shipment's scans, and the package
-isn't delivered and carries no shipment yet. Otherwise **Needs review** and
-the details suggest each package that agrees, to merge or rule out.
+agrees and no other package of the same carrier repeats even one of the
+shipment's scans; shops pack orders together, so the package may already
+carry other shipments. Otherwise **Needs review** and the details suggest
+each package that agrees, to merge or rule out.
+
+One scan repeated to the minute is enough when Amazon's tracking and the
+package name the same place, however each writes it ("(CO) C.O. VILALFA"
+and "1234567 - (CO) C.O. VILALFA"), or when a shipment the package already
+carries has that scan too, at the same place, and none of the shipment's
+scans made while the package was being scanned is missing from the
+package's. A place named by its city alone counts as any facility in it.
+When Amazon's scan names no place, Parcels waits for the package's
+delivery day, then suggests it, and joins them by itself a day after the
+package came, when no other package was scanned within two minutes of that
+scan, none of the shipment's scans is missing as above, and the shipment
+has no news after the package came: Amazon's tracking can lag that long,
+and until then the shipment keeps its own status. A scan a minute off is
+no evidence. A
+join that rests on one scan is undone, as **Undo** would, when one of the
+shipment's scans turns out to be missing from the package, or the shipment
+has news after the package came; any join is, when another package repeats
+more of the shipment's scans.
+
+A package carrying several orders is named by them, as "3 orders: Cabo
+USB-C 2 m; Capa; +1", on the page, its Live Activity and its alerts; on
+the lock screen the name fits in whole words, with the count of the other
+orders always there. A private order never joins a package that isn't
+private by itself, nor the reverse: only its owners are asked, and the
+question says that merging makes the package private. **Undo** on a
+package takes out every shipment that joined it by itself; to take out one,
+use **Split…**. A shipment that **Undo** took out was told as part of the
+package: that day, it starts no Live Activity and sends no alert of its own
+until it has news of its own, from a carrier, Amazon or you. Its date, which
+the Parcel app gives back after the Undo, is no news while it still
+includes that day. It doesn't ride along with another package of the day,
+as below, unless that package repeats one of its scans on the way:
+everything on a van comes the same minute.
 
 Short of such a link, Amazon's tracking still narrows the packages a
 shipment rides along with, which merges nothing. When some of the day's
@@ -1839,11 +1893,20 @@ A guess that merged a shipment and a package because the shop and the
 dates, or the day, matched (see [What it does](#what-it-does)) is undone,
 as **Undo** would, when Amazon's tracking rules that package out as above,
 when exactly one other package agrees with the shipment's times as above
-and the merged one doesn't, or when the merged package repeats none of its
-times and others do, even before the shipment came. The two are then kept
-apart, and the shipment joins, rides along or is suggested as above. Your
-own merges, merges of one order's e-mails, archived parcels and parcels you
-typed a tracking number on stay as they are.
+and the merged one doesn't, when another package repeats more of the
+shipment's scans to the minute, when Amazon's tracking has news of the
+shipment more than half an hour after the package came, or when the merged
+package repeats none of its times and others do, even before the shipment
+came. A guess about any shop's order, with Amazon's tracking or without, is
+undone too when the shop's own e-mail says the order is out for delivery on
+a later day than the package came, at least six hours after it; the e-mails
+that name only that order leave with it. The two are then kept apart, and
+the shipment joins, rides along or is suggested as above. Your own merges,
+merges of one order's e-mails, archived parcels and parcels you typed a
+tracking number on stay as they are. While Amazon's tracking ties a package
+to a shipment without joining them, as above, whether you're asked about it
+or either is put away, neither the shop and the day nor a shop's relayed
+news give that package another parcel, and no question lists it for one.
 
 ### Live Activities
 
@@ -2622,16 +2685,19 @@ has passed:
 
 - the day its shop's e-mail gives ("You can return it until 12 December",
   "Rücksendung bis zum 12.12.", "Pode devolver até 12 de dezembro"), or its
-  number of days ("You have 30 days to return it"), counted from the
-  delivery;
+  number of days ("You have 30 days to return it", "no prazo de 30 dias"),
+  counted from the delivery; of several, the longest, the shop's own
+  guarantee rather than the legal minimum. At Amazon, its e-mail's number
+  of days never ends the window before the typical one below;
 - otherwise a typical window, which says "Typical for this shop; its own
   terms decide.": 14 days from the delivery, the EU's right to withdraw; 30
   at Amazon; and 100 days from the purchase at Leroy Merlin, which is the
   order's day when Parcels saw the order, else the day of the parcel's first
   e-mail or tracker news. At Amazon, what was ordered from 1 November to 25
   December can be returned until 31 January, or for 30 days after its
-  delivery when that ends later; without the order's e-mail, Parcels can't
-  tell, and gives the 30 days. No window ends before 14 days from the
+  delivery when that ends later; the order's day comes from any of its
+  packages' e-mails, so they agree, and without any, Parcels can't tell and
+  gives the 30 days. No window ends before 14 days from the
   delivery. Some items can't be returned;
 - for Vinted, the 2 days after the delivery to report a problem with the
   item, as "Report a problem by Sat, 12 Dec 2026".
@@ -3262,7 +3328,9 @@ Correos Express, SEUR, MRW, Nacex, Paack, UPS and FedEx. GLS, DPD, InPost,
 DHL and Amazon have several codes in Parcel, so Parcels learns which one your
 parcels get from the deliveries you add to Parcel yourself, once Parcel
 finds them and an e-mail names their carrier. Until then, it doesn't add
-those carriers' parcels. The hub's diagnostics show the codes in use.
+those carriers' parcels. A DHL parcel whose number is Deutsche Post's, as
+RR123456785DE, goes under Deutsche Post's code, which follows it, and
+teaches nothing of DHL's. The hub's diagnostics show the codes in use.
 
 **Errors.** After a failed read, Parcels waits 15 minutes, then 30, 60 and
 120. When Parcel's limit is reached, it waits an hour, or as long as Parcel
@@ -3335,8 +3403,11 @@ the parcel shows "AI" until you confirm them in its details.
 **Check again**: an open parcel without a date has a **Check again** button in
 its details, for administrators. Parcels downloads the parcel's newest e-mails
 again (up to 5), reads them with the current parsers and asks the AI for what's
-still missing, even past the 20 a day. The parcel stays on the page meanwhile,
-and the details say what happened. Once, after updating from 0.1.3 or earlier,
+still missing, even past the 20 a day. An e-mail you accepted in
+**Needs review**, or that the AI read, keeps that reading: `parcels.reprocess`
+reads it again, and asks again in **Needs review** when its sender isn't
+trusted. The parcel stays on the page meanwhile, and the details say what
+happened. Once, after updating from 0.1.3 or earlier,
 Parcels does this by itself when the first mail check ends, for open parcels
 that lack a date or items (within the 20 a day). It also reads again the
 e-mails held for review with "Authentication results from an unknown server".

@@ -10,6 +10,7 @@ import {
   itemsSummary,
   sellerLine,
   sellerName,
+  splitOrdersName,
 } from "./describe.ts";
 import type { LocaleOptions } from "./format.ts";
 import { boxParcel } from "./groups.ts";
@@ -209,6 +210,8 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
   const pin = chipPin(parcel);
   const items = itemsSummary(parcel);
   const possibly = items === null && !parcel.restricted ? (options.possibly ?? null) : null;
+  // A box's "+N" other orders stays when its line is cut (#48).
+  const orders = items !== null && parcel.carried_orders > 1 ? splitOrdersName(items) : null;
   const description = describeParcel(parcel, {
     locale,
     placement,
@@ -252,14 +255,18 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
         <span class="chip-meta">${meta || BLANK}</span>
         ${pin ? html`<span class="chip-pin">${pin}</span>` : nothing}
       </span>
-      <span
-        class=${classMap({
-          "chip-items": true,
-          unknown: items === null && possibly === null && !parcel.restricted,
-          possibly: possibly !== null,
-        })}
-        >${items ?? possibly ?? (parcel.restricted ? BLANK : STRINGS.itemsNotKnown)}</span
-      >
+      ${orders
+        ? html`<span class="chip-items orders"
+            ><span class="chip-orders">${orders[0]}</span><span class="chip-more">${orders[1]}</span></span
+          >`
+        : html`<span
+            class=${classMap({
+              "chip-items": true,
+              unknown: items === null && possibly === null && !parcel.restricted,
+              possibly: possibly !== null,
+            })}
+            >${items ?? possibly ?? (parcel.restricted ? BLANK : STRINGS.itemsNotKnown)}</span
+          >`}
     </span>
     ${(parcel.ai || parcel.ai_filled) && !parcel.restricted
       ? html`<span class="badge ai">${STRINGS.aiBadge}</span>`

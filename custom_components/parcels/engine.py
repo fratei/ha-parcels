@@ -72,6 +72,7 @@ from .const import (
     REASON_AI_FILL,
     REASON_AI_REJECTED,
     REASON_LOW_CONFIDENCE,
+    REASON_ORDER_NEWS,
     REASON_PAYMENT_REQUEST,
     REASON_RESTORED,
     REASON_UNKNOWN_FORMAT,
@@ -106,32 +107,47 @@ from .dedup import (
     AI_ORDER_REPAIR_KEY,
     AMAZON_LINKS_KEY,
     AMAZON_REPAIR_KEY,
+    CARRIER_NUMBER_REPAIR_KEY,
     FRAGMENT_REPAIR_KEY,
     HELD_GUESSES,
+    INFERRED_REPAIR_KEY,
     NUMBER_REPAIR_KEY,
     ORDER_FOLD_KEY,
+    ORDER_NEWS_AS_READ,
+    ORDER_NEWS_CLOSE,
+    ORDER_NEWS_NOTE,
+    ORDER_NEWS_OPEN,
+    ORDER_NEWS_READ,
+    ORDER_NEWS_REPAIR_KEY,
+    ORDER_NEWS_WAITS,
     PLACEHOLDER_REPAIR_KEY,
     RELAY_LINKS_KEY,
     REPAIR_KEY,
     REPAIR_VERSION,
+    RETURN_REPAIR_KEY,
+    SIZE_REPAIR_KEY,
     TYPED_JOIN_KEY,
     Contribution,
     DedupError,
     JoinKey,
     MergeSuggestion,
     accept_suggestion,
+    accepted_order_news,
     add_owner,
     add_owner_to,
     amazon_shipment_id_counts,
     apply_contribution,
     archive_parcel,
+    box_question,
     contribution_shells,
     dismiss_suggestion,
     fill_shop,
     fold_known_orders,
+    held_order_news,
     infer_deliveries,
     join_keys,
     join_typed_parcels,
+    known_order,
     manual_origin_id,
     mark_delivered,
     mark_not_mine,
@@ -157,6 +173,7 @@ from .dedup import (
     undo_auto_merge,
     undo_delivery,
     update_parcel,
+    waiting_order_news,
 )
 from .mail.errors import MAILBOX_ERRORS, MailNotFound
 from .models import (
@@ -181,6 +198,7 @@ from .models import (
     local_date,
     new_id,
     one_day,
+    order_news,
     point_key,
     time_to_str,
 )
@@ -195,10 +213,16 @@ from .news import (
     ready_news,
     status_news,
 )
-from .parcelapp.sync import DATES_REPAIR_KEY, repair_parcel_dates
+from .parcelapp.sync import (
+    DATES_REPAIR_KEY,
+    ORDERED_REPAIR_KEY,
+    repair_ordered,
+    repair_parcel_dates,
+)
 from .parsers import (
     HELD_NOTES,
     NOTE_KNOWN_SENDER_UNPARSED,
+    NOTE_ORDER_COMPLETED,
     NOTE_PAYMENT_REQUEST,
     is_refund,
     parse_message,
@@ -231,7 +255,12 @@ from .parsers.tracking import (
 )
 from .pickups import waiting
 from .quiet import infer_quiet_deliveries
-from .recipients import Person, async_people, outcome as recipient_outcome
+from .recipients import (
+    Person,
+    async_people,
+    names_a_person,
+    outcome as recipient_outcome,
+)
 from .return_window import RETURN_REMINDER, set_return_reminder
 from .seventeentrack import (
     PICKUP_PLACES_KEY,
@@ -635,10 +664,16 @@ def _parse_with_recipient(
     holidays: frozenset[date],
     people: Sequence[Person],
 ) -> ParseResult:
-    """Parse an e-mail, and say what its recipient fields say of the people."""
+    """Parse an e-mail, and say what its recipient fields say of the people.
+
+    A shop that is a person's full name is someone of the home, e.g. who
+    sends a return: it names no shop (#42 round 1).
+    """
     result = parse_message(message, verdict, tz, holidays)
     if result.is_parcel:
         result.recipient = recipient_outcome(message.own_text, people)
+        if result.merchant and names_a_person(result.merchant, people):
+            result.merchant = None
     return result
 
 
@@ -1091,6 +1126,13 @@ class ParcelsEngine:
         data = self.data
         since = int(data.engine.get(REPAIR_KEY) or 0)
         changed = repair_store(data, now, since=since)
+        if since < 10:
+            # The Parcel app's "Ordered" of an Amazon order wasn't shipped (#40);
+            # after a rollback, added to the first run's count.
+            before = data.engine.get(ORDERED_REPAIR_KEY)
+            data.engine[ORDERED_REPAIR_KEY] = repair_ordered(data, now) + (
+                before if isinstance(before, int) else 0
+            )
         data.engine[REPAIR_KEY] = REPAIR_VERSION
         if changed:
             _LOGGER.info("Parcels updated %d stored parcels", len(changed))
@@ -1388,6 +1430,7 @@ class ParcelsEngine:
         if not self._started or self._reconciling or self._syncing or self._more:
             return False
         self._reconciling = True
+        released = False
         try:
             data = self.data
             result = reconcile(data, now)
@@ -1398,6 +1441,11 @@ class ParcelsEngine:
             inferred |= infer_shipment_deliveries(data, now)
             inferred |= infer_deliveries(data, now)
             inferred |= infer_quiet_deliveries(data, now)
+            released, touched = self._release_order_news(now)
+            if touched:
+                # Its note may join, or leave, a parcel: look again.
+                result = reconcile(data, now)
+                inferred |= touched
         except Exception as err:
             # What it changed before it failed still counts.
             self._reconcile_failure(err, now)
@@ -1405,6 +1453,8 @@ class ParcelsEngine:
         finally:
             self._reconciling = False
         self._suggestions = {item.id: item for item in result.suggestions}
+        if released:
+            return True
         if result.removed or result.changed or inferred:
             _LOGGER.debug(
                 "Reconciling merged %d parcels and inferred %d deliveries",
@@ -1413,6 +1463,64 @@ class ParcelsEngine:
             )
             return True
         return False
+
+    def _release_order_news(self, now: datetime) -> tuple[bool, set[str]]:
+        """Let a shop's news that its order came, or went back, leave review
+        once it no longer waits (#39 round 1).
+
+        Once one of the order's packages closed (its carrier's news, a mark
+        by hand, a merge), the e-mail becomes the note it would be if read
+        then, quietly, as reading it would. When the order has no package on
+        its way any more, it goes. Only news waiting for that reason, from
+        the parsers or the local AI. Returns whether any left, and the
+        parcels they touched.
+        """
+        data = self.data
+        released = False
+        touched: set[str] = set()
+        for key, item in list(data.review.items()):
+            if item.reason != REASON_ORDER_NEWS or item.fill or item.suggestion is None:
+                continue
+            record = data.messages.get(item.message)
+            time = min(item.received or now, now)
+            label = organizational_domain(item.sender_domain)
+            result = suggestion_result(item.suggestion, item.source)
+            states = {
+                waiting_order_news(data, contribution)
+                for contribution in result_contributions(
+                    result,
+                    message_hash=item.message,
+                    time=time,
+                    source=item.source,
+                    label=label,
+                    owner=item.owner,
+                )
+            }
+            if not states or ORDER_NEWS_WAITS in states:
+                continue
+            released = True
+            del data.review[key]
+            self.ai.drop(item.message)
+            if record is None:
+                continue
+            if ORDER_NEWS_READ in states:
+                touched |= self.apply_result(
+                    result,
+                    record,
+                    source=item.source,
+                    time=time,
+                    label=label,
+                    now=now,
+                    order_link=item.order_link,
+                )
+            else:
+                record.state = (
+                    MessageState.APPLIED
+                    if message_outputs(data, item.message)
+                    else MessageState.DISMISSED
+                )
+                record.shells = ()
+        return released, touched
 
     def _reconcile_failure(self, err: Exception, now: datetime) -> str:
         """Note that reconciling failed; return where, without the message.
@@ -2887,8 +2995,42 @@ class ParcelsEngine:
                 reread=reread,
             )
             return
+        if (
+            NOTE_ORDER_COMPLETED in result.notes
+            and verdict.verified
+            and result.order_numbers
+            and not is_confident(result)
+            and self.knows_order(
+                result, record, time=self.message_time(message, now), label=org
+            )
+        ):
+            # A shop's "your order is complete" for an order Parcels knows:
+            # it shipped. Of another order, the local AI reads it (#39).
+            result = replace(result, confidence=CONFIDENCE_APPLY)
         raw = suggestion_from_result(result)
         if is_confident(result):
+            if verdict.verified and self.holds_order_news(
+                result,
+                record,
+                source=Source.PARSER,
+                time=self.message_time(message, now),
+                label=org,
+            ):
+                self.add_review(
+                    self.review_item(
+                        message,
+                        record,
+                        verdict,
+                        reason=REASON_ORDER_NEWS,
+                        source=Source.PARSER,
+                        suggestion=self.prefill(raw, message.sender_domain),
+                        mailbox=mailbox,
+                        owner=owner,
+                        now=now,
+                    ),
+                    record,
+                )
+                return
             if verdict.verified:
                 if reread:
                     self.clear_outputs(record.hash, now)
@@ -3148,6 +3290,55 @@ class ParcelsEngine:
                     restore_flag(holder, flag)
         record.state = MessageState.APPLIED
         return touched
+
+    def knows_order(
+        self,
+        result: ParseResult,
+        record: MessageRecord,
+        *,
+        time: datetime,
+        label: str,
+    ) -> bool:
+        """Return whether Parcels knows a reading's order (see
+        dedup.known_order())."""
+        return any(
+            known_order(self.data, contribution)
+            for contribution in result_contributions(
+                result,
+                message_hash=record.hash,
+                time=time,
+                source=Source.PARSER,
+                label=label,
+                owner=record.owners[0] if record.owners else None,
+            )
+        )
+
+    def holds_order_news(
+        self,
+        result: ParseResult,
+        record: MessageRecord,
+        *,
+        source: Source,
+        time: datetime,
+        label: str,
+    ) -> bool:
+        """Return whether a reading's news that its order's package came, or
+        went back, waits under review: it names no package, and the order's
+        packages with tracking numbers are all on their way (#39, see
+        dedup.held_order_news())."""
+        if result.kind is MailKind.CUSTOMER_RETURN:
+            return False
+        return any(
+            held_order_news(self.data, contribution)
+            for contribution in result_contributions(
+                result,
+                message_hash=record.hash,
+                time=time,
+                source=source,
+                label=label,
+                owner=record.owners[0] if record.owners else None,
+            )
+        )
 
     def fill_item(self, message_hash: str) -> ReviewItem | None:
         """Return the pending fill of the local AI for an e-mail."""
@@ -3477,6 +3668,24 @@ class ParcelsEngine:
         if suggestion.carrier and suggestion.carrier not in CARRIER_NAMES:
             raise validation_error("unknown_carrier")
         now = dt_util.utcnow()
+        org = organizational_domain(item.sender_domain)
+        edited = suggestion
+        answer, package, count = self._accepted_order_news(
+            suggestion_result(suggestion, item.source),
+            item,
+            time=min(item.received or now, now),
+            label=org,
+        )
+        if answer == ORDER_NEWS_OPEN:
+            # Which of the order's packages came is the user's to say (#39).
+            raise validation_error("order_news_open", count=str(count))
+        if answer == ORDER_NEWS_CLOSE and package is not None:
+            # The order's one package on its way came, as the user confirmed.
+            suggestion = replace(
+                suggestion,
+                tracking_numbers=(package.state.tracking_number or "",),
+                carrier=package.state.carrier,
+            )
         record = data.messages.get(item.message)
         if record is None:
             record = data.messages[item.message] = MessageRecord(
@@ -3490,7 +3699,6 @@ class ParcelsEngine:
         self._note_rereading(item.message)
         self._keep_shells(item.message)
         remove_message(data, item.message, now)
-        org = organizational_domain(item.sender_domain)
         touched = self.apply_result(
             suggestion_result(suggestion, item.source),
             record,
@@ -3498,7 +3706,9 @@ class ParcelsEngine:
             time=min(item.received or now, now),
             label=org,
             now=now,
-            confirmed=True,
+            # A package of the order already closed: the news is a note on
+            # it, closing nothing, as when read by itself (#39).
+            confirmed=answer != ORDER_NEWS_NOTE,
             order_link=item.order_link,
         )
         self.note_unparsed_read(item, now)
@@ -3507,13 +3717,38 @@ class ParcelsEngine:
         if org and not is_free_mail(org):
             prefs = data.sender(org)
             prefs.accepted += 1
-            if item.suggestion is not None and suggestion != item.suggestion:
+            if item.suggestion is not None and edited != item.suggestion:
                 prefs.corrections += 1
-            if suggestion.carrier and not ships_with_many(org):
-                prefs.carrier = suggestion.carrier
+            if edited.carrier and not ships_with_many(org):
+                prefs.carrier = edited.carrier
             prefs.updated = now
         self.async_changed()
         return sorted(touched)
+
+    def _accepted_order_news(
+        self,
+        result: ParseResult,
+        item: ReviewItem,
+        *,
+        time: datetime,
+        label: str,
+    ) -> tuple[str, Parcel | None, int]:
+        """Return how accepting a shop's news that its order's package came,
+        or went back, applies (see dedup.accepted_order_news())."""
+        if result.kind is MailKind.CUSTOMER_RETURN:
+            return ORDER_NEWS_AS_READ, None, 0
+        for contribution in result_contributions(
+            result,
+            message_hash=item.message,
+            time=time,
+            source=item.source,
+            label=label,
+            owner=item.owner,
+        ):
+            answer = accepted_order_news(self.data, contribution)
+            if answer[0] != ORDER_NEWS_AS_READ:
+                return answer
+        return ORDER_NEWS_AS_READ, None, 0
 
     def _accept_fill(
         self, review_id: str, item: ReviewItem, suggestion: Suggestion | None
@@ -5313,7 +5548,11 @@ class ParcelsEngine:
         """Merge a suggested parcel; returns the merged parcel's ID."""
         item = self._suggestion(suggestion_id, candidate_id)
         merged = self._run(
-            accept_suggestion, item.parcel_id, candidate_id, dt_util.utcnow()
+            accept_suggestion,
+            item.parcel_id,
+            candidate_id,
+            dt_util.utcnow(),
+            item if box_question(item) else None,
         )
         if suggestion_id in self._suggestions:
             self._suggestions.pop(suggestion_id)
@@ -5476,6 +5715,12 @@ class ParcelsEngine:
             "fragment_items_repaired": data.engine.get(FRAGMENT_REPAIR_KEY),
             "number_order_joined": data.engine.get(NUMBER_REPAIR_KEY),
             "ai_order_tracking_moved": data.engine.get(AI_ORDER_REPAIR_KEY),
+            "carrier_numbers_joined": data.engine.get(CARRIER_NUMBER_REPAIR_KEY),
+            "inferred_deliveries_taken_back": data.engine.get(INFERRED_REPAIR_KEY),
+            "return_dates_dropped": data.engine.get(RETURN_REPAIR_KEY),
+            "ai_sizes_dropped": data.engine.get(SIZE_REPAIR_KEY),
+            "order_news_deliveries_kept": data.engine.get(ORDER_NEWS_REPAIR_KEY),
+            "parcel_app_ordered_repaired": data.engine.get(ORDERED_REPAIR_KEY),
             # The months whose totals hold parcels retention forgot.
             "statistics_months": len(stored_months(data)),
             "owner_tools": dict(self.owner_counts),
@@ -5555,17 +5800,21 @@ def _delivery_keys(parcel: Parcel) -> Iterator[tuple[str, datetime]]:
     an e-mail or a carrier's record read again reports the same delivery.
     Each mark by hand is a delivery of its own: marking a parcel delivered
     again after taking it back is news. An e-mail's delivery the carrier's
-    tracking took back reports none: the carrier's delivery is news.
+    tracking took back reports none: the carrier's delivery is news. A
+    shop's news of its order on a delivered package, which closed nothing
+    (#39), reports that package's delivery: moved off it, it isn't news
+    again.
     """
     held = parcel.state.held_deliveries
+    delivered = parcel.state.status is ParcelStatus.DELIVERED
     for event in parcel.events:
-        if (
-            event.status is not ParcelStatus.DELIVERED
-            or event.inferred
-            or event.id in held
-        ):
+        if event.status is not ParcelStatus.DELIVERED or event.inferred:
             continue
         origin = parcel.origins.get(event.origin) if event.origin else None
+        if event.id in held and not (
+            delivered and origin is not None and order_news(origin)
+        ):
+            continue
         if origin is not None and origin.source is not Source.MANUAL:
             yield f"origin:{origin.id}", event.time
         else:

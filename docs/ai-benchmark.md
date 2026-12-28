@@ -345,6 +345,19 @@ changes what Parcels does with two kinds of answer:
 | Pieces of a shop's promotion or footer as items, such as "Recomende", "e ganhe", "virtual", "Presentes" or "para compra" | They name no product, so they're dropped, with the note `item_fragment`. The rest of the answer is used. Updating to 0.1.31 drops them from the local AI's stored answers too. Until then, a shipment's items differed from its order's, and the shipment showed as a second package of the order. |
 | A shop's e-mail about its order, which isn't a delivery, with items that differ from those of the order's only parcel, while it's open and has no tracking number or shipment | Items that only the local AI read no longer keep the two apart: the e-mail joins that parcel, marked as a guess the user can undo. Items that Parcels' own parsers read on both sides still do. Once the parcel has a tracking number, an e-mail without one stays apart, as in 0.1.30: it may be another package. A delivery still gets a parcel of its own, with a suggestion in **Needs review**, as in 0.1.24. |
 
+### What changed in 0.7.2
+
+0.7.2 keeps the instructions and the answer's structure. The input of
+Amazon's e-mails no longer gives the shipment ID of their tracking links as
+one of the links' numbers. Parcels changes what it does with three kinds of
+answer:
+
+| Answer | What Parcels does |
+|---|---|
+| Amazon's shipment ID as a tracking number, such as `D1M2K3004` from the tracking link of a seller's order | It isn't one of the e-mail's numbers any more, so it fails `tracking_not_in_email`. When Amazon's e-mail names one shipment and the answer has one package, the package takes that shipment ID, as Amazon's own parser reads it. 0.7.1 kept it as the tracking number. |
+| A shop's name cut in the middle of a word, such as "Exempl" for "Exemplo Clothing" | It becomes the sender's name when that holds it, else the whole words the e-mail writes, with the note `merchant_whole_words`. 0.7.1 kept it, and the statistics showed the shop twice. |
+| A size alone, or a label of the shop's item table, as an item: "S", "38", "6-7 anos", "TAMANHO: Azul-M", "QUANTIDADE: 2" | It names no product, so it's dropped, with the note `item_size_or_label`. The rest of the answer is used. Updating to 0.7.2 drops them from the local AI's stored answers too. |
+
 ## Check codes
 
 An answer that fails a check waits in **Needs review**, as "The local AI's
@@ -409,6 +422,7 @@ the failed checks, as codes without values, each with its meaning:
 | `item_is_carrier_label` | In a carrier's e-mail, an item that only names the sender, the carrier or the shipper was dropped, such as Envios Exemplo in your Envios Exemplo package. |
 | `item_placeholder` | A generic placeholder given as an item, such as Item 1, was dropped. |
 | `item_fragment` | Pieces of a promotion or a footer given as items, such as Recomende or e ganhe, were dropped. |
+| `item_size_or_label` | A size alone, such as S or 38, or a label of the shop's item table, such as TAMANHO: Azul-M, given as an item was dropped. |
 | `kind_from_text` | The e-mail's words give a different status from the answer's, and theirs was used. |
 | `out_for_delivery_not_today` | Out for delivery, with a later delivery date and no such words in the e-mail, was read as in transit. |
 | `eta_dropped_for_kind` | A date was dropped, as no delivery is pending in e-mails of this kind. |
@@ -420,6 +434,7 @@ the failed checks, as codes without values, each with its meaning:
 | `carrier_unproven` | The shop, such as Amazon, was given as the carrier without proof that it delivers, so the carrier was left empty. |
 | `merchant_from_sender_name` | A shop given as a domain was named from the sender's name. |
 | `merchant_from_text` | A shop given as a domain was named from a line of the e-mail. |
+| `merchant_whole_words` | A shop's name cut in the middle of a word was completed: from the sender's name when that holds it, else from the e-mail's own words. |
 | `pickup_point_not_pickup` | An address the e-mail doesn't give as a pickup point was dropped. |
 | `pickup_point_generic` | A generic pickup point, such as a branch, was dropped. |
 

@@ -54,6 +54,7 @@ from .const import (
     REASON_AI_SUGGESTION,
     REASON_AI_TIMEOUT,
     REASON_AI_UNAVAILABLE,
+    REASON_ORDER_NEWS,
     REASON_UNKNOWN_FORMAT,
     SIGNAL_AI_UPDATED,
     TRANSLATE_DAILY_LIMIT,
@@ -811,6 +812,21 @@ class AIWorker:
             return
         elif not entry.get("forced") and verdict.verified and is_confident(parsed):
             # A trusted sender or a newer parser can read it now.
+            if engine.holds_order_news(
+                parsed,
+                record,
+                source=Source.PARSER,
+                time=engine.message_time(message, now),
+                label=org,
+            ):
+                self._to_review(
+                    entry,
+                    now,
+                    reason=REASON_ORDER_NEWS,
+                    source=Source.PARSER,
+                    suggestion=engine.suggestion_for(parsed, message, now),
+                )
+                return
             self._remove(entry)
             engine.clear_outputs(record.hash, now)
             engine.apply_result(
@@ -975,7 +991,24 @@ class AIWorker:
                     notes=check_codes(notes),
                 )
             return
-        if engine.ai_mode is AIMode.AUTO and trusted and is_confident(result):
+        held = (
+            engine.ai_mode is AIMode.AUTO
+            and trusted
+            and is_confident(result)
+            and engine.holds_order_news(
+                result,
+                record,
+                source=Source.AI,
+                time=engine.message_time(message, now),
+                label=organizational_domain(message.sender_domain),
+            )
+        )
+        if (
+            engine.ai_mode is AIMode.AUTO
+            and trusted
+            and is_confident(result)
+            and not held
+        ):
             self._remove(entry)
             engine.clear_outputs(record.hash, now)
             engine.apply_result(
@@ -998,7 +1031,11 @@ class AIWorker:
         self._to_review(
             entry,
             now,
-            reason=REASON_AI_REJECTED if errors else REASON_AI_SUGGESTION,
+            reason=REASON_AI_REJECTED
+            if errors
+            else REASON_ORDER_NEWS
+            if held
+            else REASON_AI_SUGGESTION,
             source=Source.AI,
             suggestion=engine.suggestion_for(result, message, now),
             errors=check_codes(errors),

@@ -28,9 +28,9 @@ import {
   type FormProblem,
   type SuggestionForm,
 } from "./forms.ts";
-import { carrierLabel, checkMeaning, kindLabel, mergeReasonLabel, noteMeaning, reasonLabel } from "./labels.ts";
+import { boxReasonLabel, carrierLabel, checkMeaning, kindLabel, noteMeaning, reasonLabel } from "./labels.ts";
 import { normalizeRetryResult, normalizeUnignoreResult } from "./normalize.ts";
-import { compareLikelihood, etaRange } from "./parcels.ts";
+import { boxQuestion, compareLikelihood, etaRange, makesPrivate } from "./parcels.ts";
 import { defineElement, registerCard } from "./register.ts";
 import {
   SHOW_REVIEW_EVENT,
@@ -40,6 +40,7 @@ import {
   hideHandled,
   hidePending,
   isHidden,
+  itemToFocus,
   senderCheckRows,
   settleHidden,
   trustResultText,
@@ -119,6 +120,8 @@ const UNACCEPTABLE_KINDS = new Set(["not_parcel", "unknown"]);
 
 /** Why an e-mail asking for a payment the carrier never asks for online waits here. */
 const PAYMENT_REQUEST = "payment_request";
+/** A shop's news that its order came, naming no package (#39). */
+const ORDER_NEWS = "order_news";
 
 const EXPECTED_FORMAT: Intl.DateTimeFormatOptions = {
   weekday: "short",
@@ -430,6 +433,11 @@ export class ParcelsReviewCard extends ParcelsCardBase {
   private _decision: { suggestionId: string; done: Promise<ReviewDone | null> } | null = null;
   /** Set when an update started handing focus on; `updated` does it. */
   private _handOffPending = false;
+  /**
+   * The box whose question was answered with Merge while other orders may
+   * still be in it: focus goes to its next question, not to the next item.
+   */
+  private _boxFollowUp: { boxId: string; suggestionId: string } | null = null;
 
   constructor() {
     super();
@@ -697,16 +705,20 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     }
     const focused = this._focusedItem;
     this._focusedItem = null;
+    const followUp = this._boxFollowUp;
+    if (followUp && !this._listed(followUp.suggestionId)) {
+      this._boxFollowUp = null;
+    }
     if (!focused || this.shadowRoot?.activeElement || !focusIsLost()) {
       return;
     }
-    // The focused item was handled (or re-rendered): focus it, or the one now in its place.
+    // The focused item was handled (or re-rendered): focus it, the box's next
+    // question after a Merge in its question, or the item now in its place.
     const tab = this._shownTab();
     const panel = this.renderRoot.querySelector<HTMLElement>(`#panel-${tab}`);
     const items = [...(panel?.querySelectorAll<HTMLElement>("[data-item-id]") ?? [])];
     const target =
-      items.find((element) => element.dataset.itemId === focused.id) ??
-      items[Math.min(Math.max(focused.index, 0), items.length - 1)] ??
+      itemToFocus(items, focused, followUp?.boxId ?? null) ??
       this.renderRoot.querySelector<HTMLElement>(`#tab-${tab}, #panel-${tab}`);
     target?.focus();
   }
@@ -935,7 +947,9 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     const disabled = busy ? "true" : "false";
     const subjectId = `suggestion-subject-${index}`;
     const title = candidateLabel(suggestion.parcel, locale);
-    const reason = mergeReasonLabel(suggestion.reason);
+    const reason = boxReasonLabel(suggestion.reason, suggestion.parcel);
+    // One order was merged into the box: the others may have come in it too (#45).
+    const more = suggestion.reason === "box_more";
     const settings = this.snapshot?.settings;
     const candidates = settings
       ? [...suggestion.candidates].sort(
@@ -949,6 +963,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       class="item"
       tabindex="-1"
       data-item-id=${suggestion.id}
+      data-box-more=${more ? suggestion.parcel.id : nothing}
       aria-labelledby=${subjectId}
       aria-busy=${disabled}
     >
@@ -956,16 +971,22 @@ export class ParcelsReviewCard extends ParcelsCardBase {
         <span class="badge warning">${STRINGS.possibleDuplicate}</span>
       </div>
       <h3 class="subject" id=${subjectId}>
-        ${fmt(STRINGS.suggestionTitle, { parcel: candidateLines(suggestion.parcel, locale).title })}
+        ${more
+          ? STRINGS.boxMoreTitle
+          : fmt(STRINGS.suggestionTitle, { parcel: candidateLines(suggestion.parcel, locale).title })}
       </h3>
       <p class="subject-lines">${this._renderLines(suggestion.parcel)}</p>
       ${reason ? html`<p class="meta">${fmt(STRINGS.reasonIs, { reason })}</p>` : nothing}
-      <p class="hint">${STRINGS.suggestionHint}</p>
+      <p class="hint">${more ? STRINGS.boxMoreHint : STRINGS.suggestionHint}</p>
       <ul class="candidates">
         ${candidates.map((candidate) => {
           const label = candidateLabel(candidate, locale);
           return html`<li class="candidate">
-            <span class="grow">${this._renderLines(candidate)}</span>
+            <span class="grow"
+              >${this._renderLines(candidate)}${makesPrivate(suggestion.parcel, candidate)
+                ? html`<span class="meta block" data-makes-private>${STRINGS.mergeMakesPrivate}</span>`
+                : nothing}</span
+            >
             <button
               type="button"
               class="btn"
@@ -980,6 +1001,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
                     parcels: mergedParcels(reply, [candidate.id, suggestion.parcel.id]),
                     message: STRINGS.reviewDoneMerged,
                   }),
+                  boxQuestion(suggestion) && candidates.length > 1,
                 )}
             >
               ${STRINGS.mergeSuggested}
@@ -992,7 +1014,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
         <button
           type="button"
           class="btn"
-          aria-label=${fmt(STRINGS.keepApartLabel, { title })}
+          aria-label=${fmt(more ? STRINGS.boxDoneLabel : STRINGS.keepApartLabel, { title })}
           aria-disabled=${disabled}
           @click=${() =>
             this._decide(
@@ -1002,7 +1024,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
               () => ({ parcels: [suggestion.parcel.id], message: STRINGS.reviewDoneKeptApart }),
             )}
         >
-          ${STRINGS.keepApart}
+          ${more ? STRINGS.done : STRINGS.keepApart}
         </button>
       </div>
     </article>`;
@@ -1190,6 +1212,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
             </span>
           </div>`}
       ${item.reason === PAYMENT_REQUEST ? this._renderPaymentRequest(item) : nothing}
+      ${item.reason === ORDER_NEWS ? html`<p class="hint" data-order-news>${STRINGS.orderNewsHint}</p>` : nothing}
       ${item.checks ? this._renderChecks(item.checks) : nothing}
       ${item.errors.length ? this._renderFailedChecks(item.errors) : nothing}
       ${item.notes.length ? this._renderNotes(item.notes) : nothing}
@@ -1671,6 +1694,21 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     }
   }
 
+  /** The item focus is in, if any. */
+  private _focusedItemId(): string | null {
+    const active = this.shadowRoot?.activeElement;
+    return active?.closest<HTMLElement>("[data-item-id]")?.dataset.itemId ?? null;
+  }
+
+  /**
+   * Whether focus is where an item's hiding left it: on the item now in its
+   * place (see `updated`), or lost.
+   */
+  private _focusHandedOn(): boolean {
+    const active = this.shadowRoot?.activeElement;
+    return active ? active.matches("[data-item-id]") : focusIsLost();
+  }
+
   private _focusInItem(itemId: string, selector: string): void {
     void this.updateComplete.then(() => {
       const item = this.renderRoot.querySelector<HTMLElement>(
@@ -1901,6 +1939,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     command: string,
     data: Record<string, unknown>,
     outcome: (reply: unknown) => ReviewDone,
+    asksAgain = false,
   ): void {
     if (!this.hass || this._busyItems.has(suggestion.id) || this._hidden.has(suggestion.id)) {
       return;
@@ -1908,8 +1947,12 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     if (!this._admin()) {
       this._status = null;
     }
+    // A Merge in a box's question asks again about its other orders: the
+    // question stays, busy, until the next one takes its place and focus (#45).
+    this._boxFollowUp = asksAgain ? { boxId: suggestion.parcel.id, suggestionId: suggestion.id } : null;
     let recorded: ReviewDone | null = null;
     const done = this._command(suggestion.id, command, data, {
+      hide: !asksAgain,
       onSuccess: (reply) => {
         recorded = outcome(reply);
       },
@@ -1990,6 +2033,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     if (!hass || this._busyItems.has(itemId) || this._hidden.has(itemId)) {
       return;
     }
+    const focused = this._focusedItemId() === itemId;
     this._busyItems = new Set([...this._busyItems, itemId]);
     this._itemErrors = withoutKey(this._itemErrors, itemId);
     if (hide) {
@@ -2008,6 +2052,11 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       const message = fmt(STRINGS.actionFailed, { message: errorMessage(error) });
       if (this._listed(itemId)) {
         this._itemErrors = new Map([...this._itemErrors, [itemId, message]]);
+        if (focused && hide && this._focusHandedOn()) {
+          // The item comes back, refused: so does focus, on Edit, before the
+          // next key acts on another e-mail (#39 round 2).
+          this._focusInItem(itemId, "[data-edit]");
+        }
       } else {
         this.showActionError(message);
       }

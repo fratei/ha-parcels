@@ -55,6 +55,11 @@ interface DetailsHost {
   _addNumber(): void;
   _onNumberInput(event: Event): void;
   _saveNumber(event: Event): void;
+  _startMerge(): void;
+  _merge(): void;
+  _mergeTarget: string;
+  _mergeAsk: boolean;
+  _mergeAskedAt: number;
 }
 
 const MARKED = makeParcel({
@@ -509,6 +514,93 @@ describe("possible matches", () => {
       /^[\w-]+">Not confirmed: both name the same order, which may come in more than one package\./,
     );
     assert.doesNotMatch(orderGroup ?? "", /data-possible="c1"/);
+  });
+});
+
+describe("Merge with…", () => {
+  const TODAY = "2030-03-04";
+  const ctt = makeParcel({
+    id: "p1",
+    merchant: "Loja Cinco Exemplo",
+    carrier: "ctt",
+    tracking_number: "RR123456721PT",
+    eta_start: TODAY,
+    eta_end: TODAY,
+  });
+  const dpd = makeParcel({
+    id: "p2",
+    merchant: "Loja Cinco Exemplo",
+    carrier: "dpd",
+    tracking_number: "05347220000212",
+    eta_start: "2030-03-05",
+    eta_end: "2030-03-05",
+  });
+  const order = makeParcel({ id: "p3", merchant: "Loja Cinco Exemplo", eta_start: TODAY });
+
+  function merging(target: string): { host: DetailsHost; calls: unknown[][] } {
+    const host = dialog(ctt);
+    host.snapshot = {
+      ...host.snapshot!,
+      parcels: [ctt, dpd, order],
+      settings: { ...host.snapshot!.settings, today: TODAY, time_zone: "Europe/Lisbon" },
+    };
+    host.locale = { language: "en-GB", hour12: false, timeZone: "Europe/Lisbon" };
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    host._startMerge();
+    host._mergeTarget = target;
+    return { host, calls };
+  }
+
+  test("says why a parcel looks like another package, and asks before merging it (#45)", async () => {
+    const { host, calls } = merging("p2");
+    assert.match(
+      renderText(host._renderBody(ctt)),
+      /Another package: DPD …00212, due tomorrow/,
+    );
+    host._merge();
+    await flush();
+    assert.deepEqual(calls, []);
+    assert.equal(host._mergeAsk, true);
+    assert.match(
+      renderText(host._renderBody(ctt)),
+      /These look like two packages: CTT …721PT, due today, and DPD …00212, due tomorrow\. Merge anyway\? You can take it apart later with Split…/,
+    );
+    assert.match(renderText(host._renderActions(ctt)), /> Merge anyway </);
+    host._mergeAskedAt -= 1000;
+    host._merge();
+    await flush();
+    assert.deepEqual(calls, [
+      ["parcels", "merge", { parcel_ids: ["p1", "p2"] }, undefined, false],
+    ]);
+  });
+
+  test("a double press, by click or Enter, never answers the question (#45)", async () => {
+    const { host, calls } = merging("p2");
+    host._merge();
+    host._merge();
+    await flush();
+    assert.deepEqual(calls, []);
+    assert.equal(host._mergeAsk, true);
+  });
+
+  test("merges a parcel that may be the same package at once", async () => {
+    const { host, calls } = merging("p3");
+    const row = renderText(host._renderBody(ctt))
+      .split('<label class="merge-option">')
+      .find((option) => option.includes('value="p3"'));
+    assert.ok(row);
+    assert.doesNotMatch(row, /Another package/);
+    host._merge();
+    await flush();
+    assert.deepEqual(calls, [
+      ["parcels", "merge", { parcel_ids: ["p1", "p3"] }, undefined, false],
+    ]);
   });
 });
 

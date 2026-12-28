@@ -556,7 +556,7 @@ class ParcelNotices:
                 parcel.id: (parcel, window, since)
                 for parcel in parcels
                 if (since := reminder_since(data, parcel)) is not None
-                and (window := open_return_window(parcel, today)) is not None
+                and (window := open_return_window(parcel, today, data)) is not None
             }
         keys = {f"{pid}:{w.last_day.isoformat()}" for pid, (_, w, _) in windows.items()}
         devices = self._returned_to

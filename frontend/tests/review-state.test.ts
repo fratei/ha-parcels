@@ -10,6 +10,7 @@ import {
   hideHandled,
   hidePending,
   isHidden,
+  itemToFocus,
   reviewCount,
   senderCheckRows,
   settleHidden,
@@ -294,5 +295,21 @@ describe("handing focus on after the last decision hides the review card", () =>
     assert.equal(handOffReview({ parcels: [], message: "" }, target), false);
     assert.equal(asked.length, 3);
     assert.equal(handOffReview(MERGED, null), false);
+  });
+});
+
+describe("itemToFocus", () => {
+  const item = (itemId: string, boxMore?: string) => ({
+    dataset: boxMore === undefined ? { itemId } : { itemId, boxMore },
+  });
+
+  test("after a Merge in a box's question, its next question, not the next item (#45)", () => {
+    const next = item("r1");
+    const followUp = item("m9", "p1");
+    const handled = { id: "m1", index: 0 };
+    assert.equal(itemToFocus([next, followUp], handled, "p1"), followUp);
+    assert.equal(itemToFocus([next, followUp], handled, null), next);
+    assert.equal(itemToFocus([next], handled, "p1"), next);
+    assert.equal(itemToFocus([item("m1"), followUp], handled, "p1")?.dataset.itemId, "m1");
   });
 });

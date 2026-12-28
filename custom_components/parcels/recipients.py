@@ -393,6 +393,15 @@ def folded(text: str) -> str:
     )
 
 
+def names_a_person(value: str, people: Sequence[Person]) -> bool:
+    """Return whether a text is a person's full name, of two words or more,
+    accents folded: what an e-mail names as its shop never is (#42 round 1)."""
+    name = folded(value)
+    return len(name.split()) > 1 and any(
+        folded(known) == name for person in people for known in person.names
+    )
+
+
 async def async_people(hass: HomeAssistant) -> list[Person]:
     """Return Home Assistant's people, with their names and their users' names."""
     people: list[Person] = []

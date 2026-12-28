@@ -59,20 +59,93 @@ _ORDER_NAME_RE = re.compile(
     r"(?<![\w&#])#\s?(?P<name>(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9][A-Za-z0-9_-]{0,23})"
     r"(?![\w-])"
 )
+# Order names some stores set without "#" ("EX1001"): letters and digits,
+# one digit at least, after "order" in the subject ("A shipment from order
+# EX1001 is on the way") or alone on the body's first line (#39).
+_BARE_ORDER = r"(?P<name>(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{3,29})"
+_ORDER_LABEL = r"(?:order|pedido|encomenda|bestellung|commande|ordine|bestelling)"
+_SUBJECT_ORDER_RE = re.compile(
+    rf"(?<![\w&#]){_ORDER_LABEL}\s+(?:n\.?\s?[\u00bao\u00b0]\.?\s*)?{_BARE_ORDER}"
+    r"(?![\w-])",
+    re.IGNORECASE,
+)
+_LINE_ORDER_RE = re.compile(rf"(?:{_ORDER_LABEL}\s+)?#?{_BARE_ORDER}", re.IGNORECASE)
+# A date such as "2026-12-22" isn't an order name, nor a year, nor a
+# mobile number of Portugal or Spain ("912345678", #39 round 1).
+_DATE_LIKE_RE = re.compile(r"[\d-]*-[\d-]*")
+_YEAR_RE = re.compile(r"(?:19|20)\d\d")
+_MOBILE_RE = re.compile(r"(?:9[1236]|[67]\d)\d{7}")
+# A line with a price alone, between two items: "€49,90", "19.90 EUR".
+_PRICE_ONLY_RE = re.compile(
+    r"[^\S\n]*(?:(?:[\u20ac$\u00a3]|eur|usd|gbp)[^\S\n]*)?\d{1,6}(?:[.,]\d{1,2})?"
+    r"[^\S\n]*(?:[\u20ac$\u00a3]|eur|usd|gbp)?[^\S\n]*",
+    re.IGNORECASE,
+)
 # A line item in Shopify's templates: "Product title \u00d7 2". A title may end
 # in a digit ("Notebook A5") only before a real multiplication sign that isn't
 # followed by a unit, so sizes such as "30 x 40 cm" are not taken for items.
+# A letter x is the sign only when no real one follows on the line, and a
+# capital X only before a space: "Example Printer X9 \u00d7 1" and "Shop
+# X2/P2" name models (#39 round 1).
 _ITEM_LINE_RE = re.compile(
     r"^[ \t]*(?P<title>\S[^\n]*?(?:[^\d\s]|\d(?=[ \t]+\u00d7[ \t]*\d{1,3}"
     r"(?![\d.,])(?![ \t]*[^\W\d_]))))"
-    r"[ \t]+[\u00d7xX][ \t]*\d{1,3}(?![\d.,])",
+    r"[ \t]+(?:\u00d7[ \t]*|(?![^\n]*\u00d7)(?:x[ \t]*|X[ \t]+))\d{1,3}(?![\d.,])",
     re.MULTILINE,
 )
+# The heading of a shipping notification's items, in Shopify's templates:
+# its items follow, up to the next section (#39).
+_SHIPMENT_ITEMS_RE = re.compile(
+    r"^[ \t]*(?:items\s+in\s+this\s+shipment"
+    r"|(?:itens|artigos|produtos)\s+(?:nesta|neste|desta|deste)\s+"
+    r"(?:remessa|envio|encomenda)"
+    r"|articulos\s+(?:en|de)\s+este\s+envio"
+    r"|artikel\s+in\s+dieser\s+sendung"
+    r"|articles\s+(?:dans|de)\s+(?:cet\s+envoi|cette\s+expedition|ce\s+colis)"
+    r"|articoli\s+in\s+questa\s+spedizione"
+    r"|artikelen\s+in\s+deze\s+zending)[ \t]*:?[ \t]*$",
+    re.MULTILINE,
+)
+# A variant under an item's title: its options joined by " / " ("Teal
+# Exemplo (90001) / Refill / 0.5kg", "Shop X2/P2 / 0.4mm Example Nozzle").
+_VARIANT_RE = re.compile(r"[^\n\u00d7:]+?[ \t]+/[ \t]+[^\n\u00d7:]+")
+_OPTION_SPLIT_RE = re.compile(r"[ \t]+/[ \t]+")
+_MAX_OPTION_CHARS = 60
+# Shopify's shipping templates, whoever sends them (#39 round 1): a
+# "<carrier> tracking number:" line ("DHL tracking number:",
+# "XYZ_FEDEX_EU_TRUCK tracking number:") with the items heading, or a
+# subject about "a shipment from order …".
+_TRACKING_LABEL = (
+    r"(?:tracking\s+number|tracking-?nummer"
+    r"|numero\s+de\s+(?:seguimento|rastreio|rastreamento|seguimiento|envio)"
+    r"|sendungsnummer|numero\s+de\s+suivi"
+    r"|numero\s+di\s+(?:tracking|tracciamento|spedizione)|trackingnummer"
+    r"|track\s*(?:&|and)\s*trace(?:\s*code|nummer)?)"
+)
+# "DHL tracking number:", "DHL-Sendungsnummer:", or the label first, as
+# Shopify's translations write it: "Número de seguimento DHL:", "Numéro de
+# suivi DHL :" (#39 round 2).
+_TRACKING_LINE_RE = re.compile(
+    rf"^[ \t]*(?:\S[^\n:]{{0,40}}?(?:[ \t]+|-){_TRACKING_LABEL}"
+    rf"|{_TRACKING_LABEL}(?:[ \t]+de)?[ \t]+\S[^\n:]{{0,40}}?)[ \t]*:",
+    re.MULTILINE,
+)
+_SHIPMENT_SUBJECT_RE = re.compile(
+    r"(?<![a-z])(?:shipment|remessa|envio|sendung|expedition|envoi|spedizione|zending)"
+    r"\s+(?:(?:from|da|do|de|del|aus|de\s+la|della|van)\s+|dell['\u2019]\s*)"
+    r"(?:(?:your|a\s+sua|tu|su|deiner|ihrer|der|votre|la|tua|il\s+tuo|je|uw)\s+)?"
+    r"(?:order|encomenda|pedido|bestellung|commande|ordine|bestelling)(?![a-z])"
+)
+_PRICE_RE = re.compile(r"[\u20ac$\u00a3]|\b(?:eur|usd|gbp)\b", re.IGNORECASE)
+# A variant of one option ("Charcoal", "200 g"): a few words, no sentence.
+_OPTION_RE = re.compile(r"[ \t]*[^\n?!@:/\u00d7]{1,40}?[ \t]*")
 # Platform domains: never a store's own name.
 _PLATFORM_ORGS = frozenset(
     {"shopify.com", "shopifyemail.com", "myshopify.com", "shop.app"}
 )
 _MAX_SHIPMENTS = 10
+# How much of the body tells Shopify's templates.
+_TEMPLATE_CHARS = 6000
 
 _ORDER_KINDS = frozenset({MailKind.ORDER, MailKind.CANCELLED, MailKind.RETURN})
 _NO_ETA_KINDS = frozenset(
@@ -379,19 +452,145 @@ def _order_name(text: str) -> str | None:
     return f"#{match.group('name')}" if match else None
 
 
+def _no_order_name(name: str) -> bool:
+    """Return whether a bare name is a carrier's number, a date, a year or a
+    mobile number, never an order's name (#39 round 1)."""
+    return bool(
+        tracking.detect_carrier(name)
+        or _DATE_LIKE_RE.fullmatch(name)
+        or _YEAR_RE.fullmatch(name)
+        or _MOBILE_RE.fullmatch(name)
+    )
+
+
+def subject_order(subject: str) -> str | None:
+    """Return an order name written without "#" after "order" in a subject
+    ("Your order EX1001 has been successfully delivered"), as this reader
+    reads it; the generic reader does too (#39 round 1). A number whose
+    format names a carrier, a date, a year or a mobile number isn't one."""
+    if (match := _SUBJECT_ORDER_RE.search(subject)) is None:
+        return None
+    name = match.group("name")
+    return None if _no_order_name(name) else name
+
+
+def _bare_order(subject: str, text: str) -> str | None:
+    """Return an order name written without "#" (#39): after "order" in the
+    subject, else alone on the body's first line, as :func:`subject_order`."""
+    if name := subject_order(subject):
+        return name
+    line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if (match := _LINE_ORDER_RE.fullmatch(line)) is None:
+        return None
+    name = match.group("name")
+    return None if _no_order_name(name) else name
+
+
+def _without_order_names(subject: str) -> str:
+    """Return a folded subject without its order names, which name no kind."""
+    subject = _ORDER_NAME_RE.sub(" ", subject)
+    return _SUBJECT_ORDER_RE.sub(
+        lambda match: match.group(0)[: match.start("name") - match.start()], subject
+    )
+
+
+def template_marked(message: MailMessage) -> bool:
+    """Return whether an e-mail uses Shopify's shipping templates.
+
+    A store may send them through another service, without Shopify's
+    signature, header or links (#39 round 1): its subject about "a shipment
+    from order …", or its "<carrier> tracking number:" line with the items
+    heading, tells them.
+    """
+    if _SHIPMENT_SUBJECT_RE.search(fold_text(message.subject)):
+        return True
+    folded = fold_text(message.text[:_TEMPLATE_CHARS])
+    return bool(_SHIPMENT_ITEMS_RE.search(folded) and _TRACKING_LINE_RE.search(folded))
+
+
+def _variant(line: str) -> tuple[str, ...] | None:
+    """Return the options of a variant line under an item's title."""
+    if _ITEM_LINE_RE.match(line) or _PRICE_RE.search(line):
+        return None
+    if _VARIANT_RE.fullmatch(line.strip()) is None:
+        return None
+    options = tuple(part.strip() for part in _OPTION_SPLIT_RE.split(line.strip()))
+    if not all(0 < len(option) <= _MAX_OPTION_CHARS for option in options):
+        return None
+    return options
+
+
+def _titled(title: str, options: tuple[str, ...] | None) -> str:
+    """Return an item's title with its variant's first option the title
+    doesn't name, so two variants of one product are told apart (#39):
+    "Example Spool \u2013 Teal Exemplo (90001)", "Example Nozzle - Shop X2/P2
+    \u2013 0.4mm Example Nozzle"."""
+    named = fold_text(title)
+    option = next((o for o in options or () if fold_text(o) not in named), None)
+    return f"{title} \u2013 {option}" if option else title
+
+
+def _option(line: str, following: str | None) -> tuple[str, ...] | None:
+    """Return a variant of one option, on the line between two items."""
+    if (
+        following is None
+        or not _ITEM_LINE_RE.match(following)
+        or _PRICE_RE.search(line)
+        or len(line.split()) > 6
+        or not _OPTION_RE.fullmatch(line)
+    ):
+        return None
+    return (line.strip(),)
+
+
+def _section_items(section: str) -> list[str]:
+    """Return the items under a shipping notification's items heading: its
+    "<title> \u00d7 N" lines, each with the variant on the line after it, up to
+    the next section. A variant's options are joined by " / "; one of a
+    single option is only told from the next section by the item after it.
+    An item's price on a line of its own doesn't end them (#39 round 1)."""
+    lines = [line for line in section.splitlines() if line.strip()]
+    entries: list[tuple[str, tuple[str, ...] | None]] = []
+    for index, line in enumerate(lines):
+        if match := _ITEM_LINE_RE.match(line):
+            entries.append((match.group("title"), None))
+            continue
+        if not entries:
+            continue
+        if _PRICE_RE.search(line) and _PRICE_ONLY_RE.fullmatch(line):
+            continue
+        following = lines[index + 1] if index + 1 < len(lines) else None
+        if entries[-1][1] is not None or not (
+            variant := _variant(line) or _option(line, following)
+        ):
+            break
+        entries[-1] = (entries[-1][0], variant)
+    items: list[str] = []
+    for title, variant in entries:
+        add_item(items, _titled(title, variant))
+    return items
+
+
 def _items(message: MailMessage, folded: str) -> tuple[str, ...]:
     """Return the product titles of the line items.
 
     Products below a recommendations heading ("You may also like") weren't
-    ordered; a link's text (a "Buy again" button) is never that heading.
+    ordered; a link's text (a "Buy again" button) is never that heading. A
+    shipping notification's items are those under its items heading (#39).
     """
     text = before_recommendations(
         message.text, buttons=[link.text for link in message.links]
     )
     folded = folded[: len(text)]
-    items: list[str] = []
+    if (section := _SHIPMENT_ITEMS_RE.search(folded)) is not None and (
+        items := _section_items(text[section.end() :])
+    ):
+        return tuple(unique_items(items))
+    items = []
     for match in _ITEM_LINE_RE.finditer(text):
-        add_item(items, match.group("title"))
+        end = text.find("\n", match.end())
+        after = text[end + 1 :].split("\n", 1)[0] if end >= 0 else ""
+        add_item(items, _titled(match.group("title"), _variant(after)))
         if len(items) >= MAX_ITEMS:
             break
     if not items:
@@ -456,9 +655,8 @@ def _order_and_numbers(
     """
     locker = kind in _LOCKER_KINDS
     plain = mask_codes(message.text, locker=locker)
-    order = _order_name(mask_codes(message.subject, locker=locker)) or _order_name(
-        plain
-    )
+    subject = mask_codes(message.subject, locker=locker)
+    order = _order_name(subject) or _order_name(plain) or _bare_order(subject, plain)
     orders = (order,) if order else ()
     numbers = [] if kind in _ORDER_KINDS else _numbers(message, plain, order)
     code: str | None = None
@@ -540,7 +738,7 @@ def parse_shopify(
     that only gives a delivery code for an order or a tracking number is a
     CODE result.
     """
-    subject = _ORDER_NAME_RE.sub(" ", fold_text(message.subject))
+    subject = _without_order_names(fold_text(message.subject))
     folded = fold_text(message.text)
     pattern, from_subject = detect_kind(
         subject, folded, _SHOPIFY_SUBJECT, _SHOPIFY_BODY

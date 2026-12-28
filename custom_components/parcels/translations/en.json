@@ -371,6 +371,9 @@
     "nothing_to_add": {
       "message": "Add a tracking number or an order number first."
     },
+    "order_news_open": {
+      "message": "{count} packages of this order are on their way. Select Edit and add the tracking number of the one that came."
+    },
     "cannot_trust_free_mail": {
       "message": "{domain} is a free e-mail service that anyone can send from, so it can't be trusted."
     },

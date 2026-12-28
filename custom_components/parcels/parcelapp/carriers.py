@@ -7,7 +7,9 @@ the few marked otherwise need something Parcels can't give.
 
 Parcels only adds a number under a code it is sure of. GLS, DPD, InPost and
 DHL have several codes each, by country and service, so their codes are
-learned from the deliveries the user added himself instead.
+learned from the deliveries the user added himself instead. Deutsche Post's
+letter-post numbers, S10 numbers ending in DE that DHL delivers, go under
+Deutsche Post's code, "dp", which follows them.
 
 Amazon's codes don't name a carrier: Parcel follows orders from Amazon's
 stores under amzl* codes (Amazon Spain is amzles), whoever delivers them, and
@@ -20,7 +22,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final
 
-from ..parsers.tracking import amazon_logistics_number
+from ..parsers.tracking import (
+    amazon_logistics_number,
+    is_s10,
+    normalize_tracking_number,
+)
 
 # Parcels' carrier -> Parcel's code.
 _CODES: Final[Mapping[str, str]] = {
@@ -149,19 +155,31 @@ def parcels_carrier(code: object, number: str | None = None) -> str | None:
 
 
 def parcel_code(
-    carrier: str | None, country: str | None, learned: Mapping[str, str]
+    carrier: str | None,
+    country: str | None,
+    learned: Mapping[str, str],
+    number: str | None = None,
 ) -> str | None:
     """Return the Parcel code to add a carrier's number under, or None.
 
-    A code learned from the user's own deliveries comes first.
+    DHL's ``number`` that is Deutsche Post's, a valid S10 number ending in
+    DE, goes under "dp" (#42). Otherwise a code learned from the user's own
+    deliveries comes first.
     """
     if not carrier:
         return None
+    if carrier == "dhl" and number and deutsche_post_number(number):
+        return _CODES["deutsche_post"]
     if code := learned.get(carrier):
         return code
     return _CODES_IN.get((country or "").upper(), {}).get(carrier) or _CODES.get(
         carrier
     )
+
+
+def deutsche_post_number(number: str) -> bool:
+    """Return True for a Deutsche Post S10 number, as RR123456785DE."""
+    return is_s10(number) and normalize_tracking_number(number).endswith("DE")
 
 
 def parcel_codes(country: str | None, learned: Mapping[str, str]) -> dict[str, str]:

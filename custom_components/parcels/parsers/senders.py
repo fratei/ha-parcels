@@ -222,7 +222,7 @@ KNOWN_SENDERS: dict[str, SenderInfo] = {
         "dhl",
     ),
     **_entries(
-        ("correosexpress.com", "correosexpress.es"),
+        ("correosexpress.com", "correosexpress.es", "correosexpress.pt"),
         "Correos Express",
         "carrier",
         "correos_express",

@@ -2,9 +2,12 @@ import { STRINGS } from "./strings.ts";
 
 /** Home Assistant puts this before the message of a service's validation error. */
 const VALIDATION_PREFIX = /^Validation error:\s*/;
+/** How a sentence may end; Home Assistant drops a translated message's full stop. */
+const SENTENCE_END = /[.!?\u2026:;)\]"'\u201d\u2019]$/u;
 
 function withoutPrefix(message: string): string {
-  return message.replace(VALIDATION_PREFIX, "").trim() || message.trim();
+  const text = message.replace(VALIDATION_PREFIX, "").trim() || message.trim();
+  return SENTENCE_END.test(text) ? text : `${text}.`;
 }
 
 /** The message of a WebSocket or service error (`error.message`), or a readable fallback. */

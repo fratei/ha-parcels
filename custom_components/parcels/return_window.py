@@ -11,9 +11,13 @@ The last day to return a parcel counts from its delivery day:
   day of the parcel's earliest e-mail or tracker news. Amazon's Christmas
   returns take what was ordered from 1 November to 25 December until 31
   January, or its 30 days when they end later; they need the order's day,
-  as a later day standing for it could bring an older purchase into them.
-  No window ends before the EU's 14 days from the delivery. The shop's
-  own terms win; Parcels shows typical values, not advice;
+  as a later day standing for it could bring an older purchase into them:
+  the parcel's own news, else what another package's e-mail told of the
+  order, so the packages of one order agree (#47). No window ends before
+  the EU's 14 days from the delivery. The shop's own terms win, but a
+  number of days Amazon's e-mail names never ends its window before its
+  typical one: its e-mails name the legal minimum too (#47). Parcels shows
+  typical values, not advice;
 - a Vinted purchase has no return window but a last day to report a
   problem with the item: 2 days after its delivery.
 
@@ -34,7 +38,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Final
 
 from .const import ParcelStatus
-from .dedup import ordered_at
+from .dedup import order_parcels, ordered_at, parcel_order_keys
 from .models import (
     Parcel,
     ParcelsData,
@@ -86,8 +90,13 @@ class ReturnWindow:
     marketplace: str | None = None
 
 
-def return_window(parcel: Parcel) -> ReturnWindow | None:
-    """Return a delivered parcel's return window, open or not, or None."""
+def return_window(
+    parcel: Parcel, data: ParcelsData | None = None
+) -> ReturnWindow | None:
+    """Return a delivered parcel's return window, open or not, or None.
+
+    ``data`` tells the day of the parcel's order its own news don't.
+    """
     state = parcel.state
     if (
         state.status is not S.DELIVERED
@@ -100,11 +109,15 @@ def return_window(parcel: Parcel) -> ReturnWindow | None:
     origins = sorted(parcel.origins.values(), key=lambda origin: origin.time)
     if until := next((o.return_by for o in reversed(origins) if o.return_by), None):
         return ReturnWindow(until, typical=False, report=False, delivered=day)
-    if days := next((o.return_days for o in reversed(origins) if o.return_days), None):
-        return ReturnWindow(
-            day + timedelta(days=days), typical=False, report=False, delivered=day
-        )
     shop = merchant_key(state.merchant) or _marketplace(parcel)
+    if days := next((o.return_days for o in reversed(origins) if o.return_days), None):
+        last = day + timedelta(days=days)
+        if (
+            shop in TYPICAL_DAYS_BY_SHOP
+            and (typical := _typical_last_day(parcel, shop, day, data)) > last
+        ):
+            return ReturnWindow(typical, typical=True, report=False, delivered=day)
+        return ReturnWindow(last, typical=False, report=False, delivered=day)
     if not shop:
         return None
     if (report := REPORT_DAYS_BY_SHOP.get(shop)) is not None:
@@ -116,19 +129,41 @@ def return_window(parcel: Parcel) -> ReturnWindow | None:
             marketplace=MARKETPLACE_NAMES.get(shop),
         )
     return ReturnWindow(
-        _typical_last_day(parcel, shop, day),
+        _typical_last_day(parcel, shop, day, data),
         typical=True,
         report=False,
         delivered=day,
     )
 
 
-def _typical_last_day(parcel: Parcel, shop: str, delivered: date) -> date:
+def _order_day(parcel: Parcel, data: ParcelsData | None) -> datetime | None:
+    """Return when a parcel's order was placed: its own news, else what the
+    stored order or another package's news of the order tell (#47)."""
+    if (ordered := ordered_at(parcel)) is not None or data is None:
+        return ordered
+    keys = parcel_order_keys(parcel)
+    found = [
+        order.placed_at
+        for key in keys
+        if (order := data.orders.get(key)) is not None and order.placed_at
+    ]
+    found.extend(
+        when
+        for key in keys
+        for other in order_parcels(data, key)
+        if other.id != parcel.id and (when := ordered_at(other)) is not None
+    )
+    return min(found, default=None)
+
+
+def _typical_last_day(
+    parcel: Parcel, shop: str, delivered: date, data: ParcelsData | None = None
+) -> date:
     """Return the last day of a shop's typical window for a delivered parcel."""
     last = delivered + timedelta(days=TYPICAL_DAYS_BY_SHOP.get(shop, TYPICAL_DAYS))
     if (days := TYPICAL_DAYS_FROM_PURCHASE.get(shop)) is not None:
-        last = max(_purchase_day(parcel, delivered) + timedelta(days=days), last)
-    elif shop in HOLIDAY_SHOPS and (ordered := ordered_at(parcel)) is not None:
+        last = max(_purchase_day(parcel, delivered, data) + timedelta(days=days), last)
+    elif shop in HOLIDAY_SHOPS and (ordered := _order_day(parcel, data)) is not None:
         bought = min(local_date(ordered), delivered)
         if (
             date(bought.year, *HOLIDAY_FIRST)
@@ -139,14 +174,16 @@ def _typical_last_day(parcel: Parcel, shop: str, delivered: date) -> date:
     return last
 
 
-def _purchase_day(parcel: Parcel, delivered: date) -> date:
+def _purchase_day(
+    parcel: Parcel, delivered: date, data: ParcelsData | None = None
+) -> date:
     """Return the day a delivered parcel was bought, as near as Parcels knows.
 
-    Its order's day; else the day of its earliest e-mail or tracker news,
-    which can't come before the purchase; never after its delivery. The
-    user's own entries don't count.
+    Its order's day (see :func:`_order_day`); else the day of its earliest
+    e-mail or tracker news, which can't come before the purchase; never
+    after its delivery. The user's own entries don't count.
     """
-    bought = ordered_at(parcel) or min(
+    bought = _order_day(parcel, data) or min(
         (
             origin.time
             for origin in parcel.origins.values()
@@ -168,15 +205,18 @@ def _marketplace(parcel: Parcel) -> str:
     return ""
 
 
-def open_return_window(parcel: Parcel, today: date) -> ReturnWindow | None:
+def open_return_window(
+    parcel: Parcel, today: date, data: ParcelsData | None = None
+) -> ReturnWindow | None:
     """Return a parcel's return window while it's open, until its last day.
 
     A parcel not for this home has none: it isn't the home's to return, so
-    it counts in no sensor, sends no reminder and shows no window.
+    it counts in no sensor, sends no reminder and shows no window. ``data``
+    tells the day of its order (see :func:`return_window`).
     """
     if parcel.not_mine:
         return None
-    window = return_window(parcel)
+    window = return_window(parcel, data)
     return window if window is not None and window.last_day >= today else None
 
 

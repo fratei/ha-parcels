@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from custom_components.parcels.const import CONFIDENCE_APPLY, MailKind
-from custom_components.parcels.parsers import tracking
+from custom_components.parcels.parsers import parse_message, tracking
 from custom_components.parcels.parsers.base import (
     Eta,
     Link,
@@ -18,7 +18,11 @@ from custom_components.parcels.parsers.base import (
     ParseResult,
     SenderVerdict,
 )
-from custom_components.parcels.parsers.shopify import parse_shop, parse_shopify
+from custom_components.parcels.parsers.shopify import (
+    parse_shop,
+    parse_shopify,
+    subject_order,
+)
 
 type Parse = Callable[[str], ParseResult]
 
@@ -34,11 +38,20 @@ STORES = {
 ORDER_ITEMS = {
     "pt": ("Vela aromática de soja, lavanda", "Difusor de aromas em cerâmica"),
     "es": ("Taza de cerámica esmaltada", "Plato llano de gres"),
-    "en": ("Merino Wool Beanie", "Waxed Cotton Jacket"),
+    "en": ("Merino Wool Beanie", "Waxed Cotton Jacket \u2013 M"),
     "de": ("Schneidebrett aus Eichenholz", "Leinen-Geschirrtuch, 2er-Set"),
     "fr": ("Carnet en papier recyclé A5", "Stylo plume en laiton"),
     "it": ("Caffè in grani, miscela classica 1 kg", "Moka in alluminio, 6 tazze"),
     "nl": ("Plantenpot van terracotta, 18 cm", "Gieter van gegalvaniseerd staal"),
+}
+# A shipping notification's items, each with its variant's first option (#39).
+SHIPPED_ITEMS = {
+    **ORDER_ITEMS,
+    "pt": ("Vela aromática de soja, lavanda \u2013 200 g", ORDER_ITEMS["pt"][1]),
+    "es": ("Taza de cerámica esmaltada \u2013 Azul", ORDER_ITEMS["es"][1]),
+    "en": ("Merino Wool Beanie \u2013 Charcoal", "Waxed Cotton Jacket \u2013 M"),
+    "de": ("Schneidebrett aus Eichenholz \u2013 Groß", ORDER_ITEMS["de"][1]),
+    "fr": ("Carnet en papier recyclé A5 \u2013 Pointillé", ORDER_ITEMS["fr"][1]),
 }
 
 
@@ -138,7 +151,7 @@ def test_shipping_confirmation(
     [shipment] = result.shipments
     assert shipment.eta == eta
     assert shipment.event_time is None
-    assert shipment.items == ORDER_ITEMS[lang]
+    assert shipment.items == SHIPPED_ITEMS[lang]
 
 
 @pytest.mark.parametrize(
@@ -178,7 +191,7 @@ def test_shipping_confirmation(
             "dpd",
             "01906004718250",
             None,
-            ORDER_ITEMS["de"],
+            SHIPPED_ITEMS["de"],
         ),
         (
             "shipping_update_en",
@@ -187,7 +200,7 @@ def test_shipping_confirmation(
             "ups",
             "1Z999AA10123456784",
             _day(20),
-            ORDER_ITEMS["en"],
+            SHIPPED_ITEMS["en"],
         ),
     ],
 )
@@ -620,3 +633,342 @@ def test_shop_code_only_email(
     assert shipment.tracking_number == "1Z0X118A0398765439"
     assert shipment.pickup_code == "4821"
     assert shipment.eta is None
+
+
+# A store that names its orders without "#" (#39), in Shopify's default
+# shipping notification.
+BARE_ORDER = "EX800000000000000001"
+BARE_SHIPPED = (
+    f"A shipment from order {BARE_ORDER} is on the way",
+    f"{BARE_ORDER}\nYour order is on the way\n"
+    "Your order is on the way. Track your shipment to see the delivery status.\n"
+    "View your order\nor Visit our store\n"
+    "DHL tracking number: CE123456785DE\n"
+    "Items in this shipment\n"
+    "Example Printer 3H \u00d7 1\n"
+    "Example Spool \u00d7 1\n"
+    "Teal Exemplo (90001) / Refill / 0.5kg\n"
+    "Example Spool \u00d7 1\n"
+    "Grey Exemplo (90002) / Refill / 0.5kg\n"
+    "Need help with your order?\n",
+)
+
+
+@pytest.fixture
+def bambu(
+    load_eml: Callable[..., MailMessage],
+    verdict_for: Callable[..., SenderVerdict],
+    tz: ZoneInfo,
+) -> Callable[[str, str], ParseResult | None]:
+    """Return a helper that parses a store's notification with this subject
+    and text."""
+    message = load_eml("shopify/shipped_en.eml")
+    verdict = verdict_for(message)
+
+    def run(subject: str, text: str) -> ParseResult | None:
+        return parse_shopify(_code_email(message, subject, text), verdict, tz)
+
+    return run
+
+
+def test_an_order_named_without_a_hash(
+    bambu: Callable[[str, str], ParseResult | None],
+) -> None:
+    """A store's order name without "#" is the order, never a tracking
+    number, and the carrier's number is never the order. Each item shows its
+    variant's first option, so the two spools are told apart (#39)."""
+    result = bambu(*BARE_SHIPPED)
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert result.order_numbers == (BARE_ORDER,)
+    assert result.confidence >= CONFIDENCE_APPLY
+    _assert_tracked(result, "dhl", "CE123456785DE")
+    assert result.items == (
+        "Example Printer 3H",
+        "Example Spool \u2013 Teal Exemplo (90001)",
+        "Example Spool \u2013 Grey Exemplo (90002)",
+    )
+
+
+def test_an_order_named_without_a_hash_out_for_delivery_and_delivered(
+    bambu: Callable[[str, str], ParseResult | None],
+) -> None:
+    """The store's out-for-delivery notice names FedEx by its service; its
+    delivered notice names only the order: news of the order (#39)."""
+    out = bambu(
+        f"Your shipment from order {BARE_ORDER} is out for delivery",
+        f"{BARE_ORDER}\nYour package is out for delivery\n"
+        "Your package is out for delivery and will arrive soon.\n"
+        "MGL_FEDEX_EU_TRUCK tracking number: 123456789012\n",
+    )
+    assert out is not None
+    assert out.kind is MailKind.OUT_FOR_DELIVERY
+    assert out.order_numbers == (BARE_ORDER,)
+    _assert_tracked(out, "fedex", "123456789012")
+
+    delivered = bambu(
+        f"Your order {BARE_ORDER} has been delivered",
+        f"{BARE_ORDER}\nYour order {BARE_ORDER} has been successfully delivered, "
+        "according to the carrier's tracking information!\nView your order\n",
+    )
+    assert delivered is not None
+    assert delivered.kind is MailKind.DELIVERED
+    assert delivered.order_numbers == (BARE_ORDER,)
+    assert delivered.confidence >= CONFIDENCE_APPLY
+    [shipment] = delivered.shipments
+    assert shipment.tracking_number is None
+    assert shipment.order_numbers == (BARE_ORDER,)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "Uma remessa da encomenda EX1001 está a caminho",
+        "Un envío del pedido EX1001 está en camino",
+        "A shipment from order EX1001 is on the way",
+        "Eine Sendung aus Bestellung EX1001 ist unterwegs",
+        "Une expédition de la commande EX1001 est en route",
+        "Una spedizione dell'ordine EX1001 è in arrivo",
+        "Een zending van bestelling EX1001 is onderweg",
+    ],
+    ids=["pt", "es", "en", "de", "fr", "it", "nl"],
+)
+def test_an_order_named_without_a_hash_in_each_language(
+    bambu: Callable[[str, str], ParseResult | None], subject: str
+) -> None:
+    """Shopify's default subjects name the order in our seven languages."""
+    result = bambu(subject, "DHL tracking number: CE123456785DE\n")
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert result.order_numbers == ("EX1001",)
+    _assert_tracked(result, "dhl", "CE123456785DE")
+
+
+@pytest.mark.parametrize(
+    ("first", "order"),
+    [
+        ("EX1001", "EX1001"),
+        ("Order EX1001", "EX1001"),
+        ("RR123456785PT", None),
+        ("2026-12-22", None),
+        ("Example Store", None),
+        ("2026", None),
+        ("912345678", None),
+    ],
+    ids=["name", "labelled", "tracking-number", "date", "words", "year", "mobile"],
+)
+def test_an_order_named_alone_on_the_first_line(
+    bambu: Callable[[str, str], ParseResult | None], first: str, order: str | None
+) -> None:
+    """Without one in the subject, the order is the name alone on the body's
+    first line: not a number whose format names a carrier, nor a date."""
+    result = bambu(
+        "Your order is on the way",
+        f"{first}\nYour order is on the way.\nDHL tracking number: CE123456785DE\n",
+    )
+    assert result is not None
+    assert result.order_numbers == ((order,) if order else ())
+
+
+def test_a_price_between_two_items_doesnt_end_them(
+    bambu: Callable[[str, str], ParseResult | None],
+) -> None:
+    """An item's price on a line of its own is no next section (#39 round 1)."""
+    result = bambu(
+        f"A shipment from order {BARE_ORDER} is on the way",
+        f"{BARE_ORDER}\nDHL tracking number: CE123456785DE\n"
+        "Items in this shipment\n"
+        "Example Hoodie \u00d7 1\n\u20ac49,90\n"
+        "Example Cap \u00d7 2\n19,90 EUR\n"
+        "Subtotal \u20ac89,70\nShipping address\nAlex Exemplo\n",
+    )
+    assert result is not None
+    assert result.items == ("Example Hoodie", "Example Cap")
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "A shipment from order RR123456785PT is on the way",
+        "A shipment from order 1Z999AA10123456784 is on the way",
+        "A shipment from order 2026 is on the way",
+        "Encomenda 2026 enviada",
+        "A shipment from order 912345678 is on the way",
+    ],
+    ids=["s10", "ups", "year", "year-pt", "mobile"],
+)
+def test_a_subject_s_bare_order_is_never_a_number_of_another_kind(
+    bambu: Callable[[str, str], ParseResult | None], subject: str
+) -> None:
+    """A carrier's number, a year or a mobile number after "order" in the
+    subject is no order name: the first line's name is (#39 round 1)."""
+    result = bambu(subject, "EX1001\nDHL tracking number: CE123456785DE\n")
+    assert result is not None
+    assert result.order_numbers == ("EX1001",)
+    _assert_tracked(result, "dhl", "CE123456785DE")
+    assert subject_order(subject) is None
+
+
+# A store's own templates on Shopify's model, sent without Shopify: no
+# signature, header or link of Shopify's, an unknown sender (#39 round 1).
+UNSIGNED_ORDER = "EX104063771596259001"
+UNSIGNED_HELP = (
+    "Need help with your order?\n"
+    "Please check out our FAQ or contact us at Customer Support.\n"
+    "How to get your invoice?\n"
+    "You will be able to download the invoice from your Account Center after "
+    "your order is completed.\n"
+)
+
+
+def _unsigned(subject: str, text: str, tz: ZoneInfo) -> ParseResult:
+    """Read a store's e-mail sent without Shopify, from an unknown sender."""
+    message = MailMessage(
+        message_id="<unsigned@exemplo-print.example>",
+        provider_id="unsigned",
+        provider="google",
+        mailbox="alex@example.com",
+        sender="notify-eu@exemplo-print.example",
+        sender_name="Exemplo Print",
+        subject=subject,
+        date=datetime(2026, 12, 20, 10, 0),
+        text=text,
+        links=(Link("https://eu.exemplo-print.example/account/orders"),),
+    )
+    verdict = SenderVerdict(
+        domain="exemplo-print.example", authenticated=True, known=False, method="dmarc"
+    )
+    return parse_message(message, verdict, tz)
+
+
+@pytest.mark.parametrize(
+    ("subject", "line", "heading"),
+    [
+        (
+            "Un envoi de la commande EX1001 est en route",
+            "Numéro de suivi DHL : CE123456785DE",
+            "Articles dans cet envoi",
+        ),
+        (
+            "Una spedizione dell'ordine EX1001 è in arrivo",
+            "Numero di tracking DHL: CE123456785DE",
+            "Articoli in questa spedizione",
+        ),
+        (
+            "Pedido EX1001",
+            "Número de seguimento DHL: CE123456785DE",
+            "Artigos neste envio",
+        ),
+        (
+            "Bestellung EX1001",
+            "DHL-Sendungsnummer: CE123456785DE",
+            "Artikel in dieser Sendung",
+        ),
+    ],
+    ids=["fr-subject", "it-subject", "pt-label-first", "de-hyphen"],
+)
+def test_shopify_s_translated_template_is_read_unsigned(
+    tz: ZoneInfo, subject: str, line: str, heading: str
+) -> None:
+    """Shopify's French and Italian subjects, and its translations' tracking
+    lines with the label first or the carrier joined by a hyphen, tell its
+    template whoever sends it (#39 round 2)."""
+    result = _unsigned(
+        subject,
+        f"EX1001\nYour order is on the way\n{line}\n{heading}\nExample Spool \u00d7 1\n"
+        + UNSIGNED_HELP,
+        tz,
+    )
+    assert result.parser == "shopify"
+    assert result.order_numbers == ("EX1001",)
+    assert result.items == ("Example Spool",)
+    _assert_tracked(result, "dhl", "CE123456785DE")
+
+
+@pytest.mark.parametrize(
+    ("line", "carrier", "number"),
+    [
+        ("XYZ_FEDEX_EU_TRUCK tracking number: 123456789012", "fedex", "123456789012"),
+        ("DHL tracking number: CE123456785DE", "dhl", "CE123456785DE"),
+        ("GLS tracking number: 51234567890", "gls", "51234567890"),
+    ],
+    ids=["fedex", "dhl", "gls"],
+)
+def test_shopify_s_shipping_template_without_shopify(
+    tz: ZoneInfo, line: str, carrier: str, number: str
+) -> None:
+    """Shopify's shipping template sent by another service is read as
+    Shopify's: the order, the carrier's number and the items, a model's
+    name ("X9") kept whole (#39 round 1)."""
+    result = _unsigned(
+        f"A shipment from order {UNSIGNED_ORDER} is on the way",
+        f"{UNSIGNED_ORDER}\nYour order is on the way\nYour order is on the way. "
+        "Track your shipment to see the delivery status.\nView your order\n"
+        f"or Visit our store\n{line}\nItems in this shipment\n"
+        f"Example Printer X9 \u00d7 1\n{UNSIGNED_HELP}",
+        tz,
+    )
+    assert result.parser == "shopify"
+    assert result.kind is MailKind.SHIPPED
+    assert result.order_numbers == (UNSIGNED_ORDER,)
+    _assert_tracked(result, carrier, number)
+    assert result.items == ("Example Printer X9",)
+
+
+def test_shopify_s_out_for_delivery_template_without_shopify(tz: ZoneInfo) -> None:
+    """Variants told apart by a later option keep it; a variant line with a
+    model's name ("Shop X2/P2") is no item of its own (#39 round 1)."""
+    result = _unsigned(
+        f"Your shipment from order {UNSIGNED_ORDER} is out for delivery",
+        f"{UNSIGNED_ORDER}\nYour package is out for delivery\nYour package is out "
+        "for delivery and will arrive soon. Please be prepared to receive it.\n"
+        "View your order\nor Visit our store\nDHL tracking number: CE123456785DE\n"
+        "Items in this shipment\n"
+        "Example Nozzle - Shop X2/P2 \u00d7 1\nShop X2/P2 / 0.4mm Example Nozzle\n"
+        "Example Nozzle - Shop X2/P2 \u00d7 1\nShop X2/P2 / 0.6mm Example Nozzle\n"
+        "0.2mm Example Tool (for 1.75mm filament) - Shop X2 \u00d7 1\nShop X2\n"
+        f"{UNSIGNED_HELP}",
+        tz,
+    )
+    assert result.parser == "shopify"
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.order_numbers == (UNSIGNED_ORDER,)
+    _assert_tracked(result, "dhl", "CE123456785DE")
+    assert result.items == (
+        "Example Nozzle - Shop X2/P2 \u2013 0.4mm Example Nozzle",
+        "Example Nozzle - Shop X2/P2 \u2013 0.6mm Example Nozzle",
+        "0.2mm Example Tool (for 1.75mm filament) - Shop X2",
+    )
+
+
+@pytest.mark.parametrize(
+    ("subject", "text", "kind"),
+    [
+        (
+            f"Your order {UNSIGNED_ORDER} has been successfully delivered",
+            "Ordered Packed In Transit Delivered\nHi, alex\nYour order "
+            f"{UNSIGNED_ORDER} has been successfully delivered, according to the "
+            "carrier's tracking information!\nView Order Status\n",
+            MailKind.DELIVERED,
+        ),
+        (
+            f"Your order {UNSIGNED_ORDER} is confirmed",
+            "Order Confirmation\nHi user_100000001,\nThank you for your order. "
+            "We're preparing it for shipment and will notify you once your items "
+            "are on the way.\nOrder Summary\nExample Filament x 2\n"
+            "Teal Exemplo(90001) / With spool / 1kg\n\u20ac19.98 EUR\n",
+            MailKind.ORDER,
+        ),
+    ],
+    ids=["delivered", "confirmed"],
+)
+def test_a_store_s_own_order_e_mails_name_their_order(
+    tz: ZoneInfo, subject: str, text: str, kind: MailKind
+) -> None:
+    """The generic reader takes an order name without "#" after "order" in
+    the subject, below the confidence that applies alone (#39 round 1)."""
+    result = _unsigned(subject, text, tz)
+    assert result.parser == "generic"
+    assert result.kind is kind
+    assert result.order_numbers == (UNSIGNED_ORDER,)
+    assert result.confidence < CONFIDENCE_APPLY

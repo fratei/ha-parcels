@@ -311,9 +311,16 @@ function firstWords(item: string): string {
  * e.g. "4 items · Zeta, Brava, AA batteries, Brava". Null when no item is
  * known or the parcel is someone else's private one.
  */
-export function itemsSummary(parcel: Pick<Parcel, "restricted" | "items">): string | null {
+export function itemsSummary(
+  parcel: Pick<Parcel, "restricted" | "items"> & Partial<Pick<Parcel, "name" | "carried_orders">>,
+): string | null {
   if (parcel.restricted) {
     return null;
+  }
+  // A box with several orders is named by them: "3 orders: Cabo, Capa, +1" (#48).
+  const orders = (parcel.carried_orders ?? 0) > 1 ? clean(parcel.name ?? null) : null;
+  if (orders) {
+    return orders;
   }
   const items = (parcel.items ?? []).map(clean).filter((item): item is string => item !== null);
   if (items.length === 0) {
@@ -328,6 +335,15 @@ export function itemsSummary(parcel: Pick<Parcel, "restricted" | "items">): stri
     shown.push("…");
   }
   return `${fmt(STRINGS.itemsCount, { count: String(items.length) })} · ${shown.join(", ")}`;
+}
+
+/**
+ * A box's name split before the "+N" of its other orders, which a cut line
+ * keeps: ["3 orders: Cabo USB-C 2 m; Capa;", "+1"]; null without it (#48).
+ */
+export function splitOrdersName(name: string): [string, string] | null {
+  const match = /^(.+;)\s*(\+\d+)$/su.exec(name);
+  return match?.[1] && match[2] ? [match[1], match[2]] : null;
 }
 
 /** A candidate's first item, short, with the count of the others, e.g. "Lumen lamp +2". */
@@ -633,6 +649,48 @@ export function candidateLines(parcel: Parcel, locale: LocaleOptions): Candidate
     emails: sendersLine(parcel),
     noItems: noItemsText(parcel),
   };
+}
+
+/** "today", "tomorrow" or the date of a calendar day. */
+function dayText(day: string, today: string, locale: LocaleOptions): string {
+  if (today && day === today) {
+    return STRINGS.dayToday;
+  }
+  if (today && diffDays(today, day) === 1) {
+    return STRINGS.dayTomorrow;
+  }
+  return formatDateRange(day, day, locale);
+}
+
+/**
+ * A package as merging may mix it up with another: "DPD …00212, due Tue 29
+ * Dec", "CTT …721PT, delivered today"; without a number, its order's tail;
+ * without a carrier, only the number, "…40001".
+ */
+export function packageLine(parcel: Parcel, locale: LocaleOptions, today: string): string {
+  const carrier = carrierLabel(parcel);
+  const number = numberTail(parcel.tracking_number);
+  const order = numberTail(parcel.order_numbers[0]);
+  const orderLine = order ? fmt(STRINGS.orderTail, { tail: order }) : null;
+  let line = carrier ?? STRINGS.carrierNotKnown;
+  if (number) {
+    line = carrier ? `${carrier} ${number}` : number;
+  } else if (orderLine) {
+    line = carrier ? `${carrier} · ${orderLine}` : orderLine;
+  }
+  const timeZone = locale.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const delivered = parcel.status === "delivered" && !parcel.delivered_undated;
+  const day = delivered ? localDateOf(parcel.delivered_at, timeZone) : null;
+  if (day) {
+    return `${line}, ${fmt(STRINGS.packageDelivered, { date: dayText(day, today, locale) })}`;
+  }
+  const eta = isActiveParcel(parcel) ? etaRange(parcel) : null;
+  if (!eta) {
+    return line;
+  }
+  const date =
+    eta.start === eta.end ? dayText(eta.start, today, locale) : formatDateRange(eta.start, eta.end, locale);
+  return `${line}, ${fmt(STRINGS.packageDue, { date })}`;
 }
 
 /** The candidate on one line, for its accessible name and the merge suggestion's button. */

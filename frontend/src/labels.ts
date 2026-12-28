@@ -83,10 +83,14 @@ export function parcelSubtitle(parcel: Titled): string | null {
   return carrier && carrier !== parcelTitle(parcel) ? carrier : null;
 }
 
-/** The parcel's name in the Parcel app, or null when hidden or already the title. */
-export function parcelAppName(parcel: Titled): string | null {
+/**
+ * The parcel's name in the Parcel app, or null when hidden or already the
+ * title, or when it names a box's orders (#48).
+ */
+export function parcelAppName(parcel: Titled & Partial<Pick<Parcel, "carried_orders">>): string | null {
   const name = clean(parcel.name);
-  return name && !parcel.restricted && name !== parcelTitle(parcel) ? name : null;
+  const orders = (parcel.carried_orders ?? 0) > 1;
+  return name && !orders && !parcel.restricted && name !== parcelTitle(parcel) ? name : null;
 }
 
 /** Where the expected date comes from, shown when it's the Parcel app; else null. */
@@ -219,4 +223,15 @@ export function personName(
 /** Why a parcel was merged automatically, for use inside a sentence; "" without a reason. */
 export function mergeReasonLabel(reason: unknown): string {
   return lookup(MERGE_REASON_LABELS, reason);
+}
+
+/**
+ * Why a box's question lists an order: "delivered on the expected day" once
+ * the box came, "expected the same day" before (#45).
+ */
+export function boxReasonLabel(reason: unknown, box: Parcel): string {
+  if (reason === "same_merchant_day" || reason === "box_more") {
+    return lookup(MERGE_REASON_LABELS, box.status === "delivered" ? "same_merchant_day" : "box_more");
+  }
+  return mergeReasonLabel(reason);
 }

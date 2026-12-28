@@ -181,6 +181,125 @@ describe("the card of a user who isn't an administrator", () => {
     assert.match(html, /> Keep apart </);
   });
 
+  test("asks for another order of a box, with Done, once one was merged into it (#45)", () => {
+    const more = {
+      ...SAME_ORDER,
+      id: "m2",
+      reason: "box_more",
+      candidates: [{ id: "p2", merchant: "Example Shop", status: "shipped" }],
+    };
+    const html = renderText(card(true, [more]).render());
+    assert.match(html, /Merge another order into this box\?/);
+    assert.match(html, /Reason: same shop, expected the same day/);
+    assert.match(html, /> Merge </);
+    assert.match(html, /> Done </);
+    assert.doesNotMatch(html, /> Keep apart </);
+  });
+
+  test("tells how to settle a shop's news that its order came (#39)", () => {
+    const host = card(true);
+    host._snapshots.snapshot = normalizeSnapshot({
+      settings: { user_is_admin: true },
+      review: [
+        {
+          id: "r1",
+          message: "m1",
+          reason: "order_news",
+          source: "parser",
+          sender: "orders@exemplo-print.example",
+          sender_domain: "exemplo-print.example",
+          subject: "Your order EX1001 has been delivered",
+          authenticated: true,
+          suggestion: { kind: "delivered", order_numbers: ["EX1001"] },
+        },
+      ],
+    });
+    const html = renderText(host.render());
+    assert.match(html, /data-order-news>Select Edit and add the tracking number of the package that came\./);
+  });
+
+  test("keeps a box's question on Merge until its next question takes its place (#45)", () => {
+    interface BoxHost extends CardHost {
+      _hass: unknown;
+      _hidden: ReadonlyMap<string, unknown>;
+      _boxFollowUp: { boxId: string; suggestionId: string } | null;
+      _renderMergeSuggestion(suggestion: MergeSuggestion, index: number): unknown;
+    }
+    function merge(candidates: unknown[]): BoxHost {
+      const box = { ...SAME_ORDER, id: "m3", reason: "same_merchant_day", candidates };
+      const host = card(true, [box]) as unknown as BoxHost;
+      host._hass = { callWS: () => new Promise(() => {}) };
+      const suggestion = host._snapshots.snapshot?.merge_suggestions[0];
+      assert.ok(suggestion);
+      (listener(host._renderMergeSuggestion(suggestion, 0), "Merge Example Shop") as () => void)();
+      return host;
+    }
+    const order = (id: string) => ({ id, merchant: "Example Shop", status: "shipped" });
+
+    const asksAgain = merge([order("p2"), order("p3")]);
+    assert.equal(asksAgain._hidden.has("m3"), false);
+    assert.deepEqual(asksAgain._boxFollowUp, { boxId: "p1", suggestionId: "m3" });
+
+    const last = merge([order("p2")]);
+    assert.equal(last._hidden.has("m3"), true);
+    assert.equal(last._boxFollowUp, null);
+  });
+
+  test("keeps focus on an item whose Accept was refused, on its Edit (#39 round 2)", async () => {
+    interface RefusedHost extends CardHost {
+      _hass: unknown;
+      _itemErrors: ReadonlyMap<string, string>;
+      _focusInItem(itemId: string, selector: string): void;
+      _command(itemId: string, command: string, data: Record<string, unknown>): Promise<void>;
+    }
+    const news = (id: string) => ({
+      id,
+      message: `m-${id}`,
+      reason: "order_news",
+      source: "parser",
+      sender: "orders@exemplo-print.example",
+      sender_domain: "exemplo-print.example",
+      subject: "Your order EX1001 has been delivered",
+      authenticated: true,
+      suggestion: { kind: "delivered", order_numbers: ["EX1001"] },
+    });
+    const host = card(true) as unknown as RefusedHost;
+    host._snapshots.snapshot = normalizeSnapshot({
+      settings: { user_is_admin: true },
+      review: [news("r1"), news("r2")],
+    });
+    const refusal =
+      "2 packages of this order are on their way. Select Edit and add the tracking number of the one that came";
+    host._hass = {
+      callWS: async () => {
+        throw { code: "service_validation_error", message: refusal };
+      },
+    };
+    const element = (itemId: string, item: boolean) => ({
+      closest: () => ({ dataset: { itemId } }),
+      matches: (selector: string) => item && selector === "[data-item-id]",
+    });
+    const root = { activeElement: element("r1", false) };
+    Object.defineProperty(host, "shadowRoot", { value: root });
+    const focused: Array<[string, string]> = [];
+    host._focusInItem = (itemId, selector) => {
+      focused.push([itemId, selector]);
+    };
+
+    const refused = host._command("r1", "review/accept", { review_id: "r1" });
+    // The item hides at once, and focus goes to the one now in its place.
+    root.activeElement = element("r2", true);
+    await refused;
+
+    assert.equal(host._itemErrors.get("r1"), `That didn't work: ${refusal}.`);
+    assert.deepEqual(focused, [["r1", "[data-edit]"]]);
+  });
+
+  test("says that merging a private parcel makes the other private (#38)", () => {
+    const html = renderText(card(false, [SAME_ORDER]).render());
+    assert.match(html, /data-makes-private>Merging makes it private: only its owners will see it\./);
+  });
+
   test("is hidden while none is theirs to decide", () => {
     const host = card(false);
     assert.equal(renderText(host.render()), "");

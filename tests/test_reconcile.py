@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Generator, Iterable
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time as dt_time, timedelta
 from itertools import permutations
 from types import SimpleNamespace
 from typing import Any
@@ -26,10 +26,14 @@ from custom_components.parcels.dedup import (
     AMAZON_CATCH_UP,
     AMAZON_LINKS_KEY,
     AMAZON_REPAIR_KEY,
+    BOX_QUESTIONS_KEY,
     FRAGMENT_REPAIR_KEY,
+    INFERRED_REPAIR_KEY,
     KEPT_APART,
+    ORDER_NEWS_REPAIR_KEY,
     PLACEHOLDER_REPAIR_KEY,
     REASON_AMAZON_TRACKING,
+    REASON_BOX_MORE,
     REASON_RELAY,
     REASON_SAME_MERCHANT_DAY,
     REASON_SAME_MERCHANT_DOMAIN,
@@ -39,6 +43,7 @@ from custom_components.parcels.dedup import (
     REASON_SAME_REFERENCE,
     RELAY_LINKS_KEY,
     REPAIR_VERSION,
+    SIZE_REPAIR_KEY,
     AmazonEvidence,
     Applied,
     Contribution,
@@ -46,6 +51,7 @@ from custom_components.parcels.dedup import (
     MergeSuggestion,
     Reconciled,
     _pair_by_relay,
+    _same_place,
     accept_suggestion,
     amazon_contradicts,
     amazon_disagree,
@@ -55,6 +61,7 @@ from custom_components.parcels.dedup import (
     dismiss_suggestion,
     fill_shop,
     hand_delivery_events,
+    held_order_news,
     infer_deliveries,
     keep_apart,
     manual_origin_id,
@@ -67,6 +74,7 @@ from custom_components.parcels.dedup import (
     remove_message,
     repair_store,
     split_parcel,
+    told_with_their_box,
     undo_auto_merge,
     undo_delivery,
     update_parcel,
@@ -100,6 +108,7 @@ from .factories import contribution
 ORDER_1 = "171-0000001-0000001"
 ORDER_2 = "171-0000002-0000002"
 ORDER_3 = "171-0000003-0000003"
+ORDER_4 = "171-0000004-0000004"
 CTT_1 = "EX123456789012"
 CTT_2 = "EX123456789013"
 SHOP = "bricolage-exemplo.example"
@@ -530,6 +539,81 @@ def test_same_day_groups_are_suggested() -> None:
         (targets[1], (one, two))
     ]
     assert _error(dismiss_suggestion, data, "p_gone", []) == "unknown_parcel"
+
+
+def _box_day(data: ParcelsData) -> tuple[str, dict[str, str]]:
+    """A carrier's box out for delivery on 9 November, for Amazon, and the
+    shop's orders: three shipped with it that day, one due the next day,
+    two only placed, and one shipped with another carrier."""
+    orders = [
+        *(
+            (f"today{n}", _eta(9), MailKind.SHIPPED, "correos_express")
+            for n in (1, 2, 3)
+        ),
+        ("tomorrow", _eta(10), MailKind.SHIPPED, "correos_express"),
+        ("placed", _eta(9), MailKind.ORDER, None),
+        ("placed-later", _eta(11), MailKind.ORDER, None),
+        ("other-carrier", _eta(9), MailKind.SHIPPED, "ctt"),
+    ]
+    names: dict[str, str] = {}
+    for n, (name, eta, kind, carrier) in enumerate(orders, start=1):
+        order = f"171-000000{n}-000000{n}"
+        contrib = _amazon(
+            f"msg:a{n}#0", order, _nov(7, n), eta, kind=kind, carrier=carrier
+        )
+        names[_apply(data, contrib)] = name
+    box = _apply(
+        data,
+        contribution(
+            "msg:b1#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            time=_nov(9, 8),
+            carrier="correos_express",
+            number="3230007200000101",
+            merchant="AMAZON EU SARL SUCURSAL EN ESPAÑA",
+            label="correosexpress.com",
+            eta=_eta(9),
+        ),
+    )
+    names[box] = "box"
+    return box, names
+
+
+def test_a_box_question_lists_the_orders_that_may_be_in_it() -> None:
+    """The question about a box lists only the shop's orders that have
+    shipped and were expected on its day or before, with its carrier when
+    they name one (#45)."""
+    data = ParcelsData()
+    box, names = _box_day(data)
+
+    (question,) = reconcile(data, _nov(9, 9)).suggestions
+
+    assert question.parcel_id == box
+    assert question.reason == REASON_SAME_MERCHANT_DAY
+    assert [names[pid] for pid in question.candidates] == ["today1", "today2", "today3"]
+
+
+def test_a_box_question_stays_for_its_other_orders_until_done() -> None:
+    """After one order is merged into a box, the question stays for its
+    other orders, each can be merged too, and Done keeps the rest apart
+    (#45)."""
+    data = ParcelsData()
+    box, names = _box_day(data)
+    (question,) = reconcile(data, _nov(9, 9)).suggestions
+
+    accept_suggestion(data, box, question.candidates[0], _nov(9, 10), question)
+    (more,) = reconcile(data, _nov(9, 10)).suggestions
+    assert (more.parcel_id, more.reason) == (box, REASON_BOX_MORE)
+    assert [names[pid] for pid in more.candidates] == ["today2", "today3"]
+
+    accept_suggestion(data, box, more.candidates[0], _nov(9, 11), more)
+    (last,) = reconcile(data, _nov(9, 11)).suggestions
+    assert [names[pid] for pid in last.candidates] == ["today3"]
+    assert len(data.parcels[box].state.order_numbers) == 2
+
+    dismiss_suggestion(data, box, last.candidates)
+    assert reconcile(data, _nov(9, 12)).suggestions == []
+    assert data.engine[BOX_QUESTIONS_KEY] == {}
 
 
 def test_accepting_a_suggestion_merges() -> None:
@@ -1794,6 +1878,18 @@ def _loja(
     )
 
 
+def _ctt_delivered(origin_id: str, number: str, when: datetime) -> Contribution:
+    """CTT's e-mail that it delivered a package."""
+    return contribution(
+        origin_id,
+        kind=MailKind.DELIVERED,
+        time=when,
+        label="ctt.pt",
+        carrier="ctt",
+        number=number,
+    )
+
+
 def _ctt_contents(
     origin_id: str, number: str, items: tuple[str, ...], when: datetime
 ) -> Contribution:
@@ -1816,7 +1912,7 @@ def test_each_package_shows_what_its_carrier_lists() -> None:
 
     The shop's order e-mail lists both items and has no tracking number;
     CTT's e-mails list each package's. The shop's delivery naming the second
-    item then joins the second package.
+    item, read once CTT delivered it, joins the second package (#39).
     """
     data = ParcelsData()
     _put(
@@ -1830,6 +1926,7 @@ def test_each_package_shows_what_its_carrier_lists() -> None:
     assert _holder(data, "msg:c1#0").state.items == (VELA_AZUL,)
     assert _holder(data, "msg:c2#0").state.items == (VELA_VERMELHA,)
 
+    _put(data, _ctt_delivered("msg:c3#0", S10_2, _nov(10, 12)))
     _put(
         data,
         _loja(
@@ -1849,7 +1946,8 @@ def test_each_package_shows_what_its_carrier_lists() -> None:
 def test_carrier_contents_beat_items_the_ai_misread() -> None:
     """A parser's reading of a carrier's contents beats the AI's order items.
 
-    Only the AI's reading of a carrier's own e-mail gives way to other items.
+    Only the AI's reading of a carrier's own e-mail gives way to other items:
+    the shop's delivery naming them joins that package once CTT delivered it.
     """
     data = ParcelsData()
     _put(
@@ -1865,6 +1963,7 @@ def test_carrier_contents_beat_items_the_ai_misread() -> None:
     _put(data, _ctt_contents("msg:c1#0", S10_1, (PERFUME,), _nov(10, 10)))
     assert _holder(data, "msg:c1#0").state.items == (PERFUME,)
 
+    _put(data, _ctt_delivered("msg:c2#0", S10_1, _nov(10, 12)))
     _put(data, _loja("msg:d1#0", MailKind.DELIVERED, _nov(10, 13), items=(PERFUME,)))
 
     parcel = _holder(data, "msg:d1#0")
@@ -1929,12 +2028,17 @@ def test_order_number_that_is_the_tracking_number_still_joins(
     assert parcel.state.status is ParcelStatus.DELIVERED
 
 
-@pytest.mark.parametrize("rival_eta", [_eta(7), _eta(11)], ids=["late", "early"])
-def test_delivery_another_order_could_be_is_suggested(rival_eta: Eta) -> None:
+@pytest.mark.parametrize(
+    ("rival_eta", "asked"), [(_eta(7), True), (_eta(11), False)], ids=["late", "early"]
+)
+def test_delivery_another_order_could_be_is_suggested(
+    rival_eta: Eta, asked: bool
+) -> None:
     """A delivery joins the order due that day only when no other order could be it.
 
     The shop's late parcel, or one due in the next days, may be the package
-    delivered, so the user picks.
+    delivered, so the user picks. The question lists only the orders due
+    on the delivery's day or before (#45).
     """
     data = ParcelsData()
     due = _apply(data, _amazon("msg:a1#0", ORDER_1, _nov(5, 8), _eta(9), items=[MUG]))
@@ -1954,7 +2058,7 @@ def test_delivery_another_order_could_be_is_suggested(rival_eta: Eta) -> None:
     assert not result.removed
     [suggestion] = result.suggestions
     assert suggestion.parcel_id == applied.parcel_id
-    assert set(suggestion.candidates) == {due, rival}
+    assert set(suggestion.candidates) == ({due, rival} if asked else {due})
 
 
 def test_late_order_alone_is_only_suggested() -> None:
@@ -2009,6 +2113,214 @@ def test_inference_skips_another_orders_delivery() -> None:
     merge_parcels(data, ctt, (other,), _nov(9, 11))
 
     assert infer_deliveries(data, _nov(10, 8)) == set()
+
+
+def _two_boxes(
+    data: ParcelsData,
+    order: str = ORDER_1,
+    shipments: tuple[str, str] = ("Kq3Fw9Na2", "Mv8Hc4Tn6"),
+    name: str = "s",
+) -> tuple[str, str]:
+    """One Amazon order in two boxes, each its own shipment; the first came."""
+    first = _apply(
+        data,
+        _amazon(f"msg:{name}1#0", order, _nov(6, 8), _eta(9), shipment_id=shipments[0]),
+    )
+    second = _apply(
+        data,
+        _amazon(f"msg:{name}2#0", order, _nov(6, 9), _eta(9), shipment_id=shipments[1]),
+    )
+    _apply(
+        data,
+        _amazon(
+            f"msg:{name}3#0",
+            order,
+            _nov(9, 11),
+            None,
+            kind=MailKind.DELIVERED,
+            shipment_id=shipments[0],
+        ),
+    )
+    assert first != second
+    return first, second
+
+
+def test_a_box_never_holds_its_order_s_other_shipment() -> None:
+    """One box of an order came: its other box, another shipment, isn't
+    taken for delivered with it, late or not (#44)."""
+    data = ParcelsData()
+    _first, second = _two_boxes(data)
+
+    assert infer_deliveries(data, _nov(10, 8)) == set()
+    assert infer_deliveries(data, _nov(14, 8)) == set()
+    assert data.parcels[second].state.status is not ParcelStatus.DELIVERED
+
+
+def _packed_box(data: ParcelsData) -> list[str]:
+    """Two Amazon orders, each its own shipment, packed into one carrier box
+    that names neither; the box came."""
+    orders = [
+        _apply(
+            data,
+            _amazon(f"msg:p{n}#0", order, _nov(6, 8), _eta(9), shipment_id=shipment),
+        )
+        for n, (order, shipment) in enumerate(
+            ((ORDER_2, "Pq5Lr2Xs8"), (ORDER_3, "Wd7Gb3Yt1"))
+        )
+    ]
+    _apply(data, _ctt("msg:c1#0", CTT_1, MailKind.DELIVERED, _nov(9, 10, 40)))
+    assert len({*orders}) == 2
+    return orders
+
+
+def test_a_box_naming_no_shipment_may_still_hold_orders() -> None:
+    """A carrier's box that names no Amazon shipment may hold them (#44)."""
+    data = ParcelsData()
+    orders = _packed_box(data)
+
+    assert infer_deliveries(data, _nov(10, 8)) == set(orders)
+
+
+def _inferred(parcel_id: str, data: ParcelsData, when: datetime) -> None:
+    """Store a delivery Parcels inferred, as earlier releases did."""
+    data.parcels[parcel_id].events.append(
+        ParcelEvent(
+            time=when,
+            source=Source.PARSER,
+            status=ParcelStatus.DELIVERED,
+            kind=MailKind.DELIVERED,
+            inferred=True,
+        )
+    )
+    data.parcels[parcel_id].touch(when)
+
+
+def test_the_repair_takes_back_a_delivery_the_rule_wouldnt_infer() -> None:
+    """Repair 10 takes back an inferred delivery of an order's other box,
+    stored by an earlier release (#44)."""
+    data = ParcelsData()
+    _first, second = _two_boxes(data)
+    _inferred(second, data, _nov(9, 11))
+
+    repair_store(data, _nov(20, 8), since=9)
+
+    assert data.parcels[second].state.status is not ParcelStatus.DELIVERED
+    assert data.engine[INFERRED_REPAIR_KEY] == {"parcels": 1}
+    assert infer_deliveries(data, _nov(21, 8)) == set()
+
+
+def _closed_by_order_news(data: ParcelsData, *, others: int = 0) -> str:
+    """A shop's package, and its news that the order came, naming only the
+    order, as 0.7.1 left them: on the package (#39)."""
+    for index, number in enumerate(GLS[: others + 1]):
+        shipped = apply_contribution(
+            data,
+            contribution(
+                f"msg:s{index}#0",
+                time=_nov(9, 10 + index),
+                carrier="gls",
+                number=number,
+                merchant=SHOP_NAME,
+                orders=[SHOP_ORDER],
+            ),
+            _nov(9, 10 + index),
+        ).parcel_id
+        assert shipped is not None
+        if index == 0:
+            package = shipped
+    parcel = data.parcels[package]
+    news = Origin(
+        id="msg:d#0",
+        source=Source.PARSER,
+        time=_nov(11, 18),
+        message="d",
+        merchant=SHOP_NAME,
+        order_numbers=(SHOP_ORDER,),
+    )
+    parcel.origins[news.id] = news
+    parcel.events.append(
+        ParcelEvent(
+            time=_nov(11, 18),
+            source=Source.PARSER,
+            origin=news.id,
+            status=ParcelStatus.DELIVERED,
+        )
+    )
+    parcel.touch(_nov(11, 18))
+    assert len(data.parcels) == others + 1
+    assert parcel.state.status is ParcelStatus.SHIPPED
+    return package
+
+
+@pytest.mark.parametrize("case", ["alone", "archived"])
+def test_the_repair_keeps_what_a_shop_s_order_news_closed(case: str) -> None:
+    """A package 0.7.1 showed delivered by the shop's news naming only its
+    order stays delivered when it's the order's only package with a number,
+    or put away (#39): the news names it now, as when the user accepts it."""
+    data = ParcelsData()
+    package = _closed_by_order_news(data, others=1 if case == "archived" else 0)
+    if case == "archived":
+        data.parcels[package].archived = _nov(19, 8)
+
+    repair_store(data, _nov(20, 8), since=9)
+
+    parcel = data.parcels[package]
+    assert parcel.state.status is ParcelStatus.DELIVERED
+    assert parcel.origins["msg:d#0"].tracking_number == GLS[0]
+    assert data.engine[ORDER_NEWS_REPAIR_KEY] == {"kept": 1, "reopened": 0}
+
+
+def test_the_repair_reopens_a_package_its_order_s_news_may_not_be_about() -> None:
+    """With another package of the order known, the shop's news may be about
+    that one: the package reopens until its carrier tells (#39)."""
+    data = ParcelsData()
+    package = _closed_by_order_news(data, others=1)
+
+    repair_store(data, _nov(20, 8), since=9)
+
+    parcel = data.parcels[package]
+    assert parcel.state.status is ParcelStatus.SHIPPED
+    assert parcel.origins["msg:d#0"].tracking_number is None
+    assert data.engine[ORDER_NEWS_REPAIR_KEY] == {"kept": 0, "reopened": 1}
+
+
+def test_the_repair_s_counts_survive_a_rollback() -> None:
+    """0.7.1 writes its repair version back: going forward again runs step 10
+    again, which finds nothing left, and the first run's counts stay."""
+    data = ParcelsData()
+    _first, second = _two_boxes(data)
+    _inferred(second, data, _nov(9, 11))
+    repair_store(data, _nov(20, 8), since=9)
+
+    repair_store(data, _nov(21, 8), since=9)
+
+    assert data.engine[INFERRED_REPAIR_KEY] == {"parcels": 1}
+
+
+@pytest.mark.parametrize("case", ["packed", "kept", "archived"])
+def test_the_repair_keeps_the_deliveries_it_would_infer_or_was_told(
+    case: str,
+) -> None:
+    """A box naming no shipment still holds its orders; a delivery the user
+    kept, or of a parcel put away, stays (#44)."""
+    data = ParcelsData()
+    if case == "packed":
+        parcels = _packed_box(data)
+        assert infer_deliveries(data, _nov(10, 8)) == set(parcels)
+    else:
+        _first, second = _two_boxes(data)
+        _inferred(second, data, _nov(9, 11))
+        parcels = [second]
+        if case == "kept":
+            mark_delivered(data, second, _nov(10, 9))
+        else:
+            data.parcels[second].archived = _nov(19, 8)
+
+    repair_store(data, _nov(20, 8), since=9)
+
+    for parcel_id in parcels:
+        assert data.parcels[parcel_id].state.status is ParcelStatus.DELIVERED
+    assert data.engine[INFERRED_REPAIR_KEY] == {"parcels": 0}
 
 
 def test_probably_delivered_order_may_still_be_the_package() -> None:
@@ -2529,7 +2841,8 @@ def test_ai_items_dont_join_news_without_a_number_to_a_tracked_parcel(
     Once a shipment gave the order's parcel a number, the local AI's
     reading of another one with other items stays apart: that number's
     delivery would show it delivered too. A delivery naming either one's
-    items goes to that one.
+    items goes to that one; it closes the untracked one, and is a note on the
+    tracked package, whose carrier tells (#39).
     """
     data = ParcelsData()
     order = _perfume_order(data, source)
@@ -2560,8 +2873,8 @@ def test_ai_items_dont_join_news_without_a_number_to_a_tracked_parcel(
     assert not result.removed
     assert not result.suggestions
     assert {pid: parcel.state.status for pid, parcel in data.parcels.items()} == {
-        delivered: ParcelStatus.DELIVERED,
-        ({order, second} - {delivered}).pop(): ParcelStatus.SHIPPED,
+        order: ParcelStatus.SHIPPED,
+        second: ParcelStatus.SHIPPED if item == PERFUME else ParcelStatus.DELIVERED,
     }
 
 
@@ -2655,6 +2968,39 @@ def test_repair_drops_fragment_items() -> None:
     assert data.review["r4"].suggestion == answer
     assert data.engine[FRAGMENT_REPAIR_KEY] == {"parcels": 1, "answers": 3}
     assert repair_store(data, _nov(12, 9), since=REPAIR_VERSION) == set()
+
+
+def test_repair_drops_sizes_and_labels_the_ai_gave_as_items() -> None:
+    """Repair 10 drops the sizes and item-table labels the local AI gave as
+    items; a parser's items and answers of a parser stay (#41)."""
+    data = ParcelsData()
+    order = _perfume_order(data, Source.AI)
+    data.parcels[order].origins["msg:o1#0"].items = (
+        PERFUME,
+        "S",
+        "TAMANHO: Azul-M",
+        "QUANTIDADE: 2",
+    )
+    data.parcels[order].touch(_nov(11, 10))
+    answer = Suggestion(
+        kind=MailKind.SHIPPED,
+        merchant=PERFUMERY,
+        order_numbers=(PERFUMERY_ORDER,),
+        items=(PERFUME, "38"),
+    )
+    data.review = {
+        "r1": _answer("r1", answer),
+        "r2": _answer("r2", answer, source=Source.PARSER),
+    }
+
+    changed = repair_store(data, _nov(12, 8), since=9)
+
+    assert order in changed
+    assert data.parcels[order].origins["msg:o1#0"].items == (PERFUME,)
+    assert data.review["r1"].suggestion == replace(answer, items=(PERFUME,))
+    assert data.review["r1"].notes == ("item_size_or_label",)
+    assert data.review["r2"].suggestion == answer
+    assert data.engine[SIZE_REPAIR_KEY] == {"parcels": 1, "answers": 1}
 
 
 def test_repair_joins_the_delivery_to_the_package_open_then() -> None:
@@ -3446,18 +3792,28 @@ DELIVERED_TWICE: list[Mail] = [
                 frozenset({1}): ParcelStatus.ORDERED,
             },
         ),
-        (DELIVERED_ITEM, {frozenset({0, 1}): ParcelStatus.DELIVERED}),
         (DELIVERED_TWICE, {frozenset({0, 1}): ParcelStatus.DELIVERED}),
     ],
-    ids=["before-its-package", "with-items", "twice"],
+    ids=["before-its-package", "twice"],
 )
 def test_a_delivery_without_a_number_ends_the_same_in_any_reading_order(
     mails: list[Mail], expected: dict[frozenset[int], str]
 ) -> None:
-    """A shop's "delivered" e-mail joins the order's only package, even one
-    already delivered, but never a package first heard of after it."""
+    """A shop's "delivered" e-mail joins the order's only package once its
+    carrier delivered it, but never a package first heard of after it."""
     for order in _in_any_order(mails):
         assert _read(mails, order) == expected, order
+
+
+def test_a_delivery_without_a_number_never_closes_a_tracked_package() -> None:
+    """A shop's "delivered" e-mail naming only the order and an item leaves
+    the order's package with a tracking number open, in any reading order:
+    its carrier tells (#39). It's a note on the package that closes nothing,
+    while the user says (see the engine)."""
+    for order in _in_any_order(DELIVERED_ITEM):
+        assert _read(DELIVERED_ITEM, order) == {
+            frozenset({0, 1}): ParcelStatus.ORDERED
+        }, order
 
 
 @pytest.mark.parametrize(
@@ -3609,21 +3965,32 @@ def _two_packages(out_hour: int, delivered_hour: int) -> list[Mail]:
     [(11, 12), (12, 11)],
     ids=["out-first", "delivered-first"],
 )
-def test_a_delivery_without_a_number_closes_the_open_package_in_any_reading_order(
+def test_a_delivery_without_a_number_closes_no_open_package_in_any_reading_order(
     out_hour: int, delivered_hour: int, live: bool
 ) -> None:
-    """A shop's "delivered" e-mail naming only the order ends with the
-    package still on its way when it was sent, not with one delivered
-    before, and looking again doesn't move it."""
+    """A shop's "delivered" e-mail naming only the order never closes the
+    package still on its way when it was sent (#39): it's a note on the one
+    its carrier delivered. Looking again doesn't move it."""
     mails = _two_packages(out_hour, delivered_hour)
     for order in _in_any_order(mails):
         data = _read_into(mails, order, live=live)
         outcome = _outcome(data)
-        holder = next(origins for origins in outcome if 5 in origins)
+        assert outcome == {
+            **{
+                origins: ParcelStatus.DELIVERED
+                for origins in outcome
+                if {1, 4} <= origins
+            },
+            **{
+                origins: ParcelStatus.OUT_FOR_DELIVERY
+                for origins in outcome
+                if {2, 3} <= origins
+            },
+        }, order
         assert len(outcome) == 2, order
-        assert set(outcome.values()) == {ParcelStatus.DELIVERED}, order
-        assert {2, 3} <= holder, order
-        assert not holder & {1, 4}, order
+        assert [origins for origins in outcome if 5 in origins] == [
+            next(origins for origins in outcome if {1, 4} <= origins)
+        ], order
         assert not reconcile(data, _nov(13, 11)).changed, order
 
 
@@ -3640,54 +4007,69 @@ def test_a_delivery_without_a_number_closes_neither_of_two_open_packages(
     delivered: Mail, live: bool
 ) -> None:
     """With both packages on their way when it was sent, the shop's
-    "delivered" e-mail naming only the order is suggested for each, in any
-    reading order: it closes neither, and looking again doesn't move it."""
+    "delivered" e-mail naming only the order closes neither, in any reading
+    order (#39): it's a note on one that closes nothing, never a parcel of
+    its own, while the user says. Looking again doesn't move it."""
     mails = [*_two_packages(11, 12)[:3], delivered]
     for order in _in_any_order(mails):
         data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
-        delivery = _holder(data, "msg:t3#0")
         packages = [_holder(data, f"msg:t{index}#0") for index in (1, 2)]
         assert not again.changed, order
+        assert not again.suggestions, order
         assert packages[0] is not packages[1], order
-        assert all(package is not delivery for package in packages), order
-        assert delivery.state.status is ParcelStatus.DELIVERED, order
+        assert len(data.parcels) == 2, order
         assert {package.state.status for package in packages} == {
             ParcelStatus.SHIPPED
         }, order
-        assert {
-            (suggestion.parcel_id, suggestion.candidates, suggestion.reason)
-            for suggestion in again.suggestions
-        } == {
-            (package.id, (delivery.id,), REASON_SAME_ORDER) for package in packages
-        }, order
+        assert sum("msg:t3#0" in package.origins for package in packages) == 1
 
 
 def test_a_delivery_naming_only_the_order_ends_the_same_in_any_reading_order() -> None:
     """Two packages on their way and the shop's "delivered" e-mail naming
-    only the order end as three parcels, whatever order they're read in."""
+    only the order end as the two packages on their way, whatever order
+    they're read in (#39)."""
     packages = _two_packages(11, 12)
     mails = [packages[1], packages[2], SHOP_DELIVERED]
     for order in _in_any_order(mails):
         data = _read_into(mails, order)
         again = reconcile(data, _nov(13, 11))
-        assert _outcome(data) == {
-            frozenset({0}): ParcelStatus.SHIPPED,
-            frozenset({1}): ParcelStatus.SHIPPED,
-            frozenset({2}): ParcelStatus.DELIVERED,
+        outcome = _outcome(data)
+        assert set(outcome.values()) == {ParcelStatus.SHIPPED}, order
+        assert {origins - {2} for origins in outcome} == {
+            frozenset({0}),
+            frozenset({1}),
         }, order
         assert not again.changed, order
-        assert len(again.suggestions) == 2, order
+        assert not again.suggestions, order
 
 
 def test_a_delivery_the_user_put_with_one_of_two_packages_stays_there() -> None:
-    """Accepting the suggestion for one package puts the shop's "delivered"
-    e-mail there for good."""
+    """The shop's "delivered" e-mail naming only the order waits for the
+    user (#39); accepting it with one package's number closes that one for
+    good."""
     mails = [*_two_packages(11, 12)[:3], SHOP_DELIVERED]
-    data = _read_into(mails, (0, 1, 2, 3))
-    delivery = _holder(data, "msg:t3#0")
+    data = _read_into(mails, (0, 1, 2))
+    shop = contribution(
+        "msg:t3#0",
+        kind=MailKind.DELIVERED,
+        time=_nov(10, 13),
+        label=SELLER_SHOP,
+        orders=(ORDER_1,),
+    )
+    assert held_order_news(data, shop)
     package = _holder(data, "msg:t2#0")
-    accept_suggestion(data, package.id, delivery.id, _nov(13, 11))
+    accepted = contribution(
+        "msg:t3#0",
+        kind=MailKind.DELIVERED,
+        time=_nov(10, 13),
+        label=SELLER_SHOP,
+        orders=(ORDER_1,),
+        carrier="ctt",
+        number=S10_OTHER,
+    )
+    accepted.origin.confirmed = True
+    assert apply_contribution(data, accepted, _nov(13, 11)).parcel_id == package.id
     again = reconcile(data, _nov(13, 12))
     assert _holder(data, "msg:t3#0") is package
     assert package.state.status is ParcelStatus.DELIVERED
@@ -3696,10 +4078,51 @@ def test_a_delivery_the_user_put_with_one_of_two_packages_stays_there() -> None:
     assert not again.suggestions
 
 
+@pytest.mark.parametrize(
+    ("came", "closes"),
+    [((), "msg:t1#0"), (("msg:t1#0",), None)],
+    ids=["one-on-its-way", "one-came"],
+)
+def test_an_accepted_delivery_without_a_number_closes_only_the_order_s_one(
+    came: tuple[str, ...], closes: str | None
+) -> None:
+    """The user's acceptance of the shop's "delivered" naming only the order,
+    applied by any path, closes the order's one package on its way; with one
+    already come, it's a note there and closes nothing (#39 round 1)."""
+    mails = _two_packages(11, 12)[:2] if not came else _two_packages(11, 12)[:3]
+    data = _read_into(mails, tuple(range(len(mails))))
+    for origin_id in came:
+        mark_delivered(data, _holder(data, origin_id).id, _nov(10, 12))
+    open_before = {
+        parcel.id
+        for parcel in data.parcels.values()
+        if parcel.state.status is not ParcelStatus.DELIVERED
+    }
+    accepted = contribution(
+        "msg:t9#0",
+        kind=MailKind.DELIVERED,
+        time=_nov(10, 13),
+        label=SELLER_SHOP,
+        orders=(ORDER_1,),
+    )
+    accepted.origin.confirmed = True
+
+    apply_contribution(data, accepted, _nov(13, 11))
+    reconcile(data, _nov(13, 12))
+
+    closed = {
+        parcel.id
+        for parcel in data.parcels.values()
+        if parcel.id in open_before and parcel.state.status is ParcelStatus.DELIVERED
+    }
+    assert closed == ({_holder(data, closes).id} if closes else set())
+
+
 def test_a_delivery_without_a_number_skips_a_package_heard_of_after_it() -> None:
-    """A shop's "delivered" e-mail naming only the order closes the package
+    """A shop's "delivered" e-mail naming only the order is about the package
     on its way when it was sent, also when the order's next package, first
-    heard of after it, was read before either: it's no candidate."""
+    heard of after it, was read before either: it's no candidate. It closes
+    neither (#39): it's a note on the first while the user says."""
     mails: list[Mail] = [
         (
             MailKind.SHIPPED,
@@ -3722,48 +4145,37 @@ def test_a_delivery_without_a_number_skips_a_package_heard_of_after_it() -> None
         data = _read_into(mails, order)
         again = reconcile(data, _nov(13, 11))
         assert _outcome(data) == {
-            frozenset({0, 1}): ParcelStatus.DELIVERED,
+            frozenset({0, 1}): ParcelStatus.SHIPPED,
             frozenset({2}): ParcelStatus.SHIPPED,
         }, order
         assert not again.changed, order
         assert not again.suggestions, order
 
 
-def test_a_delivery_read_before_its_package_joins_it_as_a_guess() -> None:
-    """A shop's "delivered" e-mail naming only the order joins the package
-    on its way when it was sent as a guess the user can undo when that
-    package's e-mail is read after it, also when it went first to a package
-    its own news had closed by then; read in time order, it's no guess."""
+@CHECKS
+def test_a_delivery_after_its_package_came_is_a_note_on_it(live: bool) -> None:
+    """A shop's "delivered" e-mail naming only the order, sent once its
+    carrier delivered one package, is a note on that one, no guess, in any
+    reading order, read before or after it: the package still on its way
+    stays open (#39)."""
     mails: list[Mail] = [
         *_two_packages(11, 12)[:3],
         (MailKind.DELIVERED, 11, {"carrier": "ctt", "number": S10}),
         SHOP_DELIVERED,
     ]
     for order in _in_any_order(mails):
-        data = _read_into(mails, order)
+        data = _read_into(mails, order, live=live)
         package = _holder(data, "msg:t2#0")
-        flag = package.auto_merged
-        assert _holder(data, "msg:t4#0") is package, order
-        assert package.state.status is ParcelStatus.DELIVERED, order
-        assert _holder(data, "msg:t3#0").state.status is ParcelStatus.DELIVERED, order
-        if order.index(2) > order.index(4):
-            assert flag is not None, order
-            assert flag.reason == REASON_SAME_ORDER, order
-            assert "msg:t4#0" in flag.all_origins, order
-    in_time = _read_into(mails, (0, 1, 2, 3, 4))
-    assert _holder(in_time, "msg:t4#0").auto_merged is None
-
-    data = _read_into(mails, (0, 1, 3, 4, 2))
-    package = _holder(data, "msg:t2#0")
-    delivery = undo_auto_merge(data, package.id, _nov(13, 11))
-    again = reconcile(data, _nov(13, 12))
-    assert delivery is not None
-    assert _holder(data, "msg:t4#0") is delivery
-    assert delivery.state.status is ParcelStatus.DELIVERED
-    assert package.state.status is ParcelStatus.SHIPPED
-    assert package.auto_merged is None
-    assert not again.changed
-    assert not again.suggestions
+        lamp = _holder(data, "msg:t1#0")
+        assert package.state.status is ParcelStatus.SHIPPED, order
+        assert lamp.state.status is ParcelStatus.DELIVERED, order
+        assert "msg:t4#0" not in package.origins, order
+        assert not any(
+            "msg:t4#0" in parcel.auto_merged.all_origins
+            for parcel in data.parcels.values()
+            if parcel.auto_merged is not None
+        ), order
+        assert "msg:t4#0" in lamp.origins, order
 
 
 # The carrier's news of the lamp's package, naming no order, that afternoon.
@@ -3791,53 +4203,71 @@ def _order_suggestions(
 def test_a_delivery_left_apart_stays_apart_when_a_package_is_out_that_day(
     live: bool,
 ) -> None:
-    """A shop's "delivered" e-mail naming only the order, left apart because
-    both packages were on their way, isn't put on the one its carrier says
-    is out for delivery that day: no guess by the day picks one of an
-    order's packages, in any reading order or on looking again."""
+    """A shop's "delivered" e-mail naming only the order, read while both
+    packages were on their way, isn't put on the one its carrier says is out
+    for delivery that day: no guess by the day picks one of an order's
+    packages, in any reading order or on looking again, and it closes
+    neither (#39)."""
     mails = _of_the_shop([*_two_packages(11, 12)[:3], SHOP_DELIVERED, LAMP_OUT])
     for order in _in_any_order(mails):
         data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
-        delivery = _holder(data, "msg:t3#0")
         lamp, pot = (_holder(data, f"msg:t{index}#0") for index in (1, 2))
         assert not again.changed, order
-        assert len({delivery.id, lamp.id, pot.id}) == 3, order
+        assert not again.suggestions, order
+        assert len(data.parcels) == 2, order
         assert lamp.origins.keys() >= {"msg:t1#0", "msg:t4#0"}, order
-        assert delivery.auto_merged is None, order
-        assert delivery.state.status is ParcelStatus.DELIVERED, order
+        assert not any(
+            "msg:t3#0" in parcel.auto_merged.all_origins
+            for parcel in data.parcels.values()
+            if parcel.auto_merged is not None
+        ), order
         assert lamp.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
         assert pot.state.status is ParcelStatus.SHIPPED, order
-        _order_suggestions(again, delivery, [lamp, pot])
 
 
 def test_a_delivery_placed_by_an_earlier_release_stays_apart() -> None:
-    """Looking again at a delivery an earlier release put on one of two
-    packages on their way, as the first start after an update does, leaves
-    it apart, not on the other package out for delivery that day."""
+    """A delivery an earlier release put on one of two packages on their
+    way no longer closes it (#39), and looking again, as the first start
+    after an update does, doesn't put it on the other package out for
+    delivery that day."""
     mails = _of_the_shop([*_two_packages(11, 12)[:3], SHOP_DELIVERED, LAMP_OUT])
-    data = _read_into(mails, (0, 1, 2, 3, 4))
-    delivery = _holder(data, "msg:t3#0")
+    data = _read_into(mails, (0, 1, 2, 4))
+    alone = ParcelsData()
+    kind, hour, details = mails[3]
+    apply_contribution(
+        alone,
+        contribution(
+            "msg:t3#0",
+            kind=kind,
+            time=_nov(10) + timedelta(hours=hour),
+            **{"label": SELLER_SHOP, **details},
+        ),
+        _nov(13, 9, 3),
+    )
+    [delivery] = alone.parcels.values()
+    data.parcels[delivery.id] = delivery
     pot = _holder(data, "msg:t2#0")
     merge_parcels(data, pot.id, (delivery.id,), _nov(13, 11))
     assert pot.origins["msg:t3#0"].by_order
 
-    result = reconcile(data, _nov(13, 12))
+    reconcile(data, _nov(13, 12))
     again = reconcile(data, _nov(13, 13))
 
-    delivery = _holder(data, "msg:t3#0")
     lamp = _holder(data, "msg:t1#0")
-    assert len({delivery.id, lamp.id, pot.id}) == 3
+    assert _holder(data, "msg:t3#0") is pot
+    assert len(data.parcels) == 2
     assert lamp.state.status is ParcelStatus.OUT_FOR_DELIVERY
     assert pot.state.status is ParcelStatus.SHIPPED
     assert not again.changed
-    _order_suggestions(result, delivery, [lamp, pot])
+    assert not again.suggestions
 
 
 def test_a_delivery_kept_apart_skips_a_package_heard_of_after_it() -> None:
-    """After the user undoes a delivery's join with the package on its way
-    when it was sent, the order's next package, first heard of after it,
-    doesn't get it when its carrier says it's out for delivery that day."""
+    """A delivery read before its packages stays, without closing it, on the
+    package on its way when it was sent (#39); the order's next package,
+    first heard of after it, doesn't get it when its carrier says it's out
+    for delivery that day."""
     mails = _of_the_shop(
         [
             (
@@ -3856,10 +4286,9 @@ def test_a_delivery_kept_apart_skips_a_package_heard_of_after_it() -> None:
     )
     data = _read_into(mails[:3], (2, 1, 0))
     package = _holder(data, "msg:t1#0")
-    assert package.auto_merged is not None
-    assert package.auto_merged.reason == REASON_SAME_ORDER
-    delivery = undo_auto_merge(data, package.id, _nov(13, 11))
-    assert delivery is not None
+    assert package is _holder(data, "msg:t0#0")
+    assert package.auto_merged is None
+    assert package.state.status is ParcelStatus.SHIPPED
 
     kind, hour, details = mails[3]
     apply_contribution(
@@ -3872,19 +4301,19 @@ def test_a_delivery_kept_apart_skips_a_package_heard_of_after_it() -> None:
     again = reconcile(data, _nov(13, 12, 1))
 
     later = _holder(data, "msg:t2#0")
-    assert _holder(data, "msg:t1#0") is delivery
-    assert later is not delivery
+    assert _holder(data, "msg:t1#0") is package
+    assert later is not package
     assert later.state.status is ParcelStatus.OUT_FOR_DELIVERY
-    assert delivery.state.status is ParcelStatus.DELIVERED
-    assert delivery.auto_merged is None
-    assert not any(delivery.id in s.candidates for s in again.suggestions)
+    assert package.state.status is ParcelStatus.SHIPPED
+    assert package.auto_merged is None
+    assert not again.suggestions
 
 
 def test_an_orders_package_out_that_day_keeps_another_from_being_guessed() -> None:
     """An order's package its carrier says is out for delivery on the day the
     shop said the order was delivered could be the one, so the delivery
-    isn't guessed onto another parcel of the shop delivered that day: the
-    user gets a suggestion for that one, and the order's own suggestions."""
+    isn't guessed onto another parcel of the shop delivered that day: it
+    waits for the user, closing nothing (#39)."""
     mails = _of_the_shop(
         [
             *_two_packages(11, 12)[:3],
@@ -3895,18 +4324,13 @@ def test_an_orders_package_out_that_day_keeps_another_from_being_guessed() -> No
     )
     data = _read_into(mails, (0, 1, 2, 3, 4, 5))
     again = reconcile(data, _nov(13, 11))
-    delivery = _holder(data, "msg:t3#0")
     other = _holder(data, "msg:t5#0")
     lamp, pot = (_holder(data, f"msg:t{index}#0") for index in (1, 2))
-    assert len({delivery.id, other.id, lamp.id, pot.id}) == 4
-    assert {
-        (suggestion.parcel_id, suggestion.candidates, suggestion.reason)
-        for suggestion in again.suggestions
-    } == {
-        (lamp.id, (delivery.id,), REASON_SAME_ORDER),
-        (pot.id, (delivery.id,), REASON_SAME_ORDER),
-        (other.id, (delivery.id,), REASON_SAME_MERCHANT_DAY),
-    }
+    assert len({other.id, lamp.id, pot.id}) == len(data.parcels) == 3
+    assert "msg:t3#0" not in other.origins
+    assert lamp.state.status is ParcelStatus.OUT_FOR_DELIVERY
+    assert pot.state.status is ParcelStatus.SHIPPED
+    assert not again.suggestions
 
 
 def test_a_shops_delivery_still_joins_its_only_parcel_of_the_day() -> None:
@@ -3976,9 +4400,9 @@ def test_a_delivery_naming_an_item_two_packages_hold_closes_neither(
     named: bool, live: bool
 ) -> None:
     """A shop's "delivered" e-mail naming the order and an item that both
-    packages on their way hold is suggested for each, as one naming no item:
-    it closes neither, in any reading order, and no guess by the day picks
-    one when the e-mails name the shop."""
+    packages on their way hold closes neither, in any reading order, as one
+    naming no item (#39): it's a note on one while the user says, and no
+    guess by the day picks one when the e-mails name the shop."""
     mails = _packages_of(LAMP, LAMP)
     if named:
         mails = _of_the_shop(mails)
@@ -3988,13 +4412,17 @@ def test_a_delivery_naming_an_item_two_packages_hold_closes_neither(
         delivery = _holder(data, "msg:t5#0")
         packages = [_holder(data, f"msg:t{index}#0") for index in (1, 2)]
         assert not again.changed, order
-        assert len({delivery.id, *(package.id for package in packages)}) == 3, order
-        assert delivery.state.status is ParcelStatus.DELIVERED, order
-        assert delivery.auto_merged is None, order
+        assert not again.suggestions, order
+        assert len(data.parcels) == 2, order
+        assert delivery in packages, order
+        assert not any(
+            "msg:t5#0" in package.auto_merged.all_origins
+            for package in packages
+            if package.auto_merged is not None
+        ), order
         assert {package.state.status for package in packages} == {
             ParcelStatus.OUT_FOR_DELIVERY
         }, order
-        _order_suggestions(again, delivery, packages)
 
 
 @CHECKS
@@ -4003,18 +4431,13 @@ def test_a_delivery_naming_an_item_one_package_holds_joins_it(
     live: bool, wording: str
 ) -> None:
     """A shop's "delivered" e-mail naming the order and an item that only one
-    of the packages on their way holds closes that one, in any reading
-    order, also when it names the item in other words. Read in one check
-    before that package's e-mail, it's a guess the user can undo. That's so
-    also when it's read with the order's e-mail before either package's,
-    which until 0.1.30 left it apart, suggested for each, when read in one
-    check. Checks after each e-mail may also guess the order's e-mail onto
-    either package's carrier e-mail by the shop's name, as before. The
-    order's e-mail, which lists both items, ends with one of the packages:
-    read in one check with the delivery naming the lamp's title, with the
-    lamp's; with one naming it otherwise, read first, it no longer joins the
-    delivery's, so the package whose shipping e-mail is read first takes it,
-    as when the delivery is read last."""
+    of the packages on their way holds goes to that one, in any reading
+    order, also when it names the item in other words, but closes neither:
+    it's a note on it while the user says (#39). Read before that package's
+    e-mail, it may join it as a guess the user can undo. The order's e-mail
+    may be guessed onto either package's carrier e-mail by the shop's name,
+    as before; it ends with one of the packages: read in one check with the
+    delivery naming the lamp's title, with the lamp's."""
     mails = _naming(_packages_of(LAMP, POT), 5, wording)
     titled = wording == LAMP
     for order in _in_any_order(mails):
@@ -4032,17 +4455,13 @@ def test_a_delivery_naming_an_item_one_package_holds_joins_it(
             assert _holder(data, "msg:t0#0") is lamp, order
         assert not again.suggestions, order
         assert delivery is lamp, order
-        assert lamp.state.status is ParcelStatus.DELIVERED, order
+        assert lamp.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
         flag = lamp.auto_merged
-        guessed = flag is not None and "msg:t5#0" in flag.all_origins
-        if guessed:
+        if flag is not None and "msg:t5#0" in flag.all_origins:
             assert flag.reason == REASON_SAME_ORDER, order
         elif flag is not None:
-            assert live, order
-            assert flag.reason == REASON_SAME_MERCHANT_DOMAIN, order
+            assert flag.reason in (REASON_SAME_MERCHANT_DOMAIN, REASON_SAME_ORDER)
             assert flag.all_origins == {"msg:t0#0"}, order
-        if not live:
-            assert guessed == (order.index(5) < order.index(1)), order
 
 
 # The shop names itself in its e-mails, and the pot's carrier names the shop,
@@ -4200,21 +4619,23 @@ def _one_package(listed: str, named: str, **fields: Any) -> list[Mail]:
     ],
     ids=["short", "other-words", "ai-words"],
 )
-def test_a_one_package_orders_delivery_closes_it_however_it_names_the_item(
+def test_a_one_package_orders_delivery_joins_it_however_it_names_the_item(
     live: bool, listed: str, named: str, fields: dict[str, Any]
 ) -> None:
     """A shop's "delivered" e-mail naming the order and its item in other
-    words closes the order's only package, out for delivery, in any reading
+    words joins the order's only package, out for delivery, in any reading
     order: a title cut short, other words, or the local AI's, as long as
-    its words may be the package's item. 0.1.29 could leave it apart, the
-    package out for delivery."""
+    its words may be the package's item. Its carrier tells when it's
+    delivered: the shop's e-mail is a note on it while the user says (#39).
+    0.1.29 could leave it apart."""
     mails = _one_package(listed, named, **fields)
     for order in _in_any_order(mails):
         data = _read_into(mails, order, live=live)
         again = reconcile(data, _nov(13, 11))
         package = _holder(data, "msg:t1#0")
         assert list(data.parcels) == [package.id], order
-        assert package.state.status is ParcelStatus.DELIVERED, order
+        assert _holder(data, "msg:t3#0") is package, order
+        assert package.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
         assert not again.changed, order
         assert not again.suggestions, order
 
@@ -4382,14 +4803,14 @@ def test_a_next_morning_delivery_closes_no_package_while_another_may_be_it(
 def test_a_guess_the_next_e_mail_shows_wrong_is_taken_back_at_the_next_check() -> None:
     """Read before either package's shipping e-mail, the shop's delivery is
     guessed onto the pot's package, whose carrier names the shop and says
-    it's out for delivery that day. The pot's shipping e-mail then shows the
-    package holds other items: the next mail check takes the guess back, as
-    the first start after an update does, and the pot is out for delivery
-    again."""
+    it's out for delivery that day, without closing it (#39). The pot's
+    shipping e-mail then shows the package holds other items: the next mail
+    check takes the guess back, as the first start after an update does,
+    and the delivery is a package of its own."""
     data = _read_into(LAMP_CLOSED_FIRST, (0, 3, 5), live=True)
     pot = _holder(data, "msg:t3#0")
     assert _holder(data, "msg:t5#0") is pot
-    assert pot.state.status is ParcelStatus.DELIVERED
+    assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY
     assert pot.auto_merged is not None
     assert pot.auto_merged.reason == REASON_SAME_MERCHANT_DAY
 
@@ -4443,7 +4864,8 @@ def test_a_delivery_guessed_onto_a_package_naming_no_order_goes_to_the_orders(
     the shop. That e-mail, sent before the delivery, shows the order had a
     package on its way: the guess is taken back, whether or not the guessed
     package's e-mails name the order, and the delivery ends on the order's
-    package, as in time order. Until 0.1.30 the guess stayed."""
+    package, as in time order, without closing it (#39). Until 0.1.30 the
+    guess stayed."""
     for order in _in_any_order(UNNAMED_OUT):
         data = _read_into(UNNAMED_OUT, order, live=live)
         again = reconcile(data, _nov(13, 11))
@@ -4452,7 +4874,7 @@ def test_a_delivery_guessed_onto_a_package_naming_no_order_goes_to_the_orders(
         assert out is not package, order
         assert out.auto_merged is None, order
         assert out.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
-        assert package.state.status is ParcelStatus.DELIVERED, order
+        assert package.state.status is ParcelStatus.SHIPPED, order
         assert not again.changed, order
         assert not again.suggestions, order
 
@@ -4465,8 +4887,8 @@ def test_a_delivery_isnt_guessed_onto_a_package_of_the_shop_marked_that_day(
     """The shop's delivery naming only the order, whose two packages are on
     their way with no day known, isn't guessed onto a package of the shop
     naming no order that the user marks delivered later that day: either
-    package of the order could be the one. It stays apart, suggested for
-    each, and for the marked package."""
+    package of the order could be the one. It's a note on one of them that
+    closes neither (#39)."""
     order = _of_the_shop([*_two_packages(11, 12)[:3], SHOP_DELIVERED])
     marked: Mail = (
         MailKind.IN_TRANSIT,
@@ -4498,55 +4920,36 @@ def test_a_delivery_isnt_guessed_onto_a_package_of_the_shop_marked_that_day(
     delivery, lamp, pot, other = (
         _holder(data, f"msg:t{index}#0") for index in (3, 1, 2, 4)
     )
-    assert len({delivery.id, lamp.id, pot.id, other.id}) == 4
+    assert len({lamp.id, pot.id, other.id}) == len(data.parcels) == 3
+    assert delivery in (lamp, pot)
     assert other.auto_merged is None
     assert delivery.auto_merged is None
     assert other.state.status is ParcelStatus.DELIVERED
-    assert delivery.state.status is ParcelStatus.DELIVERED
     assert {lamp.state.status, pot.state.status} == {ParcelStatus.SHIPPED}
     assert not again.changed
-    assert {
-        (suggestion.parcel_id, suggestion.candidates, suggestion.reason)
-        for suggestion in result.suggestions
-    } == {
-        (lamp.id, (delivery.id,), REASON_SAME_ORDER),
-        (pot.id, (delivery.id,), REASON_SAME_ORDER),
-        (other.id, (delivery.id,), REASON_SAME_MERCHANT_DAY),
-    }
+    assert not result.suggestions
 
 
-@pytest.mark.parametrize("way", ["dismissed", "moved"])
-def test_a_delivery_two_packages_may_hold_kept_apart_from_one_stays_apart(
-    way: str,
-) -> None:
-    """A delivery naming an item both packages on their way hold, kept apart
-    from one of them, isn't put on the other: it stays apart and is
-    suggested for the other, as one naming no item. That's so when the user
-    turns down its suggestion for one package, and when the user moves it to
-    a new parcel out of the package it closed before 0.1.29."""
+def test_a_delivery_two_packages_may_hold_split_from_one_stays_apart() -> None:
+    """A delivery naming an item both packages on their way hold is a note
+    on one that closes neither (#39). Split out of it by the user, it stays
+    a parcel of its own, put on neither package, which stay out for
+    delivery."""
     mails = _packages_of(LAMP, LAMP)
     for order in _in_any_order(mails):
-        for index in (1, 2):
-            data = _read_into(mails, order)
-            reconcile(data, _nov(13, 11))
-            delivery = _holder(data, "msg:t5#0")
-            package = _holder(data, f"msg:t{index}#0")
-            if way == "dismissed":
-                dismiss_suggestion(data, package.id, [delivery.id])
-            else:
-                accept_suggestion(data, package.id, delivery.id, _nov(13, 11))
-                split_parcel(data, package.id, ["msg:t5#0"], _nov(13, 12))
-            again = reconcile(data, _nov(13, 12))
-            delivery = _holder(data, "msg:t5#0")
-            packages = [_holder(data, f"msg:t{one}#0") for one in (1, 2)]
-            other = packages[2 - index]
-            assert delivery not in packages, (order, index)
-            assert delivery.auto_merged is None, (order, index)
-            assert delivery.state.status is ParcelStatus.DELIVERED, (order, index)
-            assert {package.state.status for package in packages} == {
-                ParcelStatus.OUT_FOR_DELIVERY
-            }, (order, index)
-            _order_suggestions(again, delivery, [other])
+        data = _read_into(mails, order)
+        reconcile(data, _nov(13, 11))
+        package = _holder(data, "msg:t5#0")
+        assert package in [_holder(data, f"msg:t{one}#0") for one in (1, 2)]
+        split_parcel(data, package.id, ["msg:t5#0"], _nov(13, 12))
+        reconcile(data, _nov(13, 12))
+        again = reconcile(data, _nov(13, 13))
+        packages = [_holder(data, f"msg:t{one}#0") for one in (1, 2)]
+        assert _holder(data, "msg:t5#0") not in packages, order
+        assert {package.state.status for package in packages} == {
+            ParcelStatus.OUT_FOR_DELIVERY
+        }, order
+        assert not again.changed, order
 
 
 def _guess(data: ParcelsData, target: Parcel, other: Parcel, reason: str) -> None:
@@ -4565,32 +4968,47 @@ def _guess(data: ParcelsData, target: Parcel, other: Parcel, reason: str) -> Non
 def test_the_first_start_takes_back_a_guess_of_an_orders_delivery(
     onto: str, reason: str
 ) -> None:
-    """0.1.28 could guess a shop's "delivered" e-mail naming only the order
-    onto the package its carrier said was out for delivery that day, though
-    another package of the order was on its way. The first start after the
-    update takes the guess back, whichever side it put on the other: the
-    parcels end as this release reads the e-mails, the package keeps its
-    parcel, and the user gets a suggestion for each package."""
+    """0.1.28 could guess a shop's "delivered" e-mail naming only the order,
+    in a parcel of its own, onto the package its carrier said was out for
+    delivery that day, though another package of the order was on its way.
+    The first start after the update takes the guess back, whichever side it
+    put on the other: the package keeps its parcel, and the delivery is a
+    note on one of the order's packages that closes neither (#39)."""
     mails = _of_the_shop([*_two_packages(11, 12)[:3], SHOP_DELIVERED, LAMP_OUT])
-    for order in _in_any_order(mails):
+    kind, hour, details = mails[3]
+    for order in permutations((0, 1, 2, 4)):
         data = _read_into(mails, order)
-        fresh = _partition(data)
-        lamp, delivery = _holder(data, "msg:t1#0"), _holder(data, "msg:t3#0")
+        alone = ParcelsData()
+        apply_contribution(
+            alone,
+            contribution(
+                "msg:t3#0",
+                kind=kind,
+                time=_nov(10) + timedelta(hours=hour),
+                **{"label": SELLER_SHOP, **details},
+            ),
+            _nov(13, 9, 5),
+        )
+        [delivery] = alone.parcels.values()
+        data.parcels[delivery.id] = delivery
+        lamp = _holder(data, "msg:t1#0")
         target, other = (lamp, delivery) if onto == "package" else (delivery, lamp)
         _guess(data, target, other, reason)
 
         result = reconcile(data, _nov(13, 12))
         again = reconcile(data, _nov(13, 13))
 
-        delivery, pot = _holder(data, "msg:t3#0"), _holder(data, "msg:t2#0")
-        assert _partition(data) == fresh, order
+        pot = _holder(data, "msg:t2#0")
         assert _holder(data, "msg:t1#0") is target, order
+        assert _holder(data, "msg:t4#0") is target, order
+        assert target is not pot, order
+        assert len(data.parcels) == 2, order
+        assert _holder(data, "msg:t3#0") in (target, pot), order
         assert target.auto_merged is None, order
         assert target.state.status is ParcelStatus.OUT_FOR_DELIVERY, order
-        assert delivery.state.status is ParcelStatus.DELIVERED, order
         assert pot.state.status is ParcelStatus.SHIPPED, order
         assert not again.changed, order
-        _order_suggestions(result, delivery, [target, pot])
+        assert not result.suggestions, order
 
 
 def test_the_first_start_leaves_an_archived_guess_alone() -> None:
@@ -4633,14 +5051,6 @@ LATER_PACKAGE: list[Mail] = _of_the_shop(
         (MailKind.OUT_FOR_DELIVERY, 14, {"carrier": "ctt", "number": S10_OTHER}),
     ]
 )
-OTHER_DELIVERED_BEFORE: list[Mail] = _of_the_shop(
-    [
-        *_two_packages(11, 12)[:3],
-        SHOP_DELIVERED,
-        LAMP_OUT,
-        (MailKind.DELIVERED, 11, {"carrier": "ctt", "number": S10_OTHER}),
-    ]
-)
 
 
 @pytest.mark.parametrize(
@@ -4653,10 +5063,9 @@ OTHER_DELIVERED_BEFORE: list[Mail] = _of_the_shop(
         ),
         (ONLY_PACKAGE, "msg:t2#0", "msg:t1#0"),
         (LATER_PACKAGE, "msg:t1#0", "msg:t0#0"),
-        (OTHER_DELIVERED_BEFORE, "msg:t3#0", "msg:t1#0"),
         (_of_the_shop(_packages_of(LAMP, POT)), "msg:t5#0", "msg:t1#0"),
     ],
-    ids=["order-e-mail", "only-package", "later-package", "other-closed", "its-item"],
+    ids=["order-e-mail", "only-package", "later-package", "its-item"],
 )
 def test_the_first_start_keeps_an_earlier_guess_these_rules_make_too(
     mails: list[Mail], news: str, package: str
@@ -4664,9 +5073,8 @@ def test_the_first_start_keeps_an_earlier_guess_these_rules_make_too(
     """The first start after an update keeps an earlier release's guess by
     the shop and the day that tells nothing wrong, or that this release's
     rules make too: the order's e-mail on a package, or the shop's delivery
-    on the order's only package, on the only one heard of before it, on the
-    only one still on its way when it was sent, or on the only one holding
-    the item it names."""
+    on the order's only package, on the only one heard of before it, or on
+    the only one holding the item it names."""
     checked = 0
     for order in _in_any_order(mails):
         data = _read_into(mails, order)
@@ -5088,6 +5496,81 @@ def test_amazon_tracking_links_shipments_sharing_a_package() -> None:
     assert data.engine[AMAZON_LINKS_KEY] == links
 
 
+def test_orders_an_undo_took_out_of_a_box_ride_with_no_other_box() -> None:
+    """Undo takes all the orders that joined a box by themselves out of it,
+    so they may still be in it: another package of the day doesn't hold them
+    without Amazon's tracking (#48)."""
+    data = ParcelsData()
+    box, third, fourth = _ctt_with_two(data, delivered=False)
+    other = _mail_box(
+        data,
+        CTT_2,
+        ("msg:c3#0", MailKind.SHIPPED, _jun(9, 15, 3)),
+        ("msg:c4#0", MailKind.OUT_FOR_DELIVERY, _jun(10, 7, 30)),
+    )
+    reconcile(data, _jun(10, 8))
+    assert boxes_of_day(data, data.parcels.values(), JUNE_10) == {}
+
+    assert undo_auto_merge(data, box, _jun(10, 8, 30)) is not None
+    reconcile(data, _jun(10, 8, 45))
+
+    assert {third, fourth}.isdisjoint(data.parcels)
+    assert len(data.parcels) == 4
+    assert boxes_of_day(data, data.parcels.values(), JUNE_10) == {}
+    assert data.parcels[other].auto_merged is None
+
+
+def test_orders_an_undo_took_out_were_told_that_day_until_their_news() -> None:
+    """An order an Undo took out of a box was told as part of it that day,
+    until it has news of its own; the next day starts afresh (#38 round 2)."""
+    data = ParcelsData()
+    box, _third, _fourth = _ctt_with_two(data, delivered=False)
+    reconcile(data, _jun(10, 8))
+    undo_auto_merge(data, box, _jun(10, 8, 30))
+    orders = {pid for pid in data.parcels if pid != box}
+    assert len(orders) == 2
+
+    assert told_with_their_box(data, JUNE_10) == orders
+    assert told_with_their_box(data, date(2026, 6, 11)) == frozenset()
+    [news, quiet] = sorted(orders)
+    _apply(
+        data,
+        _parcel_app(
+            "t9",
+            next(iter(data.parcels[news].origins)),
+            (_scan(_jun(10, 9, 27), ParcelStatus.DELIVERED, "Entregue"),),
+            order_numbers=(ORDER_1,),
+        ),
+    )
+    assert told_with_their_box(data, JUNE_10) == {quiet}
+
+
+def test_an_undone_order_needs_a_scan_of_the_way_to_ride_along() -> None:
+    """For an order an Undo took out of a box, another package delivered the
+    same minute is no evidence, as everything on a van comes then: it takes
+    a scan of the way (#38 round 2)."""
+    data = ParcelsData()
+    box, third, fourth = _ctt_with_two(data)
+    reconcile(data, _jun(10, 22))
+    assert undo_auto_merge(data, box, _jun(10, 22, 30)) is not None
+    other = _mail_box(data, CTT_2, ("msg:c3#0", MailKind.SHIPPED, _jun(9, 15, 3)))
+    elsewhere = _scan(_jun(10, 3, 5), ParcelStatus.IN_TRANSIT, CTT_ARRIVED)
+    van = _scan(_jun(10, 9, 27), ParcelStatus.DELIVERED, "Entregue")
+    tracking = _parcel_app(
+        "c3",
+        "msg:c3#0",
+        (elsewhere, van),
+        carrier="ctt_expresso",
+        tracking_number=CTT_2,
+    )
+    assert _apply(data, tracking) == other
+
+    reconcile(data, _jun(10, 22, 45))
+
+    assert {third, fourth}.isdisjoint(data.parcels)
+    assert boxes_of_day(data, data.parcels.values(), JUNE_10) == {}
+
+
 def test_removed_mail_leaves_its_shipment_group() -> None:
     """A removed e-mail leaves the group of the shipment it was about."""
     data = ParcelsData()
@@ -5440,26 +5923,29 @@ def _one_paack_box(data: ParcelsData, *, van: bool = True) -> tuple[str, str]:
 
 
 def test_amazon_tracking_narrows_the_packages_suggested_for_a_shipment() -> None:
-    """A shipment is suggested only for the packages repeating its times.
+    """A shipment goes only into, or is suggested only for, the packages
+    repeating its times.
 
     The morning the vans left, CTT's package names Amazon and Paack's name
     no shop, so the shop alone suggested all five shipments for CTT's. Two
-    reached the carrier when a Paack package did: they're left out. One
-    repeats no package's times, so the shop still decides for it.
+    reached the carrier when a Paack package did: they're left out. Two
+    repeat CTT's scan at its centre: they're in it (#38). One repeats no
+    package's times and left in another van: it's offered for none.
     """
     data = ParcelsData()
     _one, _two, _first, _second = _two_paack_boxes(data, delivered=False)
-    sixth = _sixth(data)
+    _sixth(data)
     box, third, fourth = _ctt_with_two(data, delivered=False)
 
     result = reconcile(data, _jun(10, 8))
 
-    assert not result.removed
-    assert [
-        (suggestion.parcel_id, set(suggestion.candidates), suggestion.reason)
-        for suggestion in result.suggestions
-    ] == [(box, {third, fourth, sixth}, REASON_SAME_MERCHANT_DAY)]
-    assert all(parcel.auto_merged is None for parcel in data.parcels.values())
+    assert result.removed == {third, fourth}
+    assert result.suggestions == []
+    assert _linked(data.parcels[box])
+    assert set(data.parcels[box].state.amazon_shipment_ids) == {
+        SHIPMENT_3,
+        SHIPMENT_4,
+    }
 
 
 @pytest.mark.parametrize(
@@ -6114,6 +6600,332 @@ def test_a_guess_undone_counts_when_the_shipment_left_a_month_before() -> None:
     assert data.engine[AMAZON_LINKS_KEY] == links
 
 
+PICKED = "o pedido foi recolhido pela transportadora"
+
+
+def _tied_box(data: ParcelsData) -> tuple[str, str, str]:
+    """One order in two shipments, and CTT's package out on 10 June.
+
+    The first shipment's tracking repeats the minute CTT picked the package
+    up, naming no place; the second is due on the 10th, with no scans yet.
+    """
+    first = _shipment(
+        data,
+        1,
+        ORDER_1,
+        SHIPMENT_1,
+        _jun(9, 7),
+        _scan(_jun(9, 12, 12), ParcelStatus.IN_TRANSIT, PICKED),
+        eta=Eta(start=JUNE_9, end=JUNE_9),
+    )
+    second = _apply(
+        data,
+        _amazon(
+            "msg:a2#0",
+            ORDER_1,
+            _jun(10, 2, 45),
+            Eta(start=JUNE_10, end=JUNE_10),
+            shipment_id=SHIPMENT_2,
+        ),
+    )
+    reconcile(data, _jun(10, 3))
+    box = _mail_box(
+        data, CTT_1, ("msg:c1#0", MailKind.OUT_FOR_DELIVERY, _jun(10, 7, 15))
+    )
+    _own_scans(data, box, *_tied_scans())
+    return first, second, box
+
+
+def _tied_scans(*, came: bool = False) -> tuple[ParcelEvent, ...]:
+    """CTT's own scans of its package of 10 June, picked up on the 9th."""
+    scans = (
+        _scan(_jun(9, 12, 12), ParcelStatus.IN_TRANSIT, "Recolhido"),
+        _scan(_jun(10, 2, 44), ParcelStatus.IN_TRANSIT, "Em trânsito, C.O. VILALFA"),
+        _scan(_jun(10, 4, 12), ParcelStatus.IN_TRANSIT, "Chegou, C.O. BETAVILA"),
+        _scan(_jun(10, 7, 13), ParcelStatus.OUT_FOR_DELIVERY, "Em distribuição"),
+    )
+    return (
+        (*scans, _scan(_jun(10, 12, 9), ParcelStatus.DELIVERED, "Entregue"))
+        if came
+        else scans
+    )
+
+
+def test_a_package_amazons_tracking_asks_about_takes_no_other_by_the_day() -> None:
+    """While Amazon's tracking ties a package to one shipment, asking about
+    it, the order's other shipment due that day doesn't take the package as
+    the only one left, nor is it asked about for it (#38 round 3)."""
+    data = ParcelsData()
+    first, second, box = _tied_box(data)
+
+    result = reconcile(data, _jun(10, 8, 10))
+
+    assert set(data.parcels) == {first, second, box}
+    assert data.parcels[box].auto_merged is None
+    assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
+        (box, (first,), REASON_AMAZON_TRACKING)
+    ]
+
+    came = _ctt("msg:c2#0", CTT_1, MailKind.DELIVERED, _jun(10, 12, 10))
+    assert _apply(data, came) == box
+    _own_scans(data, box, *_tied_scans(came=True))
+    result = reconcile(data, _jun(10, 12, 50))
+
+    assert set(data.parcels) == {first, second, box}
+    assert data.parcels[second].state.status is ParcelStatus.SHIPPED
+    assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
+        (box, (first,), REASON_AMAZON_TRACKING)
+    ]
+
+
+def test_a_package_amazons_tracking_asks_about_is_no_relay() -> None:
+    """A package Amazon's tracking ties to a shipment, asking about it, isn't
+    suggested with a shop's parcel that relays its delivery (#38 round 3)."""
+    data = ParcelsData()
+    mails = [
+        mail
+        if mail.origin.id.startswith("msg:s")
+        else _agent(
+            int(mail.origin.id[5]),
+            mail.events[0].kind or MailKind.IN_TRANSIT,
+            mail.origin.time,
+            merchant=None,
+        )
+        for mail in _relay_case_2()
+    ]
+    _read_all(data, mails, _nov(18, 17))
+    package = _holder(data, "msg:c1#0").id
+    tracking = _parcel_app(
+        "r1",
+        "msg:c1#0",
+        (_scan(_nov(17, 20, 4), ParcelStatus.IN_TRANSIT, "Recolhido"),),
+        carrier="ctt_expresso",
+        tracking_number=RELAY_1,
+    )
+    assert _apply(data, tracking) == package
+    mail = _amazon("msg:a1#0", ORDER_1, _nov(17, 9), _eta(18), shipment_id=SHIPMENT_1)
+    shipment = _apply(data, mail)
+    picked = _parcel_app(
+        "t1",
+        "msg:a1#0",
+        (_scan(_nov(17, 20, 4), ParcelStatus.IN_TRANSIT, PICKED),),
+        order_numbers=(ORDER_1,),
+        amazon_shipment_id=SHIPMENT_1,
+    )
+    assert _apply(data, picked) == shipment
+
+    result = reconcile(data, _nov(18, 17, 5))
+
+    assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
+        (package, (shipment,), REASON_AMAZON_TRACKING)
+    ]
+
+
+def _paired_by_the_day(data: ParcelsData) -> str:
+    """The second shipment, due on 10 June, and CTT's package that came that
+    day, which the shop and the day put together."""
+    _apply(
+        data,
+        _amazon(
+            "msg:a2#0",
+            ORDER_1,
+            _jun(10, 2, 45),
+            Eta(start=JUNE_10, end=JUNE_10),
+            shipment_id=SHIPMENT_2,
+        ),
+    )
+    box = _mail_box(
+        data,
+        CTT_1,
+        ("msg:c1#0", MailKind.OUT_FOR_DELIVERY, _jun(10, 7, 15)),
+        ("msg:c2#0", MailKind.DELIVERED, _jun(10, 12, 10)),
+    )
+    _own_scans(data, box, *_tied_scans(came=True))
+    reconcile(data, _jun(10, 12, 50))
+    flag = data.parcels[box].auto_merged
+    assert flag is not None
+    assert flag.reason in (REASON_SAME_MERCHANT_ETA, REASON_SAME_MERCHANT_DAY)
+    assert data.parcels[box].state.amazon_shipment_ids == (SHIPMENT_2,)
+    return box
+
+
+@pytest.mark.parametrize("news", ["tracking", "mail"])
+def test_a_guess_by_the_day_is_undone_by_news_after_the_package_came(
+    news: str,
+) -> None:
+    """A shipment the shop and the day put in a package leaves it when
+    Amazon's tracking has news of it after the package came, or Amazon's
+    e-mail says it's out for delivery on a later day, also without its
+    tracking (#38 round 3)."""
+    data = ParcelsData()
+    _paired_by_the_day(data)
+    if news == "tracking":
+        later = _parcel_app(
+            "t2",
+            "msg:a2#0",
+            (_scan(_jun(11, 1), ParcelStatus.IN_TRANSIT, PICKED),),
+            order_numbers=(ORDER_1,),
+            amazon_shipment_id=SHIPMENT_2,
+        )
+    else:
+        later = _amazon(
+            "msg:a3#0",
+            ORDER_1,
+            _jun(11, 8),
+            None,
+            shipment_id=SHIPMENT_2,
+            kind=MailKind.OUT_FOR_DELIVERY,
+        )
+    _apply(data, later, _jun(11, 8, 40))
+
+    result = reconcile(data, _jun(11, 8, 40))
+
+    package, shipment = _holder(data, "msg:c1#0"), _holder(data, "msg:a2#0")
+    assert package.id != shipment.id
+    assert {package.id, shipment.id} <= result.changed
+    assert package.state.amazon_shipment_ids == ()
+    assert package.auto_merged is None
+    assert shipment.state.amazon_shipment_ids == (SHIPMENT_2,)
+    assert shipment.state.status is not ParcelStatus.DELIVERED
+
+
+def test_a_guess_by_the_day_stays_with_news_of_that_day() -> None:
+    """Amazon's e-mail that the shipment is out for delivery, the day its
+    package came, keeps the guess."""
+    data = ParcelsData()
+    box = _paired_by_the_day(data)
+    out = _amazon(
+        "msg:a3#0",
+        ORDER_1,
+        _jun(10, 8),
+        None,
+        shipment_id=SHIPMENT_2,
+        kind=MailKind.OUT_FOR_DELIVERY,
+    )
+    assert _apply(data, out, _jun(10, 13)) == box
+
+    reconcile(data, _jun(10, 13))
+
+    assert set(data.parcels) == {box}
+    assert data.parcels[box].auto_merged is not None
+
+
+@pytest.mark.parametrize("box_first", [True, False], ids=["box-first", "order-first"])
+def test_a_shops_guess_by_the_day_is_undone_when_it_says_out_later(
+    box_first: bool,
+) -> None:
+    """A shop's order, without Amazon's tracking or a shipment, put in a
+    package by the shop and the day, leaves it when the shop's e-mail says
+    it's out for delivery the day after the package came. Its e-mails that
+    name only the order leave with it, whichever joined the other
+    (#38 round 3)."""
+    data = ParcelsData()
+    shipped = _shop_order("msg:s1#0", _nov(24, 8))
+    out = _ctt("msg:c1#0", CTT_1, MailKind.OUT_FOR_DELIVERY, _nov(25, 7, 15))
+    out.origin.merchant = SHOP_NAME
+    first, second = (out, shipped) if box_first else (shipped, out)
+    parcel = _apply(data, first)
+    assert _apply(data, second, _nov(25, 7, 30)) == parcel
+    came = _ctt("msg:c2#0", CTT_1, MailKind.DELIVERED, _nov(25, 12, 10))
+    came.origin.merchant = SHOP_NAME
+    assert _apply(data, came) == parcel
+    reconcile(data, _nov(25, 12, 50))
+    assert data.parcels[parcel].auto_merged is not None
+    news = contribution(
+        "msg:s2#0",
+        kind=MailKind.OUT_FOR_DELIVERY,
+        time=_nov(26, 8),
+        merchant=SHOP_NAME,
+        orders=[SHOP_ORDER],
+        label=SHOP,
+    )
+    assert _apply(data, news) == parcel
+
+    reconcile(data, _nov(26, 8, 40))
+
+    order = _holder(data, "msg:s1#0")
+    package = _holder(data, "msg:c1#0")
+    assert order.id != package.id
+    assert set(order.origins) == {"msg:s1#0", "msg:s2#0"}
+    assert set(package.origins) == {"msg:c1#0", "msg:c2#0"}
+    assert order.state.status is ParcelStatus.OUT_FOR_DELIVERY
+    assert package.state.order_numbers == ()
+
+
+def test_a_guess_by_the_day_stays_with_news_just_after_midnight() -> None:
+    """Amazon's e-mail that the shipment is out for delivery 40 minutes after
+    its package came at 23:30, already the next day, keeps a guess by the
+    shop and the day: a later day's news takes one back from 6 hours after
+    the package came (#38 round 3)."""
+    data = ParcelsData()
+    due = Eta(start=JUNE_10, end=JUNE_10)
+    shipped = _amazon("msg:a2#0", ORDER_1, _jun(9, 2, 45), due, shipment_id=SHIPMENT_2)
+    _apply(data, shipped)
+    box = _mail_box(
+        data,
+        CTT_1,
+        ("msg:c1#0", MailKind.OUT_FOR_DELIVERY, _jun(10, 17)),
+        ("msg:c2#0", MailKind.DELIVERED, _jun(10, 22, 30)),
+    )
+    reconcile(data, _jun(10, 22, 35))
+    assert data.parcels[box].state.amazon_shipment_ids == (SHIPMENT_2,)
+    assert data.parcels[box].auto_merged is not None
+    out = _amazon(
+        "msg:a3#0",
+        ORDER_1,
+        _jun(10, 23, 10),
+        None,
+        shipment_id=SHIPMENT_2,
+        kind=MailKind.OUT_FOR_DELIVERY,
+    )
+    assert _apply(data, out, _jun(10, 23, 15)) == box
+
+    reconcile(data, _jun(11, 9))
+
+    assert set(data.parcels) == {box}
+    assert data.parcels[box].auto_merged is not None
+
+
+def test_a_guess_by_the_day_stays_with_amazons_tracking_just_after() -> None:
+    """Amazon's tracking stamping "out for delivery" 5 minutes after the
+    package came keeps a guess by the shop and the day: its news takes one
+    back from half an hour after (#38 round 3)."""
+    data = ParcelsData()
+    box = _paired_by_the_day(data)
+    tracking = _parcel_app(
+        "t2",
+        "msg:a2#0",
+        (
+            _scan(_jun(9, 14), ParcelStatus.IN_TRANSIT, PICKED),
+            _scan(_jun(10, 12, 14), ParcelStatus.OUT_FOR_DELIVERY, "Entrega em curso"),
+        ),
+        order_numbers=(ORDER_1,),
+        amazon_shipment_id=SHIPMENT_2,
+    )
+    assert _apply(data, tracking, _jun(10, 12, 20)) == box
+
+    reconcile(data, _jun(10, 13))
+
+    assert set(data.parcels) == {box}
+    assert data.parcels[box].auto_merged is not None
+
+
+def test_a_tied_package_put_away_takes_no_other_by_the_day() -> None:
+    """A package Amazon's tracking ties to a shipment, put away before the
+    question is answered, takes no other shipment by the day, and nothing
+    is asked (#38 round 3)."""
+    data = ParcelsData()
+    first, second, box = _tied_box(data)
+    data.parcels[box].archived = _jun(10, 8)
+
+    result = reconcile(data, _jun(10, 8, 10))
+
+    assert set(data.parcels) == {first, second, box}
+    assert data.parcels[box].archived is not None
+    assert data.parcels[box].auto_merged is None
+    assert result.suggestions == []
+
+
 def test_details_list_the_packages_amazons_tracking_points_away_from() -> None:
     """The details list the packages a shipment's tracking points away from.
 
@@ -6487,25 +7299,407 @@ def test_amazon_tracking_links_a_shipment_on_its_way(place: str | None) -> None:
 
 
 VAN = _jun(10, 7, 12)
+# One scan both repeat: the shipment reached the carrier's hub.
+ONE_SCAN = [
+    (_via_hub(), _ups_scans(HUB_IN)),
+    # Two of Amazon's minutes agree with one of the carrier's.
+    (_via_hub(HUB_IN, HUB_IN + timedelta(minutes=1)), _ups_scans(HUB_IN)),
+    # Times at local midnight give only the day.
+    (_via_hub(HUB_IN, _jun(8, 23)), _ups_scans(HUB_IN, _jun(8, 23))),
+    # The van leaving: a van takes many packages.
+    (
+        (*_via_hub(HUB_IN), _scan(VAN, ParcelStatus.OUT_FOR_DELIVERY, VAN_OUT)),
+        (
+            *_ups_scans(HUB_IN),
+            _scan(VAN, ParcelStatus.OUT_FOR_DELIVERY, "Out For Delivery Today"),
+        ),
+    ),
+]
+ONE_SCAN_IDS = ["one", "two-of-amazon-s", "midnight", "van"]
+
+
+@pytest.mark.parametrize(("amazon", "own"), ONE_SCAN, ids=ONE_SCAN_IDS)
+def test_amazon_tracking_takes_one_scan_at_its_place(
+    amazon: tuple[ParcelEvent, ...], own: tuple[ParcelEvent, ...]
+) -> None:
+    """One scan both repeat the same minute, naming the same place, puts a
+    shipment on its way in the package, undoably, when no other package
+    repeats any (#38)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data, *amazon)
+    named = tuple(
+        _scan(
+            event.time, event.status, (event.label or "").replace("-Nord,", "-Norte,")
+        )
+        for event in own
+    )
+    box = _ups_box(data, 1, UPS_2, *named)
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert result.removed == {sixth}
+    assert _linked(data.parcels[box])
+    assert data.engine[AMAZON_LINKS_KEY] == {**NO_LINKS, "made": 1}
+
+
+@pytest.mark.parametrize(
+    ("own", "why"),
+    [
+        (_ups_scans(HUB_IN), "the place in other words"),
+        (_ups_scans(HUB_IN, place="Exemplo-Norte"), "a word in common"),
+    ],
+    ids=["other-words", "one-word"],
+)
+def test_amazon_tracking_suggests_one_scan_not_quite_its(
+    own: tuple[ParcelEvent, ...], why: str
+) -> None:
+    """One scan at a place named in other words, or sharing a word, is only
+    suggested (#38)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data, *_via_hub(HUB_IN))
+    box = _ups_box(data, 1, UPS_2, *own)
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed, why
+    assert [(s.parcel_id, s.candidates) for s in result.suggestions] == [
+        (box, (sixth,))
+    ]
+
+
+@pytest.mark.parametrize(("amazon", "own"), ONE_SCAN, ids=ONE_SCAN_IDS)
+def test_amazon_tracking_suggests_one_scan_without_a_place(
+    amazon: tuple[ParcelEvent, ...], own: tuple[ParcelEvent, ...]
+) -> None:
+    """When the package's scan names no place, one scan is only suggested,
+    once (#38)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data, *amazon)
+    unplaced = tuple(
+        _scan(event.time, event.status, (event.label or "").split(",")[0])
+        for event in own
+    )
+    box = _ups_box(data, 1, UPS_2, *unplaced)
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
+        (box, (sixth,), REASON_AMAZON_TRACKING)
+    ]
+    assert not _linked(data.parcels[box])
+
+
+def test_one_scan_a_minute_off_is_no_question() -> None:
+    """One scan a minute off is no evidence: the package isn't asked about,
+    as without Amazon's tracking (#38 round 1)."""
+    data = ParcelsData()
+    _on_its_way(data, *_via_hub(HUB_IN))
+    box = _ups_box(
+        data, 1, UPS_2, *_ups_scans(HUB_IN + timedelta(minutes=1), place="Herne-Norte")
+    )
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert all(s.reason != REASON_AMAZON_TRACKING for s in result.suggestions)
+    assert not _linked(data.parcels[box])
+
+
+# Amazon's tracking at the hub, naming no place.
+UNPLACED_HUB = _scan(HUB_IN, ParcelStatus.IN_TRANSIT, "o pedido passou pelo centro")
+OUT_TODAY = _scan(VAN, ParcelStatus.OUT_FOR_DELIVERY, "Out For Delivery Today")
+CAME = _scan(_jun(10, 9, 27), ParcelStatus.DELIVERED, UPS_DELIVERED)
+
+
+@pytest.mark.parametrize(
+    ("own", "now", "step"),
+    [
+        ((), _jun(10, 12), "wait"),
+        ((OUT_TODAY,), _jun(10, 12), "ask"),
+        ((OUT_TODAY, CAME), _jun(10, 12), "ask"),
+        ((OUT_TODAY, CAME), _jun(11, 9, 26), "ask"),
+        ((OUT_TODAY, CAME), _jun(11, 9, 28), "join"),
+    ],
+    ids=["on-its-way", "its-day", "came", "almost-a-day-after", "a-day-after"],
+)
+def test_one_scan_without_a_place_waits_for_the_package_s_day(
+    own: tuple[ParcelEvent, ...], now: datetime, step: str
+) -> None:
+    """One scan both repeat to the minute, where Amazon's tracking names no
+    place: nothing while the package is on its way, a question from its
+    delivery day, and a day after it came, an undoable join; until then the
+    shipment keeps its own status (#38 round 2)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data, UNPLACED_HUB)
+    box = _ups_box(data, 1, UPS_2, *_ups_scans(HUB_IN), *own)
+
+    result = reconcile(data, now)
+
+    asked = [(s.parcel_id, s.candidates) for s in result.suggestions]
+    assert asked == ([(box, (sixth,))] if step == "ask" else [])
+    assert (sixth in result.removed) is (step == "join")
+    assert _linked(data.parcels[box]) is (step == "join")
+    if step != "join":
+        assert data.parcels[sixth].state.status is not ParcelStatus.DELIVERED
+
+
+@pytest.mark.parametrize("why", ["another-package", "news-within-a-day", "news-after"])
+def test_one_scan_without_a_place_asks_when_in_doubt(why: str) -> None:
+    """A day after the package came, another package's scan within two
+    minutes leaves it to the user; the shipment's news hours after it came,
+    as Amazon's lagging tracking gives within that day, rules it out, the
+    shipment never shown delivered; news after a join takes the shipment
+    out again, open (#38 round 2)."""
+    data = ParcelsData()
+    late = _scan(_jun(10, 15), ParcelStatus.IN_TRANSIT, "o pedido passou pelo centro")
+    sixth = _on_its_way(data, UNPLACED_HUB)
+    if why == "another-package":
+        _ups_box(data, 2, UPS_3, *_ups_scans(HUB_IN - timedelta(minutes=2)))
+    box = _ups_box(data, 1, UPS_2, *_ups_scans(HUB_IN), OUT_TODAY, CAME)
+    lagging = _parcel_app(
+        "t6b",
+        "msg:a6#0",
+        (UNPLACED_HUB, late),
+        order_numbers=(ORDER_3,),
+        amazon_shipment_id=SHIPMENT_6,
+    )
+    if why == "news-within-a-day":
+        assert not reconcile(data, _jun(10, 12)).removed
+        assert data.parcels[sixth].state.status is not ParcelStatus.DELIVERED
+        _apply(data, lagging)
+    if why == "news-after":
+        assert sixth in reconcile(data, _jun(11, 10)).removed
+        _apply(data, lagging)
+
+    result = reconcile(data, _jun(11, 16))
+
+    assert not _linked(data.parcels[box])
+    if why == "another-package":
+        assert [(s.parcel_id, s.candidates) for s in result.suggestions] == [
+            (box, (sixth,))
+        ]
+        assert data.parcels[sixth].state.status is not ParcelStatus.DELIVERED
+    elif why == "news-within-a-day":
+        # The package came hours before the shipment's news: it's ruled out.
+        assert not result.suggestions
+        assert data.parcels[sixth].state.status is not ParcelStatus.DELIVERED
+    else:
+        [shipment] = [
+            p for p in data.parcels.values() if p.id != box and "msg:a6#0" in p.origins
+        ]
+        assert shipment.state.status is not ParcelStatus.DELIVERED
+
+
+def test_a_one_scan_join_leaves_for_a_package_repeating_more() -> None:
+    """A shipment joined on one scan at its place leaves the package once
+    another carrier's package repeats more of its scans to the minute, and
+    joins that one, in the same look (#38 round 1)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data, *_via_hub(HUB_IN))
+    first = _ups_box(data, 1, UPS_2, *_ups_scans(HUB_IN, place="Herne-Norte"))
+    assert reconcile(data, _jun(8, 20)).removed == {sixth}
+    _apply(
+        data,
+        _parcel_app(
+            "t6b",
+            "msg:a6#0",
+            _via_hub(HUB_IN, HUB_OUT),
+            order_numbers=(ORDER_3,),
+            amazon_shipment_id=SHIPMENT_6,
+        ),
+    )
+    second = _apply(
+        data,
+        contribution(
+            "msg:d1#0",
+            kind=MailKind.IN_TRANSIT,
+            time=_jun(7, 16),
+            carrier="dhl",
+            number="JJD0001234567890",
+            label="dhl.de",
+        ),
+    )
+    _apply(
+        data,
+        _parcel_app(
+            "d1",
+            "msg:d1#0",
+            _ups_scans(HUB_IN, HUB_OUT, place=None),
+            carrier="dhl",
+            tracking_number="JJD0001234567890",
+        ),
+    )
+
+    reconcile(data, _jun(9, 12))
+
+    assert not _linked(data.parcels[first])
+    assert _linked(data.parcels[second])
+    assert data.parcels[second].state.amazon_shipment_ids == (SHIPMENT_6,)
+
+
+def test_a_guess_by_the_day_leaves_for_a_package_repeating_more() -> None:
+    """A shipment the shop and the day put in one package, repeating one of
+    its scans, leaves it for another package repeating three (#38 round 3).
+    """
+    data = ParcelsData()
+    due = Eta(start=JUNE_10, end=JUNE_10)
+    window = Eta(
+        start=JUNE_10,
+        end=JUNE_10,
+        window_start=dt_time(9),
+        window_end=dt_time(14),
+    )
+
+    def scans(*news: tuple[datetime, ParcelStatus, str]) -> tuple[ParcelEvent, ...]:
+        return tuple(_scan(when, status, label) for when, status, label in news)
+
+    madrid = (_jun(9, 18, 5), ParcelStatus.IN_TRANSIT, "MADRID")
+    porto = (_jun(9, 22, 40), ParcelStatus.IN_TRANSIT, "PORTO")
+    lisboa = (_jun(10, 6, 15), ParcelStatus.IN_TRANSIT, "LISBOA")
+    shipment = _shipment(
+        data,
+        1,
+        ORDER_1,
+        SHIPMENT_1,
+        _jun(8, 9),
+        *scans((_jun(9, 9), ParcelStatus.SHIPPED, ""), madrid),
+        eta=due,
+    )
+    near = contribution(
+        "msg:w1#0",
+        kind=MailKind.OUT_FOR_DELIVERY,
+        time=_jun(10, 7, 59),
+        carrier="correos_express",
+        number=CEX,
+        merchant="Amazon",
+        eta=window,
+        label="correosexpress.com",
+    )
+    assert _apply(data, near) == shipment
+    flag = data.parcels[shipment].auto_merged
+    assert flag is not None
+    assert flag.reason == REASON_SAME_MERCHANT_ETA
+    own = _parcel_app(
+        "w1",
+        "msg:w1#0",
+        scans(
+            madrid,
+            (_jun(10, 6, 20), ParcelStatus.IN_TRANSIT, "LISBOA"),
+            (_jun(10, 7, 58), ParcelStatus.OUT_FOR_DELIVERY, "LISBOA"),
+        ),
+        carrier="correos_express",
+        tracking_number=CEX,
+    )
+    assert _apply(data, own) == shipment
+    reconcile(data, _jun(10, 8))
+    box = _mail_box(
+        data, CTT_1, ("msg:c1#0", MailKind.OUT_FOR_DELIVERY, _jun(10, 8, 6))
+    )
+    out = (_jun(10, 8, 5), ParcelStatus.OUT_FOR_DELIVERY, "LISBOA")
+    _own_scans(data, box, *scans(madrid, porto, lisboa, out))
+    tracking = _parcel_app(
+        "t1",
+        "msg:a1#0",
+        scans((_jun(9, 9), ParcelStatus.SHIPPED, ""), madrid, porto, lisboa),
+        order_numbers=(ORDER_1,),
+        amazon_shipment_id=SHIPMENT_1,
+    )
+    assert _apply(data, tracking) == shipment
+
+    reconcile(data, _jun(10, 8, 10))
+
+    assert _holder(data, "pa:t1").id == _holder(data, "msg:c1#0").id
+    assert _holder(data, "msg:w1#0").state.amazon_shipment_ids == ()
+
+
+def test_a_one_scan_join_leaves_when_the_package_misses_a_scan() -> None:
+    """A shipment joined on one scan leaves the package, open, once it has a
+    scan made while the package was being scanned that the package lacks
+    (#38 round 1)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data, *_via_hub(HUB_IN))
+    box = _ups_box(
+        data,
+        1,
+        UPS_2,
+        *_ups_scans(HUB_IN, place="Herne-Norte"),
+        *_ups_scans(HUB_OUT + timedelta(hours=3), place="Dortmund"),
+    )
+    assert reconcile(data, _jun(8, 20)).removed == {sixth}
+    _apply(
+        data,
+        _parcel_app(
+            "t6b",
+            "msg:a6#0",
+            _via_hub(HUB_IN, HUB_OUT),
+            order_numbers=(ORDER_3,),
+            amazon_shipment_id=SHIPMENT_6,
+        ),
+    )
+
+    reconcile(data, _jun(9, 12))
+
+    assert not _linked(data.parcels[box])
+    assert len(data.parcels) == 2
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        ("(CO) C.O. VILALFA", "1234567 - (CO) C.O. VILALFA", True),
+        ("(OFC ) C.O. BETAVILA J25", "Betavila", True),
+        ("Koeln-Muehle", "K\u00f6ln-M\u00fchle", True),
+        ("VILALFA", "Vilalfa", True),
+        ("(CO) C.O. GAMAVILA-MARL (OLX)", "(CO) C.O. GAMAVILA - MARL", True),
+        ("Portugal", "Portugal", False),
+        ("Centro operacional Deltavila", "(CO) C. O. VILALFA", False),
+        ("Vilalfa Norte", "Vilalfa Sul", False),
+        ("C.O.", "C.O.", False),
+        ("Hub", "Hub", False),
+        ("Paketzentrum Gie\u00dfen", "GIESSEN", True),
+        ("Centre de tri Lyon", "LYON", True),
+        ("Centro di smistamento Bologna", "Bologna", True),
+        ("Sorteercentrum Utrecht", "Utrecht", True),
+        ("Centre de tri Lyon", "Centre de tri Paris", False),
+        ("Centro di smistamento Bologna", "Centro di smistamento Milano", False),
+        ("Sorteercentrum Utrecht", "Sorteercentrum Amsterdam", False),
+    ],
+)
+def test_the_same_place_by_its_telling_words(
+    first: str, second: str, same: bool
+) -> None:
+    """Places compare by their telling words: no numbers, codes, countries or
+    facility words, also French, Italian and Dutch ones, one being enough;
+    "\u00df" is "ss" (#38 rounds 1 and 2)."""
+    assert _same_place(first, second) is same
+    assert _same_place(second, first) is same
+
+
+def test_amazon_tracking_suggests_one_scan_the_package_s_others_deny() -> None:
+    """One scan at its place, but the package was scanned elsewhere when the
+    shipment left the hub: only suggested (#38)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data)
+    box = _ups_box(
+        data,
+        1,
+        UPS_2,
+        *_ups_scans(HUB_IN),
+        *_ups_scans(HUB_OUT + timedelta(minutes=30), place="Dortmund"),
+    )
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert [(s.parcel_id, s.candidates) for s in result.suggestions] == [
+        (box, (sixth,))
+    ]
 
 
 @pytest.mark.parametrize(
     ("amazon", "own"),
     [
-        # One scan agrees.
-        (_via_hub(), _ups_scans(HUB_IN)),
-        # Two of Amazon's minutes agree with one of the carrier's.
-        (_via_hub(HUB_IN, HUB_IN + timedelta(minutes=1)), _ups_scans(HUB_IN)),
-        # Times at local midnight give only the day.
-        (_via_hub(HUB_IN, _jun(8, 23)), _ups_scans(HUB_IN, _jun(8, 23))),
-        # The van leaving: a van takes many packages.
-        (
-            (*_via_hub(HUB_IN), _scan(VAN, ParcelStatus.OUT_FOR_DELIVERY, VAN_OUT)),
-            (
-                *_ups_scans(HUB_IN),
-                _scan(VAN, ParcelStatus.OUT_FOR_DELIVERY, "Out For Delivery Today"),
-            ),
-        ),
         # Another place.
         (_via_hub(), _ups_scans(place="Dortmund")),
         # Delivered hours before Amazon's latest news.
@@ -6517,11 +7711,13 @@ VAN = _jun(10, 7, 12)
             ),
         ),
     ],
+    ids=["another-place", "delivered-before"],
 )
-def test_amazon_tracking_on_its_way_needs_two_scans(
+def test_amazon_tracking_on_its_way_needs_a_scan_that_agrees(
     amazon: tuple[ParcelEvent, ...], own: tuple[ParcelEvent, ...]
 ) -> None:
-    """A package takes a shipment on its way only when two scans agree."""
+    """A package that repeats none of its scans, or came hours before the
+    shipment's latest news, takes nothing and isn't suggested."""
     data = ParcelsData()
     _on_its_way(data, *amazon)
     box = _ups_box(data, 1, UPS_2, *own)
@@ -6531,6 +7727,22 @@ def test_amazon_tracking_on_its_way_needs_two_scans(
     assert data.engine[AMAZON_LINKS_KEY] == NO_LINKS
     assert all(s.reason != REASON_AMAZON_TRACKING for s in result.suggestions)
     assert not _linked(data.parcels[box])
+
+
+def test_the_carrier_s_label_tells_no_package_apart() -> None:
+    """Two scans, but one is the carrier's "information received", which two
+    packages of one sender can share: one scan, at no place, suggested (#38)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data)
+    label = _scan(HUB_IN, ParcelStatus.SHIPPED, "Shipment information received")
+    box = _ups_box(data, 1, UPS_2, label, _scan(HUB_OUT, ParcelStatus.IN_TRANSIT))
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert [(s.parcel_id, s.candidates) for s in result.suggestions] == [
+        (box, (sixth,))
+    ]
 
 
 @pytest.mark.parametrize("both", [True, False])
@@ -6557,8 +7769,9 @@ def test_amazon_tracking_suggests_packages_travelling_together(both: bool) -> No
     assert data.engine[AMAZON_LINKS_KEY] == {**NO_LINKS, "ambiguous": int(both)}
 
 
-def test_amazon_tracking_suggests_shipments_on_their_way_in_one_package() -> None:
-    """Two shipments repeating one package's scans may be in other packages."""
+def test_amazon_tracking_puts_shipments_on_their_way_in_one_package() -> None:
+    """Two shipments repeating one package's scans, and no other's, are both
+    in it, undoably; Undo gives each back on its own (#38)."""
     data = ParcelsData()
     fifth = _shipment(data, 5, ORDER_1, SHIPMENT_5, _jun(8, 9), *_via_hub())
     sixth = _on_its_way(data)
@@ -6566,18 +7779,27 @@ def test_amazon_tracking_suggests_shipments_on_their_way_in_one_package() -> Non
 
     result = reconcile(data, _jun(9, 12))
 
-    assert not result.removed
-    assert {(s.parcel_id, s.candidates) for s in result.suggestions} == {
-        (box, (fifth,)),
-        (box, (sixth,)),
+    assert result.removed == {fifth, sixth}
+    assert result.suggestions == []
+    assert set(data.parcels[box].state.amazon_shipment_ids) == {
+        SHIPMENT_5,
+        SHIPMENT_6,
     }
-    assert data.engine[AMAZON_LINKS_KEY] == {**NO_LINKS, "ambiguous": 2}
+    assert data.engine[AMAZON_LINKS_KEY] == {**NO_LINKS, "made": 2}
+
+    undo_auto_merge(data, box, _jun(9, 13))
+
+    assert {parcel.state.amazon_shipment_ids for parcel in data.parcels.values()} == {
+        (),
+        (SHIPMENT_5,),
+        (SHIPMENT_6,),
+    }
 
 
 @pytest.mark.parametrize("busy", ["delivered", "carrying"])
-def test_amazon_tracking_only_suggests_a_busy_package(busy: str) -> None:
-    """A shipment on its way is only suggested for a package already delivered,
-    or carrying another shipment."""
+def test_amazon_tracking_links_to_a_busy_package(busy: str) -> None:
+    """A shipment on its way joins a package already delivered, or carrying
+    another shipment (#38)."""
     data = ParcelsData()
     if busy == "delivered":
         came = _scan(_jun(9, 9, 27), ParcelStatus.DELIVERED, UPS_DELIVERED)
@@ -6591,11 +7813,93 @@ def test_amazon_tracking_only_suggests_a_busy_package(busy: str) -> None:
 
     result = reconcile(data, _jun(9, 12))
 
-    assert not result.removed
-    assert [(s.parcel_id, s.candidates) for s in result.suggestions] == [
-        (box, (sixth,))
+    assert result.removed == {sixth}
+    assert result.suggestions == []
+    assert data.engine[AMAZON_LINKS_KEY]["made"] == (2 if busy == "carrying" else 1)
+
+
+def test_a_shipment_leaves_a_package_its_delivery_rules_out() -> None:
+    """Joined on its way, a shipment leaves the package when Amazon's
+    tracking says it came hours from the package; the package keeps the
+    other (#38)."""
+    data = ParcelsData()
+    fifth = _shipment(data, 5, ORDER_1, SHIPMENT_5, _jun(8, 9), *_via_hub())
+    sixth = _on_its_way(data)
+    box = _ups_box(data, 1, UPS_2)
+    reconcile(data, _jun(9, 12))
+    assert {fifth, sixth}.isdisjoint(data.parcels)
+    came = _scan(_jun(10, 9, 27), ParcelStatus.DELIVERED, UPS_DELIVERED)
+    own = _parcel_app(
+        "u1", "msg:u1#0", (*_ups_scans(), came), carrier="ups", tracking_number=UPS_2
+    )
+    assert _apply(data, own) == box
+    late = _scan(_jun(10, 16, 5), ParcelStatus.DELIVERED, "Entregue")
+    news = _parcel_app(
+        "t6",
+        "msg:a6#0",
+        (*_via_hub(), late),
+        order_numbers=(ORDER_3,),
+        amazon_shipment_id=SHIPMENT_6,
+    )
+    assert _apply(data, news) == box
+
+    reconcile(data, _jun(10, 17))
+
+    assert data.parcels[box].state.amazon_shipment_ids == (SHIPMENT_5,)
+    assert _linked(data.parcels[box])
+    [left] = [
+        parcel
+        for parcel in data.parcels.values()
+        if parcel.state.amazon_shipment_ids == (SHIPMENT_6,)
     ]
-    assert data.engine[AMAZON_LINKS_KEY]["made"] == int(busy == "carrying")
+    assert left.id != box
+
+
+def test_a_shipment_leaves_a_package_another_s_scan_rules_out() -> None:
+    """Joined by one scan, a shipment leaves the package when a later scan of
+    its own is another package's and not this one's (#38)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data, *_via_hub(HUB_IN))
+    first = _ups_box(data, 1, UPS_2, *_ups_scans(HUB_IN, place="Herne-Norte"))
+    reconcile(data, _jun(9, 12))
+    assert sixth not in data.parcels
+    second = _ups_box(data, 2, UPS_3, *_ups_scans(HUB_OUT))
+    news = _parcel_app(
+        "t6",
+        "msg:a6#0",
+        _via_hub(HUB_IN, HUB_OUT),
+        order_numbers=(ORDER_3,),
+        amazon_shipment_id=SHIPMENT_6,
+    )
+    assert _apply(data, news) == first
+
+    result = reconcile(data, _jun(9, 13))
+
+    assert data.parcels[first].state.amazon_shipment_ids == ()
+    assert data.parcels[first].auto_merged is None
+    [left] = [
+        parcel
+        for parcel in data.parcels.values()
+        if SHIPMENT_6 in parcel.state.amazon_shipment_ids
+    ]
+    assert left.id != first
+    assert left.id == second or (second, (left.id,)) in {
+        (s.parcel_id, s.candidates) for s in result.suggestions
+    }
+
+
+def test_amazon_tracking_keeps_an_archived_package_out() -> None:
+    """A package put away takes no shipment, and isn't suggested (#38)."""
+    data = ParcelsData()
+    sixth = _on_its_way(data)
+    box = _ups_box(data, 1, UPS_2)
+    data.parcels[box].archived = _jun(9, 11)
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not result.removed
+    assert result.suggestions == []
+    assert sixth in data.parcels
 
 
 # --- Guesses and private parcels ------------------------------------------------
@@ -6605,6 +7909,9 @@ def test_amazon_tracking_only_suggests_a_busy_package(busy: str) -> None:
 SHARING = pytest.mark.parametrize(
     ("owner", "merged"), [("person.one", True), ("person.two", False)]
 )
+# A private parcel's owner, and someone else: no guess merges it with a
+# parcel that isn't private (#38 round 1).
+PRIVATE_OWNERS = pytest.mark.parametrize("owner", ["person.one", "person.two"])
 
 
 def _private(contrib: Contribution) -> Contribution:
@@ -6720,9 +8027,10 @@ def test_carrier_mail_of_the_order_keeps_a_private_parcel_apart(
     assert data.parcels[shipped].state.tracking_number is None
 
 
-@SHARING
-def test_order_merge_keeps_a_private_parcel_apart(owner: str, merged: bool) -> None:
-    """Two parcels of an order are merged only when the owners may share."""
+@PRIVATE_OWNERS
+def test_order_merge_keeps_a_private_parcel_apart(owner: str) -> None:
+    """Two parcels of an order, one private, are never merged by a guess,
+    also when its owner may share: its owners are asked (#38 round 1)."""
     data = ParcelsData()
     delivered = _apply(
         data,
@@ -6753,10 +8061,6 @@ def test_order_merge_keeps_a_private_parcel_apart(owner: str, merged: bool) -> N
 
     result = reconcile(data, _nov(5, 16))
 
-    if merged:
-        assert result.removed == {delivered}
-        assert data.parcels[shipped].private
-        return
     assert not result.removed
     assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
         (shipped, (delivered,), REASON_SAME_ORDER)
@@ -6764,11 +8068,10 @@ def test_order_merge_keeps_a_private_parcel_apart(owner: str, merged: bool) -> N
     assert data.parcels[shipped].state.status is not ParcelStatus.DELIVERED
 
 
-@SHARING
-def test_carrier_delivery_of_the_day_keeps_a_private_parcel_apart(
-    owner: str, merged: bool
-) -> None:
-    """Someone else's order isn't joined to a private delivery of its day."""
+@PRIVATE_OWNERS
+def test_carrier_delivery_of_the_day_keeps_a_private_parcel_apart(owner: str) -> None:
+    """No order is joined to a private delivery of its day by a guess, its
+    owner's or someone else's: its owners are asked (#38 round 1)."""
     data = ParcelsData()
     sync = _nov(4, 13)
     ctt = _apply(
@@ -6791,20 +8094,16 @@ def test_carrier_delivery_of_the_day_keeps_a_private_parcel_apart(
 
     result = reconcile(data, sync)
 
-    if merged:
-        assert result.removed == {amazon}
-        return
     assert not result.removed
     assert [
         (s.parcel_id, s.candidates, s.day, s.reason) for s in result.suggestions
     ] == [(ctt, (amazon,), date(2026, 11, 4), REASON_SAME_MERCHANT_DAY)]
 
 
-@SHARING
-def test_shop_shipment_absorbs_no_private_order_of_someone_else(
-    owner: str, merged: bool
-) -> None:
-    """A shop's tracked shipment doesn't absorb someone else's private order."""
+@PRIVATE_OWNERS
+def test_shop_shipment_absorbs_no_private_order_of_someone_else(owner: str) -> None:
+    """A shop's tracked shipment absorbs no private order, its owner's or
+    someone else's: its owners are asked (#38 round 1)."""
     data = ParcelsData()
     order = _apply(data, _private(_shop_order("msg:o1#0", _nov(3, 20, 30))))
     shipment = _apply(data, _of(owner, _shop_gls("msg:g1#0", GLS[0], _nov(4, 17, 40))))
@@ -6812,21 +8111,16 @@ def test_shop_shipment_absorbs_no_private_order_of_someone_else(
 
     result = reconcile(data, _nov(4, 19))
 
-    if merged:
-        assert result.removed == {order}
-        assert data.parcels[shipment].private
-        return
     assert not result.removed
     assert [
         (s.parcel_id, s.candidates, s.day, s.reason) for s in result.suggestions
     ] == [(shipment, (order,), None, REASON_SAME_MERCHANT_DOMAIN)]
 
 
-@SHARING
-def test_paack_stem_left_to_a_private_package_is_suggested(
-    owner: str, merged: bool
-) -> None:
-    """The stem joins the one package left only when the owners may share."""
+@PRIVATE_OWNERS
+def test_paack_stem_left_to_a_private_package_is_suggested(owner: str) -> None:
+    """The stem never joins the one package left when it's private: only
+    suggested, also to its owner (#38 round 1)."""
     data = ParcelsData()
     one = _apply(
         data, _private(_paack("msg:p1#0", _nov(3, 8), number=f"{PAACK_STEM}_1"))
@@ -6848,36 +8142,72 @@ def test_paack_stem_left_to_a_private_package_is_suggested(
 
     result = reconcile(data, _nov(3, 13))
 
-    if merged:
-        assert result.removed == {stem}
-        return
     assert not result.removed
     assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
         (one, (stem,), REASON_SAME_REFERENCE)
     ]
 
 
-@SHARING
+@PRIVATE_OWNERS
 def test_amazon_tracking_carries_no_private_shipment_of_someone_else(
-    owner: str, merged: bool
+    owner: str,
 ) -> None:
-    """A carrier's package doesn't take someone else's private shipment."""
+    """A carrier's package takes no private shipment by itself, its owner's
+    or someone else's: it would turn private (#38 round 1)."""
     data = ParcelsData()
     one, two, first, second = _two_paack_boxes(data)
     _make_private(data, first, owner)
 
     result = reconcile(data, _jun(10, 22))
 
-    if merged:
-        assert result.removed == {first, second}
-        assert data.parcels[one].private
-        return
     assert result.removed == {second}
     assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
         (one, (first,), REASON_AMAZON_TRACKING)
     ]
     assert data.parcels[one].state.amazon_shipment_ids == ()
     assert data.parcels[two].state.amazon_shipment_ids == (SHIPMENT_2,)
+
+
+@pytest.mark.parametrize("private_at", [0, 1, 2], ids=["first", "middle", "last"])
+def test_a_private_order_never_makes_a_shared_box_private(private_at: int) -> None:
+    """Of the orders a box carries, a private one (a gift) never joins it by
+    itself: the box stays everyone's, its other orders join as usual, and
+    only the gift's owner is asked about it (#38 round 1)."""
+    data = ParcelsData()
+    shipments = [
+        _shipment(
+            data,
+            index,
+            order,
+            shipment,
+            _jun(8, 9 + index),
+            *_via_hub(),
+        )
+        for index, (order, shipment) in enumerate(
+            ((ORDER_1, SHIPMENT_1), (ORDER_2, SHIPMENT_2), (ORDER_3, SHIPMENT_3))
+        )
+    ]
+    for pid in shipments:
+        for origin in data.parcels[pid].origins.values():
+            origin.owners = ("person.one",)
+    gift = shipments[private_at]
+    _make_private(data, gift, "person.one")
+    box = _ups_box(data, 1, UPS_2, *_ups_scans(place="Herne-Norte"))
+    for origin in data.parcels[box].origins.values():
+        origin.owners = ("person.one", "person.two")
+
+    result = reconcile(data, _jun(9, 12))
+
+    assert not data.parcels[box].private
+    assert result.removed == set(shipments) - {gift}
+    assert set(data.parcels[box].state.amazon_shipment_ids) == (
+        {SHIPMENT_1, SHIPMENT_2, SHIPMENT_3}
+        - {(SHIPMENT_1, SHIPMENT_2, SHIPMENT_3)[private_at]}
+    )
+    assert gift in data.parcels
+    assert [(s.parcel_id, s.candidates, s.reason) for s in result.suggestions] == [
+        (box, (gift,), REASON_AMAZON_TRACKING)
+    ]
 
 
 # --- A shop's relay of its carrier's news ----------------------------------------
@@ -7393,12 +8723,11 @@ def test_relay_isnt_contested_by_an_order_whose_times_dont_fit() -> None:
     assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
 
 
-@SHARING
-def test_relay_into_a_private_parcel_needs_its_owner(owner: str, merged: bool) -> None:
-    """A private shop parcel joins only its owner's package.
-
-    Nobody else's is even suggested: it would show the private parcel to
-    someone it isn't about.
+@PRIVATE_OWNERS
+def test_relay_into_a_private_parcel_needs_its_owner(owner: str) -> None:
+    """A private shop parcel never joins a package that isn't private by
+    itself: its owner is asked (#38 round 1). Nobody else's is even
+    suggested: it would show the private parcel to someone it isn't about.
     """
     data = ParcelsData()
     tie = _seed_tie(data)
@@ -7409,14 +8738,10 @@ def test_relay_into_a_private_parcel_needs_its_owner(owner: str, merged: bool) -
 
     result = _read_all(data, mails, _nov(13, 15))
 
-    if merged:
-        [parcel] = _besides(data, tie)
-        assert parcel.private
-        assert parcel.auto_merged is not None
-        assert parcel.auto_merged.reason == REASON_RELAY
-        return
     assert not result.removed
-    assert not result.suggestions
+    assert [s.reason for s in result.suggestions] == (
+        [REASON_RELAY] if owner == "person.one" else []
+    )
     assert len(_besides(data, tie)) == 2
 
 
@@ -8297,10 +9622,10 @@ def _delivered_before(day: int) -> list[Contribution]:
 def test_relay_leaves_an_orders_delivery_to_its_packages(
     read: Reader, items: tuple[str, ...], carrier: str | None, newest_first: bool
 ) -> None:
-    """A shop's delivery that the order's rules gave a parcel of its own is
-    suggested for the order's packages on their way, and only for them:
-    not as a relay of other packages delivered earlier that day, whether
-    it names a carrier or not."""
+    """A shop's delivery naming only the order stays with the order's
+    packages on their way, as a note on one that closes neither (#39): it
+    isn't a relay of other packages delivered earlier that day, whether it
+    names a carrier or not."""
     mails = _by_time([*_order_of_two(10, carrier, items), *_delivered_before(10)])
     if newest_first:
         mails.reverse()
@@ -8308,21 +9633,21 @@ def test_relay_leaves_an_orders_delivery_to_its_packages(
 
     result = read(data, mails, _nov(10, 15))
 
-    delivery = _holder(data, "msg:t5#0")
-    assert delivery.origins.keys() == {"msg:t5#0"}
-    assert delivery.state.status is ParcelStatus.DELIVERED
-    _order_suggestions(
-        result, delivery, [_holder(data, "msg:t1#0"), _holder(data, "msg:t2#0")]
-    )
-    assert len(data.parcels) == 6
-    assert not any(parcel.auto_merged for parcel in data.parcels.values())
+    packages = [_holder(data, "msg:t1#0"), _holder(data, "msg:t2#0")]
+    assert _holder(data, "msg:t5#0") in packages
+    assert {package.state.status for package in packages} == {
+        ParcelStatus.OUT_FOR_DELIVERY
+    }
+    assert not result.suggestions
+    assert len(data.parcels) == 5
     assert data.engine.get(RELAY_LINKS_KEY) in (None, {"made": 0, "suggested": 0})
 
 
 @READERS
 def test_relay_isnt_contested_by_an_orders_delivery(read: Reader) -> None:
-    """Another order's delivery, left to its packages, isn't a rival for
-    the carrier's package: the shop that relayed its news still joins it."""
+    """Another order's delivery, left to its packages (#39), isn't a rival
+    for the carrier's package: the shop that relayed its news still joins
+    it."""
     data = ParcelsData()
     _seed_tie(data)
     mails = _by_time([*_relay_case_1(), *_order_of_two(13, "ctt", (LAMP,))])
@@ -8336,11 +9661,11 @@ def test_relay_isnt_contested_by_an_orders_delivery(read: Reader) -> None:
     assert relayed.auto_merged is not None
     assert relayed.auto_merged.reason == REASON_RELAY
     assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
-    _order_suggestions(
-        result,
-        _holder(data, "msg:t5#0"),
-        [_holder(data, "msg:t1#0"), _holder(data, "msg:t2#0")],
+    assert _holder(data, "msg:t5#0") in (
+        _holder(data, "msg:t1#0"),
+        _holder(data, "msg:t2#0"),
     )
+    assert not result.suggestions
 
 
 def _unnamed(mails: Iterable[Contribution]) -> list[Contribution]:

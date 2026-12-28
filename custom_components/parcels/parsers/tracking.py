@@ -289,7 +289,8 @@ _RULES: dict[str, tuple[tuple[str, Callable[[str], bool] | None], ...]] = {
     "ctt_expresso": ((r"[0-9A-Z]{10,20}", None),),
     "correos": ((r"P[A-Z][0-9A-Z]{14,21}", None),),
     "correos_express": ((r"\d{10,23}", None),),
-    "mrw": ((r"\d{8,14}", None),),
+    # Five digits of the franchise, then a letter and six digits.
+    "mrw": ((r"\d{8,14}", None), (r"\d{5}[A-Z]\d{6}", None)),
     "nacex": ((r"\d{4}/?\d{6,10}", None), (r"\d{8,12}", None)),
     # Paack's label barcode; the order ID is checked by PAACK_ID_RE.
     "paack": ((r"5340\d{14}", None), (r"[0-9A-Z]{8,24}", None)),

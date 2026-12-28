@@ -8,6 +8,8 @@ import pytest
 
 from custom_components.parcels.ai.prompt import link_entries
 from custom_components.parcels.const import MailKind
+from custom_components.parcels.models import merchant_display
+from custom_components.parcels.parsers import senders
 from custom_components.parcels.parsers.base import (
     Link,
     MailMessage,
@@ -21,6 +23,7 @@ from .test_carriers_common import (
     Case,
     Loader,
     VerdictFor,
+    _message,
     check_case,
     check_negative,
     eta,
@@ -303,3 +306,82 @@ def test_paack_reads_shop_label(text: str, merchant: str | None) -> None:
     )
     assert result is not None
     assert result.merchant == merchant
+
+
+@pytest.mark.parametrize(
+    ("sender", "line", "shop"),
+    [
+        (
+            "notificaciones@correosexpress.com",
+            "De: TIENDA EJEMPLO S.L.",
+            "TIENDA EJEMPLO",
+        ),
+        (
+            "notificacoes@correosexpress.pt",
+            "Remetente: LOJA EXEMPLO, LDA",
+            "LOJA EXEMPLO",
+        ),
+        (
+            "notificaciones@correosexpress.com",
+            "De: AMAZON EU SARL SUCURSAL EN ESPAÑA",
+            "Amazon",
+        ),
+    ],
+    ids=["es-de", "pt-remetente", "amazon"],
+)
+def test_correos_express_names_the_sender(sender: str, line: str, shop: str) -> None:
+    """Correos Express names the shop on its sender line, without the legal
+    form, and its Portuguese domain is the carrier's, never a shop (#42)."""
+    message = _message(
+        "Hola,\nTu envío 3230009955071001 está en reparto y lo recibirás hoy, "
+        f"entre las 10:00 y las 14:00.\n{line}\nReferencia: 4521\n",
+        "Tu envío está en reparto",
+        sender=sender,
+        sender_name="Correos Express",
+    )
+    domain = sender.rpartition("@")[2]
+    assert senders.lookup(domain) is not None
+    verdict = SenderVerdict(domain=domain, authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "correos_express")
+    assert result is not None
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert merchant_display(result.merchant) == shop
+
+
+@pytest.mark.parametrize(
+    ("lines", "shop"),
+    [
+        ("De:\nCALLE EJEMPLO 1\n28001 MADRID", None),
+        ("De: Alex Exemplo <alex@example.com>", None),
+        ("De: CALLE EJEMPLO 1, 28001 MADRID", None),
+        ("Remitente:\nCALLE EJEMPLO 1\n28001 MADRID", None),
+        (
+            "Remitente: TIENDA EJEMPLO S.L.\nCALLE INDUSTRIA 5\n28001 MADRID",
+            "TIENDA EJEMPLO",
+        ),
+        ("Remitente: Tienda Ejemplo <ventas@tienda-ejemplo.example>", "Tienda Ejemplo"),
+    ],
+    ids=[
+        "empty-de",
+        "forwarded-de",
+        "street-de",
+        "street-remitente",
+        "remitente-address-after",
+        "remitente-shop-address",
+    ],
+)
+def test_correos_express_sender_is_only_a_shop(lines: str, shop: str | None) -> None:
+    """The sender line names a shop only: never an e-mail address, a street,
+    nor the lines after an empty "De:" (#42 round 1)."""
+    message = _message(
+        "Hola,\nTu envío 3230009955071001 está en reparto y lo recibirás hoy.\n"
+        f"{lines}\n",
+        "Tu envío está en reparto",
+        sender="notificaciones@correosexpress.com",
+        sender_name="Correos Express",
+    )
+    verdict = SenderVerdict(domain="correosexpress.com", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "correos_express")
+    assert result is not None
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert merchant_display(result.merchant) == shop

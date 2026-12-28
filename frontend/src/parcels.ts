@@ -1,3 +1,4 @@
+import { carrierFamily } from "./carriers.ts";
 import { compareYmd, diffDays, isYmd, localDateOf, parseInstant } from "./dates.ts";
 import { carrierLabel } from "./labels.ts";
 import { isActiveStatus } from "./status.ts";
@@ -125,6 +126,11 @@ function daysOf(parcel: Parcel, timeZone: string): { start: string; end: string 
   return day ? { start: day, end: day } : null;
 }
 
+/** Whether merging two parcels makes the one that isn't private private (#38). */
+export function makesPrivate(a: Pick<Parcel, "private">, b: Pick<Parcel, "private">): boolean {
+  return a.private !== b.private;
+}
+
 /**
  * Whether one of the two was delivered on a day before the other was
  * shipped (or ordered), so it can't have held it.
@@ -188,12 +194,37 @@ function isOlder(parcel: Parcel, { today, timeZone }: DayContext): boolean {
   return day !== null && diffDays(day, today) > RECENT_DAYS;
 }
 
+function numberKey(value: string | null): string {
+  return (value ?? "").replace(/[^0-9a-z]/gi, "").toUpperCase();
+}
+
+/**
+ * Whether two parcels look like two packages, so merging them is likely a
+ * mistake (#45): both have tracking numbers and they differ; one has its
+ * own tracking number and their carriers are of other networks; or both
+ * were delivered, on other days.
+ */
+export function packagesConflict(parcel: Parcel, other: Parcel, timeZone: string): boolean {
+  const own = numberKey(parcel.tracking_number);
+  const theirs = numberKey(other.tracking_number);
+  if (own && theirs && own !== theirs) {
+    return true;
+  }
+  const families = [carrierFamily(parcel.carrier), carrierFamily(other.carrier)];
+  if ((own || theirs) && families[0] && families[1] && families[0] !== families[1]) {
+    return true;
+  }
+  const days = [deliveredDay(parcel, timeZone), deliveredDay(other, timeZone)];
+  return days[0] !== null && days[1] !== null && days[0] !== days[1];
+}
+
 /**
  * The parcels the given one can be merged with: every other parcel the viewer
  * may see. Ones delivered before the other was shipped go behind "Show older".
- * The ones in `ruledOut` (Amazon's tracking has them delivered at another
- * time, or points to another package) keep their order but come last in each
- * list.
+ * Ones that look like another package (see `packagesConflict`) are never
+ * likely: they come after the others, and the ones in `ruledOut` (Amazon's
+ * tracking has them delivered at another time, or points to another
+ * package) come last in each list.
  */
 export function rankMergeCandidates(
   parcels: readonly Parcel[],
@@ -213,7 +244,9 @@ export function rankMergeCandidates(
   }
   likely.sort(compareLikelihood(parcel, context));
   older.sort(newestFirst);
-  const last = (a: Parcel, b: Parcel): number => Number(ruledOut.has(a.id)) - Number(ruledOut.has(b.id));
+  const weight = (candidate: Parcel): number =>
+    ruledOut.has(candidate.id) ? 2 : packagesConflict(parcel, candidate, context.timeZone) ? 1 : 0;
+  const last = (a: Parcel, b: Parcel): number => weight(a) - weight(b);
   return { likely: likely.sort(last), older: older.sort(last) };
 }
 
@@ -372,14 +405,34 @@ export function possibleHint(matches: readonly PossibleMatch[]): string {
   if (matches.length && matches.every((match) => match.reason === "same_order")) {
     return many ? STRINGS.possibleHintSameOrderMany : STRINGS.possibleHintSameOrderOne;
   }
+  // An order was merged into the box: others may have come in it too.
+  if (matches.length && matches.every((match) => match.reason === "box_more")) {
+    return delivery ? STRINGS.possibleHintBoxMore : STRINGS.possibleHintBoxMoreOrder;
+  }
   if (delivery) {
     return many ? STRINGS.possibleHintDeliveryMany : STRINGS.possibleHintDeliveryOne;
   }
   return many ? STRINGS.possibleHintOrderMany : STRINGS.possibleHintOrderOne;
 }
 
+/** Whether a suggestion asks which orders a carrier's box holds (#45). */
+export function boxQuestion(suggestion: Pick<MergeSuggestion, "reason">): boolean {
+  return suggestion.reason === "same_merchant_day" || suggestion.reason === "box_more";
+}
+
+/**
+ * Whether a group of possible matches is the rest of a box's question, seen
+ * from the box: Done keeps them all apart (#45).
+ */
+export function boxDone(matches: readonly PossibleMatch[]): boolean {
+  return (
+    matches.length > 0 &&
+    matches.every((match) => match.reason === "box_more" && match.candidateId === match.parcel.id)
+  );
+}
+
 /** The reasons with a hint of their own; the others share the carrier's hint. */
-const OWN_HINT = new Set(["same_reference", "amazon_tracking", "same_order"]);
+const OWN_HINT = new Set(["same_reference", "amazon_tracking", "same_order", "box_more"]);
 
 export interface PossibleGroup {
   hint: string;

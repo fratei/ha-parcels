@@ -58,11 +58,13 @@ from custom_components.parcels.dedup import (
     merge_parcels,
     repair_store,
     unarchive_parcel,
+    undo_auto_merge,
     undo_delivery,
     update_parcel,
 )
 from custom_components.parcels.engine import AddedParcel, add_by_hand
 from custom_components.parcels.models import (
+    AutoMerge,
     Origin,
     Parcel,
     ParcelEvent,
@@ -4055,6 +4057,152 @@ async def test_parcel_app_names_go_with_item_names(
         (tag_of(same), f"Expected today{SEP}GLS"),
         (tag_of(gift), f"Expected today{SEP}DPD"),
     ]
+
+
+async def test_a_box_carrying_several_orders_shows_them(env: Env) -> None:
+    """A package carrying several orders shows them all, not the last one
+    joined, with item names on (#48)."""
+    phone = env.phone("Alex iPhone", ALEX)
+    env.hub(**{CONF_ITEM_NAMES: True, CONF_COLLAPSE_THRESHOLD: 9})
+    box = env.parcel(eta=on(), carrier="correos_express", name="Caderno A5")
+    for index, name in enumerate(("Cabo USB-C 2 m", "Capa", "Caderno A5"), 1):
+        origin = Origin(
+            id=f"carried-{index}",
+            source=Source.PARCELAPP,
+            time=dt_util.utcnow(),
+            order_numbers=(f"40{index}-1234567-1234567",),
+            amazon_shipment_id=f"Sh{index}pment0",
+            name=name,
+        )
+        box.origins[origin.id] = origin
+    box.touch(dt_util.utcnow())
+    await env.start()
+    await env.goto(at(8))
+    assert summary(phone.take()) == [
+        (
+            tag_of(box),
+            f"Expected today{SEP}Correos Express{SEP}3 orders: Cabo USB-C 2 m; Capa; +1",
+        )
+    ]
+
+
+async def test_orders_an_undo_took_out_of_a_box_were_told_with_it(env: Env) -> None:
+    """Undo on the delivery day takes a box's orders out of it. Devices were
+    told of them as part of the box: none starts an activity, alerts, or
+    pushes the day into the shared activity, until it has news of its own
+    (#38 round 2)."""
+    phone = env.phone("Alex iPhone", ALEX)
+    box = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant=None, carrier="correos_express")
+    now = dt_util.utcnow()
+    for index in range(1, 4):
+        tracking = Origin(
+            id=f"order-{index}",
+            source=Source.PARCELAPP,
+            time=now,
+            order_numbers=(f"40{index}-1234567-1234567",),
+            amazon_shipment_id=f"Sh{index}pment0",
+        )
+        box.origins[tracking.id] = tracking
+        box.events.append(
+            ParcelEvent(
+                time=now,
+                source=Source.PARCELAPP,
+                origin=tracking.id,
+                status=S.IN_TRANSIT,
+                eta=on(),
+            )
+        )
+    box.auto_merged = AutoMerge(
+        origin="order-1",
+        at=now,
+        reason="amazon_tracking",
+        origins=("order-2", "order-3"),
+        groups=(("order-1",), ("order-2",), ("order-3",)),
+    )
+    box.touch(now)
+    await env.start()
+    await env.goto(at(8))
+    assert [payload["data"]["tag"] for payload in phone.take()] == [tag_of(box)]
+
+    await env.goto(at(11))
+    assert undo_auto_merge(env.host.data, box.id, dt_util.utcnow()) is not None
+    orders = [parcel for parcel in env.host.data.parcels.values() if parcel is not box]
+    assert len(orders) == 3
+    env.changed()
+    await env.settle()
+    assert all(
+        payload["data"]["tag"] == tag_of(box) and payload["data"].get("silent")
+        for payload in phone.take()
+    )
+
+    await env.goto(at(11, 30))
+    env.change(orders[0], S.OUT_FOR_DELIVERY)
+    await env.settle()
+    started = phone.take()
+    assert [payload["data"]["tag"] for payload in started] == [tag_of(orders[0])]
+    assert not started[0]["data"].get("silent")
+
+
+async def test_date_an_undo_gives_back_is_no_news(env: Env) -> None:
+    """A box's e-mail gave a time window, so its orders have no date of
+    their own. After an Undo the Parcel app gives each its date back: that
+    isn't news, as devices were told of them with the box (#38 round 3)."""
+    phone = env.phone("Alex iPhone", ALEX)
+    box = env.parcel(
+        S.OUT_FOR_DELIVERY, window(10, 13), merchant=None, carrier="correos_express"
+    )
+    now = dt_util.utcnow()
+    for index in range(1, 4):
+        tracking = Origin(
+            id=f"order-{index}",
+            source=Source.PARCELAPP,
+            time=now,
+            order_numbers=(f"40{index}-1234567-1234567",),
+            amazon_shipment_id=f"Sh{index}pment0",
+        )
+        box.origins[tracking.id] = tracking
+        box.events.append(
+            ParcelEvent(
+                time=now,
+                source=Source.PARCELAPP,
+                origin=tracking.id,
+                status=S.IN_TRANSIT,
+            )
+        )
+    box.auto_merged = AutoMerge(
+        origin="order-1",
+        at=now,
+        reason="amazon_tracking",
+        origins=("order-2", "order-3"),
+        groups=(("order-1",), ("order-2",), ("order-3",)),
+    )
+    box.touch(now)
+    await env.start()
+    await env.goto(at(8))
+    assert [payload["data"]["tag"] for payload in phone.take()] == [tag_of(box)]
+
+    await env.goto(at(11))
+    assert undo_auto_merge(env.host.data, box.id, dt_util.utcnow()) is not None
+    orders = [parcel for parcel in env.host.data.parcels.values() if parcel is not box]
+    assert all(order.state.eta is None for order in orders)
+    env.changed()
+    await env.settle()
+    phone.take()
+
+    await env.goto(at(11, 5))
+    now = dt_util.utcnow()
+    for order in orders:
+        [oid] = order.origins
+        order.events.append(
+            ParcelEvent(time=now, source=Source.PARCELAPP, origin=oid, eta=on())
+        )
+        order.touch(now)
+    env.changed()
+    await env.settle()
+    assert all(
+        payload["data"]["tag"] == tag_of(box) and payload["data"].get("silent")
+        for payload in phone.take()
+    )
 
 
 async def test_switches(env: Env, hass: HomeAssistant) -> None:

@@ -100,6 +100,8 @@ from .return_window import add_return_window
 _LOGGER = logging.getLogger(__name__)
 
 NOTE_KNOWN_SENDER_UNPARSED = "known_sender_unparsed"
+# A shop's "your order is complete", read as shipped (see generic).
+NOTE_ORDER_COMPLETED = generic.NOTE_ORDER_COMPLETED
 # A reading held for Needs review, which the local AI isn't asked about: a
 # survey's, a carrier's receipt whose subject also gives a status, a
 # carrier's e-mail that gainsays itself (NOTE_KINDS_DIFFER), or a payment
@@ -393,12 +395,14 @@ def _shopify_signed(message: MailMessage, verdict: SenderVerdict) -> bool:
 
 
 def _shopify_marked(message: MailMessage, verdict: SenderVerdict) -> bool:
-    """Return True for weak signs that the e-mail came through Shopify."""
+    """Return True for weak signs that the e-mail came through Shopify, or
+    uses its shipping templates through another service (#39 round 1)."""
     return (
         verdict.shopify
         or message.sender.lower() == _SHOPIFY_MAILER
         or any(name.lower().startswith("x-shopify-") for name in message.headers)
         or any(_SHOPIFY_LINK_RE.match(link.url) for link in message.links)
+        or shopify.template_marked(message)
     )
 
 

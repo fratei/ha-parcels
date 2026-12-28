@@ -5888,6 +5888,125 @@ def test_gls_portugal_s_countdown_with_its_day() -> None:
     )
 
 
+_GLS_PLANNED = "Planeamos entregá-lo a 18/12/2026 na seguinte morada :"
+_GLS_HOURS = "De 09:00:00 a 12:30:00 y de 14:00:00 a 18:00:00"
+
+
+def _gls_countdown(planned: str = _GLS_PLANNED) -> list[str]:
+    """GLS Portugal's countdown as it comes, with made-up names and
+    addresses: the day GLS plans, the address, then nearby Parcel Shops,
+    some with their opening hours."""
+    lines = [
+        "Olá Alex Exemplo!",
+        "Já temos o seu pedido 123456789011 de Loja Exemplo com o N.º de "
+        "seguimento GLS 1234567890.",
+        planned,
+        "Alex Exemplo",
+        "Rua do Exemplo 1",
+        "1000-100 Lisboa",
+        "Se não vai estar em casa ou prefere uma entrega mais sustentável, "
+        "facilitamos-lhe a vida.",
+        "Selecione o seu ponto de recolha GLS Parcel Shop.",
+    ]
+    for shop, hours in (
+        ("Papelaria Exemplo", _GLS_HOURS),
+        ("Tabacaria Modelo", "De 10:00:00 a 13:00:00 y de 15:00:00 a 19:30:00"),
+        ("Drogaria Teste", None),
+        ("Mercearia Exemplo", "De 08:30:00 a 20:00:00"),
+    ):
+        lines += [shop, "0,4 km", "Rua Modelo 2", "1000-200 Lisboa"]
+        lines += [hours] if hours else []
+        lines += ["Ver no mapa", "Selecionar"]
+    return [
+        *lines,
+        "Preferências do seu envio",
+        "Siga o seu envio ou escolha uma entrega alternativa clicando no link a "
+        "seguir:",
+    ]
+
+
+def _gls_countdown_result(text: str):
+    subject = COUNTDOWN.format(n="123456789011").replace(
+        "Exemplostore.com", "Loja Exemplo"
+    )
+    return _gls(subject, text)
+
+
+@pytest.mark.parametrize("html", [False, True], ids=["text", "html"])
+def test_gls_portugal_s_countdown_gives_the_day_gls_plans(html: bool) -> None:
+    """ "Planeamos entregá-lo a 18/12/2026 na seguinte morada" is the day GLS
+    plans, alone: the times the e-mail lists are its Parcel Shops' opening
+    hours, never a delivery window. The numbers keep their roles: the
+    10-digit number is the tracking number, the "pedido" the shop's order.
+    """
+    lines = _gls_countdown()
+    text = "\n".join(lines)
+    if html:
+        cells = "".join(f"<tr><td>{line}</td></tr>" for line in lines)
+        bold = cells.replace("18/12/2026", "<b>18/12/2026</b>")
+        text = html_to_text(f"<table>{bold}</table>")[0]
+    result = _gls_countdown_result(text)
+    assert result is not None
+    assert (result.kind, result.merchant, result.order_numbers) == (
+        MailKind.IN_TRANSIT,
+        "Loja Exemplo",
+        ("123456789011",),
+    )
+    [shipment] = result.shipments
+    assert (shipment.carrier, shipment.tracking_number) == ("gls", "1234567890")
+    assert shipment.eta == Eta(date(2026, 12, 18), date(2026, 12, 18))
+
+
+@pytest.mark.parametrize(
+    "planned",
+    [
+        "Planeamos entregá-la a 18/12/2026 na seguinte morada :",
+        "Planeamos entregar-lhe a 18/12/2026 na seguinte morada :",
+        "Planeamos entregar o seu envio a 18/12/2026 na seguinte morada :",
+        "Prevemos entregá-lo a 18/12/2026 na seguinte morada :",
+        "Planeamos entregá-lo a 18 / 12 / 2026 na seguinte morada :",
+        "Planeamos entregá-lo a\n18/12/2026\nna seguinte morada :",
+    ],
+)
+def test_gls_portugal_s_planned_day_in_other_words(planned: str) -> None:
+    """The template's other likely words give the day too, and so does a
+    day with spaced slashes or on a line of its own."""
+    result = _gls_countdown_result("\n".join(_gls_countdown(planned)))
+    assert result is not None
+    [shipment] = result.shipments
+    assert shipment.eta == Eta(date(2026, 12, 18), date(2026, 12, 18))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{_GLS_PLANNED}\n{_GLS_HOURS}",
+        f"{_GLS_PLANNED} {_GLS_HOURS}",
+        " ".join(_gls_countdown()),
+    ],
+    ids=["next-line", "same-line", "one-line"],
+)
+def test_gls_parcel_shop_hours_are_no_delivery_window(text: str) -> None:
+    """A Parcel Shop's opening hours never give the delivery a time window,
+    wherever they stand."""
+    result = _gls_countdown_result(text)
+    assert result is not None
+    [shipment] = result.shipments
+    assert shipment.eta == Eta(date(2026, 12, 18), date(2026, 12, 18))
+
+
+def test_gls_portugal_s_planned_day_gone_gives_none() -> None:
+    """A countdown that comes after the day GLS planned gives no day, and no
+    other date of the e-mail takes its place."""
+    result = _gls_countdown_result(
+        "\n".join(_gls_countdown(_GLS_PLANNED.replace("18/12", "09/12")))
+        + "\nData de entrega prevista: 14/12/2026"
+    )
+    assert result is not None
+    [shipment] = result.shipments
+    assert shipment.eta is None
+
+
 @pytest.mark.parametrize(
     ("sender", "subject", "text"),
     [
@@ -5935,6 +6054,123 @@ def test_gls_portugal_s_delivered_notice() -> None:
     assert (shipment.carrier, shipment.tracking_number) == ("gls", "1234567890")
     # Without that label, 10 digits are no GLS number.
     assert _gls("O seu envio", "Olá Alex,\n\nO seu envio 1234567890 segue.") is None
+
+
+@pytest.mark.parametrize(
+    ("order", "local"),
+    [
+        # A 12-digit number with GLS's check digit; a 10-digit one with DHL
+        # Express's.
+        ("123456789011", "1234567891"),
+        ("123456789012", "1234567890"),
+        ("12345678901", "1234567890"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("shop", "merchant"),
+    [("da Loja Exemplo", "Loja Exemplo"), ("da GLS PLT INTERNAC.", None)],
+    ids=["shop", "gls abroad"],
+)
+def test_gls_portugal_s_out_for_delivery_notice(
+    order: str, local: str, shop: str, merchant: str | None
+) -> None:
+    """The number after "número de seguimento GLS" is the tracking number; the
+    "encomenda" before it the order, the number the shop and GLS abroad know
+    the parcel by; GLS abroad names no shop (#37)."""
+    result = _gls(
+        "Encomenda em distribuição!",
+        f"Olá, Alex Exemplo!\nA sua encomenda {order} {shop}, com o número de "
+        f"seguimento GLS {local}, já está em distribuição.\nA que horas chega a "
+        "minha encomenda?",
+    )
+    assert result is not None
+    assert (result.kind, result.merchant, result.order_numbers) == (
+        MailKind.OUT_FOR_DELIVERY,
+        merchant,
+        (order,),
+    )
+    [shipment] = result.shipments
+    assert (shipment.carrier, shipment.tracking_number) == ("gls", local)
+
+
+@pytest.mark.parametrize(
+    ("subject", "text"),
+    [
+        (
+            "Envio entregue. Até breve!",
+            "O seu pedido {order} de Loja Exemplo com o N.º de seguimento GLS "
+            "{local} , já foi entregue.\nHora de entrega: 18/12/2026 14:10.",
+        ),
+        (
+            "Que comece a contagem decrescente!",
+            "Já temos o seu pedido {order} de Loja Exemplo com o nº de seguimento "
+            "GLS {local}.",
+        ),
+        (
+            "Encomenda em distribuição!",
+            "A sua encomenda {order} da Exemplo e Filhos, Lda.\ncom o número de "
+            "seguimento GLS {local}, já está em distribuição.",
+        ),
+    ],
+    ids=["delivered", "countdown", "shop-with-dots"],
+)
+def test_gls_portugal_s_order_is_never_a_second_tracking_number(
+    subject: str, text: str
+) -> None:
+    """A "pedido" with GLS's check digit is still the order beside the
+    number of "N.º de seguimento GLS": one shipment (#37)."""
+    result = _gls(subject, text.format(order="123456789011", local="1234567890"))
+    assert result is not None
+    assert result.order_numbers == ("123456789011",)
+    assert [s.tracking_number for s in result.shipments] == ["1234567890"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "order"),
+    [
+        (
+            "Número de seguimento GLS: 1234567890\nEncomenda: 123456789011",
+            "123456789011",
+        ),
+        ("Encomenda: 123456789011\nN.º de seguimento GLS: 1234567890", "123456789011"),
+        ("Pedido: 12345678901\nNúmero de seguimento GLS: 1234567890", "12345678901"),
+        ("Número de seguimento GLS 1234567890\nEncomenda 123456789011", "123456789011"),
+        ("Encomenda 123456789011\nN.º de seguimento GLS 1234567890", "123456789011"),
+    ],
+    ids=[
+        "tracking-first",
+        "order-first",
+        "pedido",
+        "no-colons",
+        "no-colons-order-first",
+    ],
+)
+def test_gls_portugal_s_labelled_order_is_never_a_second_tracking_number(
+    fields: str, order: str
+) -> None:
+    """With the tracking number's field, the "Encomenda:" or "Pedido:" field's
+    11 or 12 digits are the order: one shipment (#37 round 1)."""
+    result = _gls(
+        "Encomenda em distribuição!",
+        f"Olá Alex,\n{fields}\nA sua encomenda já está em distribuição.",
+    )
+    assert result is not None
+    assert result.kind is MailKind.OUT_FOR_DELIVERY
+    assert result.order_numbers == (order,)
+    assert [s.tracking_number for s in result.shipments] == ["1234567890"]
+
+
+def test_gls_portugal_s_countdown_keeps_its_number_beside_a_track_id() -> None:
+    """Without "N.º de seguimento GLS", the countdown's number is the
+    tracking number, also when GLS's Track ID is given too."""
+    subject = (
+        "Que comece a contagem decrescente! Temos o seu envio 123456789011 de "
+        "Loja Exemplo para entregar nos próximos dias."
+    )
+    result = _gls(subject, f"{subject}\n\nTrack ID: Z8K4M2Q9\nRemetente: Loja Exemplo")
+    assert result is not None
+    assert result.order_numbers == ()
+    assert result.shipments[0].tracking_number == "123456789011"
 
 
 _GLS_DELIVERED = (

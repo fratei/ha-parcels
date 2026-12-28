@@ -12,7 +12,7 @@ import itertools
 
 import pytest
 
-from custom_components.parcels.const import MailKind
+from custom_components.parcels.const import MailKind, ParcelStatus
 from custom_components.parcels.dedup import (
     AI_ORDER_REPAIR_KEY,
     NUMBER_REPAIR_KEY,
@@ -178,8 +178,13 @@ def test_the_repair_joins_old_pairs_once() -> None:
         {"carrier": "dpd"},
         # The shop's own reference, not the number.
         {"orders": (), "reference": "EX-2002"},
-        # Another tracking number of its own.
-        {"orders": (GLS_NUMBER,), "number": OTHER_GLS_NUMBER},
+        # Another tracking number of its own, in a shop's e-mail: a carrier's
+        # own e-mail naming the parcel by both numbers joins (#37).
+        {
+            "orders": (GLS_NUMBER,),
+            "number": OTHER_GLS_NUMBER,
+            "label": "exemplostore.com",
+        },
         # Another order besides.
         {"orders": (GLS_NUMBER, "EX-3003"), "merchant": "Exemplo Store"},
     ],
@@ -679,3 +684,218 @@ def test_the_repair_fixes_an_answer_waiting_in_needs_review() -> None:
         (SHOP_ORDER,),
     )
     assert data.engine[AI_ORDER_REPAIR_KEY] == {"parcels": 0, "answers": 1, "joined": 0}
+
+
+# -- A carrier's own e-mail naming the parcel by two numbers (#37) ---------------
+
+# GLS Portugal's number for the parcel, after "N.º de seguimento GLS"; its
+# "pedido" is the number the shop and GLS abroad know it by.
+GLS_LOCAL = "1234567890"
+OTHER_GLS_LOCAL = "1098765432"
+
+
+def gls_notice(
+    name: str = "gls",
+    *,
+    hours: float = 72,
+    local: str = GLS_LOCAL,
+    order: str = GLS_NUMBER,
+    kind: MailKind = MailKind.IN_TRANSIT,
+    **kwargs: object,
+) -> Contribution:
+    """GLS Portugal's own notice, as the parser reads it: its tracking
+    number, and the parcel's other number as its "pedido"."""
+    values: dict[str, object] = {
+        "kind": kind,
+        "carrier": "gls",
+        "number": local,
+        "merchant": "Exemplostore.com",
+        "orders": (order,),
+        "eta": TOMORROW,
+        "label": "gls-portugal.com",
+    }
+    values.update(kwargs)
+    return contribution(f"msg:{name}#0", time=at(hours=hours), **values)  # type: ignore[arg-type]
+
+
+def shop_package(name: str, number: str, hours: float) -> Contribution:
+    """A shop's e-mail giving GLS's number of one of its packages."""
+    return contribution(
+        f"msg:{name}#0",
+        time=at(hours=hours),
+        carrier="gls",
+        number=number,
+        merchant="Exemplo Store",
+        orders=(SHOP_ORDER,),
+        label="exemplostore.com",
+    )
+
+
+def one_gls_parcel(data: ParcelsData) -> None:
+    """Assert one parcel, not a guess, showing GLS Portugal's number and
+    still found by the other, its order."""
+    ((_, parcel),) = data.parcels.items()
+    assert parcel.auto_merged is None
+    state = parcel.state
+    assert (state.tracking_number, state.carrier) == (GLS_LOCAL, "gls")
+    assert GLS_NUMBER in state.order_numbers
+
+
+@pytest.mark.parametrize("shop_first", [True, False])
+def test_gls_s_own_notice_joins_the_shop_s_parcel(shop_first: bool) -> None:
+    """The shop gives GLS's number as the tracking number; GLS's own notice
+    gives its Portuguese number and that one as its "pedido": one parcel in
+    either order of arrival, as by a key (#37)."""
+    data = ParcelsData()
+    items = (
+        (shop_shipped(), gls_notice())
+        if shop_first
+        else (gls_notice(hours=0), shop_shipped(time=at(hours=1)))
+    )
+    first = apply_contribution(data, items[0], items[0].origin.time).parcel_id
+
+    applied = apply_contribution(data, items[1], items[1].origin.time)
+
+    assert applied.parcel_id == first
+    assert applied.auto_merged is None
+    one_gls_parcel(data)
+    assert not reconcile(data, at(hours=73)).suggestions
+
+
+def test_gls_s_notices_by_either_number_make_one_parcel() -> None:
+    """A countdown known only by its subject's number, then the notices with
+    both numbers: one parcel, delivered (#37)."""
+    data = ParcelsData()
+    for item in (
+        gls_notice("countdown", hours=0, number=GLS_NUMBER, orders=()),
+        gls_notice("ofd", hours=20, kind=MailKind.OUT_FOR_DELIVERY),
+        gls_notice("delivered", hours=24, kind=MailKind.DELIVERED, eta=None),
+    ):
+        apply_contribution(data, item, item.origin.time)
+        reconcile(data, item.origin.time)
+
+    one_gls_parcel(data)
+    (parcel,) = data.parcels.values()
+    assert parcel.state.status is ParcelStatus.DELIVERED
+
+
+@pytest.mark.parametrize("misread_first", [True, False])
+def test_reconcile_joins_the_notice_0_7_1_misread(misread_first: bool) -> None:
+    """0.7.1 took the out-for-delivery notice's "encomenda" for its tracking
+    number: reconciling joins that parcel and the one with GLS's own number,
+    the younger into the older (#37)."""
+    data = ParcelsData()
+    misread = gls_notice(
+        "ofd", hours=20, kind=MailKind.OUT_FOR_DELIVERY, number=GLS_NUMBER, orders=()
+    )
+    countdown = gls_notice("countdown", hours=0)
+    items = (misread, countdown) if misread_first else (countdown, misread)
+    made = dict(zip(("first", "second"), made_apart(data, *items), strict=True))
+    older = made["second" if misread_first else "first"]
+    younger = made["first" if misread_first else "second"]
+
+    result = reconcile(data, at(hours=21))
+
+    assert result.removed == {younger}
+    assert list(data.parcels) == [older]
+    one_gls_parcel(data)
+    assert data.parcels[older].state.status is ParcelStatus.OUT_FOR_DELIVERY
+
+
+@pytest.mark.parametrize(
+    "order", list(itertools.permutations(("shop1", "shop2", "gls1", "gls2")))
+)
+def test_two_gls_parcels_of_one_shop_stay_two(order: tuple[str, ...]) -> None:
+    """Two packages of one order, each with its two numbers: two parcels, in
+    every order of arrival (#37)."""
+    items = {
+        "shop1": shop_package("shop1", GLS_NUMBER, 0),
+        "shop2": shop_package("shop2", OTHER_GLS_NUMBER, 1),
+        "gls1": gls_notice("gls1", hours=2),
+        "gls2": gls_notice(
+            "gls2", hours=3, local=OTHER_GLS_LOCAL, order=OTHER_GLS_NUMBER
+        ),
+    }
+    data = ParcelsData()
+    for name in order:
+        apply_contribution(data, items[name], at(hours=4))
+    reconcile(data, at(hours=5))
+
+    assert origin_sets(data) == {
+        frozenset({"msg:shop1#0", "msg:gls1#0"}),
+        frozenset({"msg:shop2#0", "msg:gls2#0"}),
+    }
+
+
+@pytest.mark.parametrize(
+    "shop",
+    [{"carrier": "dpd"}, {"number": OTHER_GLS_NUMBER}],
+    ids=["other carrier", "other number"],
+)
+def test_gls_s_notice_joins_no_other_parcel(shop: dict[str, object]) -> None:
+    """Another carrier's parcel with that number, or another GLS number,
+    stays apart, and isn't suggested (#37)."""
+    data = ParcelsData()
+    apply_contribution(data, shop_shipped(**shop), T0)
+    apply_contribution(data, gls_notice(), at(hours=72))
+
+    result = reconcile(data, at(hours=73))
+
+    assert len(data.parcels) == 2
+    assert not result.suggestions
+
+
+def test_a_shop_s_two_numbers_join_nothing() -> None:
+    """Only the carrier's own e-mail names one parcel by two numbers: a
+    shop's e-mail with another tracking number and the number as its order
+    stays apart (#37)."""
+    data = ParcelsData()
+    apply_contribution(data, shop_shipped(), T0)
+    apply_contribution(data, gls_notice(label="exemplostore.com"), at(hours=72))
+
+    reconcile(data, at(hours=73))
+
+    assert len(data.parcels) == 2
+
+
+def test_split_keeps_gls_s_numbers_apart() -> None:
+    """Split, they stay apart, also when GLS sends more news (#37)."""
+    data = ParcelsData()
+    shop = apply_contribution(data, shop_shipped(), T0).parcel_id
+    notice = gls_notice()
+    apply_contribution(data, notice, at(hours=72))
+    assert shop is not None
+
+    new = split_parcel(data, shop, [notice.origin.id], at(hours=73))
+    again = apply_contribution(data, gls_notice("gls2", hours=74), at(hours=74))
+    reconcile(data, at(hours=75))
+
+    assert set(data.parcels) == {shop, new.id}
+    assert again.parcel_id == new.id
+
+
+@pytest.mark.parametrize("private_first", [True, False])
+def test_a_private_parcel_joins_gls_s_notice_without_them(private_first: bool) -> None:
+    """Sam's private parcel has GLS's number; GLS's notice in Alex's mailbox
+    names it: one parcel, Sam's alone (#33, #37)."""
+    data = ParcelsData()
+    sams = contribution(
+        "msg:gift#0",
+        time=T0,
+        carrier="gls",
+        number=GLS_NUMBER,
+        merchant="Exemplo Store",
+        owner=SAM,
+        private=True,
+        label="exemplostore.com",
+    )
+    alexs = gls_notice("alexgls", hours=0 if not private_first else 72, owner=ALEX)
+    for item in (sams, alexs) if private_first else (alexs, sams):
+        apply_contribution(data, item, at(hours=72))
+
+    (parcel,) = data.parcels.values()
+    assert set(parcel.origins) == {"msg:gift#0", "msg:alexgls#0"}
+    assert parcel.private
+    assert parcel.state.owners == (SAM,)
+    assert parcel.state.tracking_number == GLS_LOCAL
+    assert not Viewer(is_admin=True, persons=frozenset({ALEX})).can_see(parcel)

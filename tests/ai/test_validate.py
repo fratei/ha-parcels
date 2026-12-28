@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from custom_components.parcels.ai.prompt import ANSWER_CAPS
+from custom_components.parcels.ai.prompt import ANSWER_CAPS, link_numbers
 from custom_components.parcels.ai.validate import (
     CONFIDENCE_HIGH,
     CONFIDENCE_LOW,
@@ -20,10 +20,12 @@ from custom_components.parcels.ai.validate import (
     NOTE_ITEM_IS_NUMBER,
     NOTE_ITEM_PLACEHOLDER,
     NOTE_ITEM_RECOMMENDED,
+    NOTE_ITEM_SIZE_OR_LABEL,
     NOTE_KIND_FROM_TEXT,
     NOTE_MERCHANT_FROM_SENDER,
     NOTE_MERCHANT_FROM_TEXT,
     NOTE_MERCHANT_IS_CARRIER,
+    NOTE_MERCHANT_WHOLE,
     NOTE_NOT_OUT_TODAY,
     NOTE_ORDER_FROM_TEXT,
     NOTE_ORDER_MOVED_TO_TRACKING,
@@ -1743,6 +1745,57 @@ def test_merchant_domain_becomes_the_shop_name(
     assert note in result.notes
 
 
+@pytest.mark.parametrize(
+    ("merchant", "sender_name", "text", "shop"),
+    [
+        (
+            "Exempl",
+            "Exemplo Clothing",
+            "A sua encomenda foi enviada.",
+            "Exemplo Clothing",
+        ),
+        (
+            "Exempl",
+            "",
+            "A Exemplo Clothing enviou a sua encomenda.",
+            "Exemplo",
+        ),
+        (
+            "Exemplo Cloth",
+            "",
+            "A Exemplo Clothing enviou a sua encomenda.",
+            "Exemplo Clothing",
+        ),
+    ],
+    ids=["sender-name", "text-word", "text-words"],
+)
+def test_a_shop_cut_mid_word_is_named_whole(
+    merchant: str, sender_name: str, text: str, shop: str
+) -> None:
+    """A shop cut in the middle of a word becomes the sender's name when that
+    holds it, else the whole words the e-mail writes (#41)."""
+    result = checked(
+        answer(kind="shipped", merchant=merchant), text, sender_name=sender_name
+    )
+    assert result.merchant == shop
+    assert NOTE_MERCHANT_WHOLE in result.notes
+
+
+@pytest.mark.parametrize(
+    ("merchant", "sender_name"),
+    [("Exemplo", "Exemplo Clothing"), ("Exemplo Clothing", "Notificações")],
+)
+def test_a_shop_written_as_whole_words_stays(merchant: str, sender_name: str) -> None:
+    """A shop the e-mail writes as whole words isn't changed (#41)."""
+    result = checked(
+        answer(kind="shipped", merchant=merchant),
+        "A Exemplo Clothing enviou a sua encomenda.",
+        sender_name=sender_name,
+    )
+    assert result.merchant == merchant
+    assert NOTE_MERCHANT_WHOLE not in result.notes
+
+
 def test_short_domain_name_is_not_read_from_text() -> None:
     """A line such as "AB" is too short to name the shop of ab.pt."""
     result = checked(
@@ -1883,6 +1936,52 @@ def test_recommended_items_are_dropped(heading: str) -> None:
     assert result.shipments[0].items == result.items
     assert result.notes == (NOTE_ITEM_RECOMMENDED,)
     assert result.confidence == CONFIDENCE_HIGH
+
+
+def test_sizes_and_labels_are_no_items() -> None:
+    """Sizes alone and the labels of a shop's item table aren't products (#41)."""
+    result = checked(
+        answer(
+            kind="shipped",
+            items=[
+                "Camisola de lã",
+                "S",
+                "XS",
+                "38",
+                "6-7 anos",
+                "TAMANHO: Azul-M",
+                "QUANTIDADE: 2",
+                "Size / Qty",
+            ],
+        )
+    )
+    assert result.items == ("Camisola de lã",)
+    assert NOTE_ITEM_SIZE_OR_LABEL in result.notes
+
+
+def test_amazons_shipment_id_is_no_tracking_number() -> None:
+    """The shipment ID in Amazon's links is never a tracking number: the model
+    doesn't see it as one, its answer giving it isn't kept, and it names the
+    shipment, as Amazon's parser reads it (#41)."""
+    tracker = (
+        "https://www.amazon.es/progress-tracker/package/ref=pt_track"
+        "?_encoding=UTF8&itemId=jkqlmnop&orderId=403-1234567-1234567"
+        "&shipmentId=D1M2K3004"
+    )
+    assert "D1M2K3004" not in link_numbers(tracker)
+    result = checked(
+        answer(
+            kind="shipped",
+            merchant="Amazon",
+            order_numbers=["403-1234567-1234567"],
+            tracking_numbers=["D1M2K3004"],
+        ),
+        "O vendedor enviou a sua encomenda 403-1234567-1234567.",
+        sender="confirmar-envio@amazon.es",
+        links=[tracker],
+    )
+    assert [s.tracking_number for s in result.shipments] == [None]
+    assert [s.amazon_shipment_id for s in result.shipments] == ["D1M2K3004"]
 
 
 def test_repeated_items_are_merged() -> None:

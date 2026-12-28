@@ -7,6 +7,8 @@ import {
   candidateLabel,
   candidateLines,
   numberTail,
+  packageLine,
+  splitOrdersName,
   chipMeta,
   chipPin,
   couldAlsoBe,
@@ -24,6 +26,7 @@ import {
 } from "../src/format.ts";
 import type { Placement } from "../src/placement.ts";
 import type { Concern, Estimate, Parcel } from "../src/types.ts";
+import { parcelAppName } from "../src/labels.ts";
 import { makeParcel } from "./helpers.ts";
 
 const GB: LocaleOptions = {
@@ -1078,5 +1081,60 @@ describe("estimated deliveries", () => {
       describeParcel(restricted, { locale: GB }),
       /estimated/,
     );
+  });
+});
+
+describe("packageLine", () => {
+  test("names a package by its carrier, its number's tail and its day (#45)", () => {
+    const dpd = makeParcel({
+      carrier: "dpd",
+      tracking_number: "05347220000212",
+      eta_start: "2026-07-15",
+      eta_end: "2026-07-15",
+    });
+    assert.equal(packageLine(dpd, GB, DAY), "DPD …00212, due tomorrow");
+    const later = { ...dpd, eta_start: "2026-07-21", eta_end: "2026-07-21" };
+    assert.equal(packageLine(later, GB, DAY), "DPD …00212, due Tue 21 Jul");
+    const ctt = makeParcel({
+      carrier: "ctt",
+      tracking_number: "RR123456721PT",
+      status: "delivered",
+      delivered_at: "2026-07-14T10:00:00Z",
+    });
+    assert.equal(packageLine(ctt, GB, DAY), "CTT …721PT, delivered today");
+    const order = makeParcel({ carrier: "dpd", order_numbers: ["171-0000001-0000012"] });
+    assert.equal(packageLine(order, GB, DAY), "DPD · Order …00012");
+  });
+
+  test("without a carrier, says only the number or the order (#45)", () => {
+    const number = makeParcel({ tracking_number: "XQ72740001" });
+    assert.equal(packageLine(number, GB, DAY), "…40001");
+    const order = makeParcel({ order_numbers: ["171-0000001-0000012"] });
+    assert.equal(packageLine(order, GB, DAY), "Order …00012");
+  });
+});
+
+describe("a box with several orders", () => {
+  test("is named by its orders, not as items nor by the Parcel app (#48)", () => {
+    const box = makeParcel({
+      merchant: "Amazon",
+      name: "3 orders: Cabo USB-C 2 m; Capa; +1",
+      carried_orders: 3,
+      items: ["Cabo USB-C 2 m", "Capa", "Pilhas AA"],
+    });
+    assert.equal(itemsSummary(box), "3 orders: Cabo USB-C 2 m; Capa; +1");
+    assert.equal(parcelAppName(box), null);
+    const one = makeParcel({ merchant: "Amazon", name: "Cabo USB-C 2 m", items: ["Cabo USB-C 2 m"] });
+    assert.equal(itemsSummary(one), "Cabo USB-C 2 m");
+    assert.equal(parcelAppName(one), "Cabo USB-C 2 m");
+  });
+
+  test("keeps the other orders' count apart, so a cut line still shows it (#48)", () => {
+    assert.deepEqual(splitOrdersName("3 orders: Escova de dentes, azul; Capa; +1"), [
+      "3 orders: Escova de dentes, azul; Capa;",
+      "+1",
+    ]);
+    assert.equal(splitOrdersName("2 orders: Cabo USB-C 2 m; Capa"), null);
+    assert.equal(splitOrdersName("12 orders"), null);
   });
 });

@@ -50,6 +50,26 @@ def test_parcel_code(
 
 
 @pytest.mark.parametrize(
+    ("number", "learned", "expected"),
+    [
+        ("RR123456785DE", {}, "dp"),
+        ("rr 123 456 785 de", {"dhl": "dhlde"}, "dp"),
+        ("RR123456786DE", {}, None),
+        ("RR123456785PT", {}, None),
+        ("JJD0001234567890", {}, None),
+        ("JJD0001234567890", {"dhl": "dhlde"}, "dhlde"),
+    ],
+    ids=["s10-de", "s10-de-learned", "check-digit", "s10-pt", "dhl", "dhl-learned"],
+)
+def test_parcel_code_of_deutsche_post_s_numbers(
+    number: str, learned: dict[str, str], expected: str | None
+) -> None:
+    """DHL's numbers that are Deutsche Post's, valid S10 numbers ending in DE,
+    go under "dp"; DHL's others stay as they were (#42)."""
+    assert parcel_code("dhl", "PT", learned, number) == expected
+
+
+@pytest.mark.parametrize(
     ("code", "expected"),
     [
         ("ctt", "ctt"),

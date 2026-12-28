@@ -13,6 +13,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_component import DATA_INSTANCES
@@ -33,6 +34,7 @@ from custom_components.parcels.const import (
     EVENT_PARCEL_ADDED,
     EVENT_STATUS_CHANGED,
     PERSISTENT_NOTIFICATION_ID,
+    REASON_ORDER_NEWS,
     REASON_UNKNOWN_FORMAT,
     SIGNAL_DATA_UPDATED,
     VERSION,
@@ -90,6 +92,7 @@ from .common import (
     async_setup_parcels,
     async_wait_for_mail,
     async_wait_reprocess,
+    load_message,
     patch_mail_clients,
 )
 from .factories import at, contribution
@@ -1122,8 +1125,9 @@ async def test_start_joins_an_old_delivery_to_the_package_open_then(
 
     The order's first package was already delivered when the shop's
     "delivered" e-mail, which names only the order, came: it's the second
-    package's. Reconciling looks at the last 30 days only; the repair looks
-    at every order, once, so a store 0.1.24 repaired keeps it apart.
+    package's, which it doesn't close (#39). Reconciling looks at the last 30
+    days only; the repair looks at every order, once, so a store 0.1.24
+    repaired keeps it apart.
     """
     now = datetime.fromisoformat(NOW)
     order, shop = "001234567890", "Loja Exemplo"
@@ -1197,46 +1201,31 @@ async def test_start_joins_an_old_delivery_to_the_package_open_then(
         assert apart not in parcels
         parcel = parcels[second]
         assert "msg:done#0" in parcel.origins
-        assert parcel.state.status is ParcelStatus.DELIVERED
-        assert not parcel.state.inferred
         assert parcel.auto_merged is not None
         assert parcel.auto_merged.reason == REASON_SAME_ORDER
     else:
         assert set(parcels) == {first, second, apart}
-        # Only three weeks without news say it was delivered.
-        assert parcels[second].state.inferred_reason == "quiet"
+    # Only three weeks without news say it was delivered.
+    assert parcels[second].state.inferred_reason == "quiet"
     assert fired == []
     assert engine.data.engine[REPAIR_KEY] == REPAIR_VERSION
 
 
 @pytest.mark.parametrize(
-    ("release", "events", "placed"),
-    [
-        (
-            None,
-            set(),
-            {"first": ParcelStatus.SHIPPED, "delivery": ParcelStatus.DELIVERED},
-        ),
-        # The delivery was told of before the restart: its parcel is new, and
-        # the package goes back, but the delivery isn't news again.
-        ({"version": VERSION}, {EVENT_STATUS_CHANGED, EVENT_PARCEL_ADDED}, {}),
-    ],
-    ids=["after-an-update", "same-release"],
+    "release", [None, {"version": VERSION}], ids=["after-an-update", "same-release"]
 )
 async def test_start_reconciles_quietly_once_after_an_update(
     hass: HomeAssistant,
     hass_storage: dict[str, Any],
     release: dict[str, Any] | None,
-    events: set[str],
-    placed: dict[str, ParcelStatus],
 ) -> None:
     """A new release reconciles once as it starts, before it tells statuses
     apart: what its rules change then fires no events, and devices hear of
     it quietly. The next start changes nothing.
 
-    0.1.27 put the shop's "delivered" e-mail, which names only the order, in
-    one of two packages on their way an hour ago. Now it gets a parcel of
-    its own, suggested for each package.
+    0.7.1 gave the shop's "delivered" e-mail, which names only the order, a
+    parcel of its own, suggested for each of the order's two packages on
+    their way. Now it's a note on one of them that closes neither (#39).
     """
     now = datetime.fromisoformat(NOW)
     order, shop = "001234567890", "Loja Exemplo"
@@ -1254,13 +1243,6 @@ async def test_start_reconciles_quietly_once_after_an_update(
             orders=[order],
         ),
         contribution(
-            "msg:done#0",
-            kind=MailKind.DELIVERED,
-            time=now - timedelta(hours=1),
-            merchant=shop,
-            orders=[order],
-        ),
-        contribution(
             "msg:two#0",
             time=now - timedelta(hours=4),
             carrier="ctt",
@@ -1269,10 +1251,24 @@ async def test_start_reconciles_quietly_once_after_an_update(
             orders=[order],
         ),
     ]
-    ids = [apply_contribution(data, mail, mail.origin.time).parcel_id for mail in mails]
-    first, second = ids[0], ids[2]
-    assert ids[1] == first
-    assert data.parcels[first].state.status is ParcelStatus.DELIVERED
+    first, second = (
+        apply_contribution(data, mail, mail.origin.time).parcel_id for mail in mails
+    )
+    alone = ParcelsData()
+    delivered = now - timedelta(hours=1)
+    apart = apply_contribution(
+        alone,
+        contribution(
+            "msg:done#0",
+            kind=MailKind.DELIVERED,
+            time=delivered,
+            merchant=shop,
+            orders=[order],
+        ),
+        delivered,
+    ).parcel_id
+    assert apart is not None
+    data.parcels[apart] = alone.parcels[apart]
     hass_storage["parcels"] = {
         "version": 1,
         "minor_version": 1,
@@ -1298,23 +1294,16 @@ async def test_start_reconciles_quietly_once_after_an_update(
         engine.placed_again()
 
         parcels = engine.data.parcels
-        delivery = next(p for p in parcels.values() if "msg:done#0" in p.origins)
-        assert delivery.id not in (first, second)
-        assert delivery.state.status is ParcelStatus.DELIVERED
+        assert set(parcels) == {first, second}
+        assert "msg:done#0" in parcels[first].origins | parcels[second].origins
         assert parcels[first].state.status is ParcelStatus.SHIPPED
         assert parcels[second].state.status is ParcelStatus.SHIPPED
-        assert {(s.parcel_id, s.candidates) for s in engine.suggestions} == {
-            (first, (delivery.id,)),
-            (second, (delivery.id,)),
-        }
-        assert set(fired) == events
+        assert not engine.suggestions
+        assert fired == []
         assert engine.data.engine[RELEASE_KEY]["version"] == VERSION
         assert engine.diagnostics()["release"]["version"] == VERSION
-        ids = {"first": first, "delivery": delivery.id}
-        expected = {ids[name]: status.value for name, status in placed.items()}
-        assert told == ([expected] if expected else [])
+        assert told == []
 
-        told.clear()
         engine = await _restart(hass, hub, upgrade=False)
         engine.placed_again()
         assert told == []
@@ -1428,11 +1417,10 @@ async def test_a_delivery_placed_again_is_told_once(hass: HomeAssistant) -> None
     """parcels_delivered fires once per delivery, however often Parcels
     places its e-mail again.
 
-    The shop's "delivered" e-mail, which names only the order, delivers its
-    only package on its way. The order's other package, read later, was on
-    its way too: the delivery gets a parcel of its own, and the first package
-    goes back. Automations hear of both, but not of the delivery again. The
-    other package's own delivery is news.
+    The shop's "delivered" e-mail, which names only the order, doesn't
+    deliver its package on its way (#39): it's a note on it. The order's
+    other package, read later, was on its way too. Its own delivery is news,
+    and the shop's note goes with it, told then.
     """
     add_hub(hass)
     engine = await async_setup_parcels(hass)
@@ -1444,8 +1432,7 @@ async def test_a_delivery_placed_again_is_told_once(hass: HomeAssistant) -> None
     assert _holder(engine, "msg:done#0").id == first
     _read(engine, "msg:two#0", 4, carrier="ctt", number="RR123456785PT")
     second = _holder(engine, "msg:two#0").id
-    delivery = _holder(engine, "msg:done#0").id
-    assert delivery not in (first, second)
+    assert _holder(engine, "msg:done#0").id == first
     _read(
         engine,
         "msg:arrived#0",
@@ -1459,28 +1446,24 @@ async def test_a_delivery_placed_again_is_told_once(hass: HomeAssistant) -> None
     await hass.async_block_till_done()
 
     assert _holder(engine, "msg:arrived#0").id == second
+    assert _holder(engine, "msg:done#0").id == second
     assert sorted(fired) == sorted(
         [
             (EVENT_PARCEL_ADDED, first, "shipped"),
-            (EVENT_STATUS_CHANGED, first, "delivered"),
-            (EVENT_DELIVERED, first, "delivered"),
-            (EVENT_STATUS_CHANGED, first, "shipped"),
             (EVENT_PARCEL_ADDED, second, "shipped"),
-            (EVENT_PARCEL_ADDED, delivery, "delivered"),
             (EVENT_STATUS_CHANGED, second, "delivered"),
             (EVENT_DELIVERED, second, "delivered"),
         ]
     )
 
 
-async def test_a_delivery_joined_and_taken_apart_is_told_once(
+async def test_a_delivery_read_before_its_package_is_told_once(
     hass: HomeAssistant,
 ) -> None:
     """The shop's delivery, read before the e-mail of the package on its way
-    when it was sent, gets a parcel of its own, then joins the package as a
-    guess. Undoing the guess takes it apart again. Each time the parcels'
-    statuses are news, but the delivery was only once.
-    """
+    when it was sent, gets a parcel of its own, delivered. Once that package
+    is read, the shop's delivery is a note on it that closes nothing (#39):
+    the package is news on its way, and the delivery isn't told again."""
     add_hub(hass)
     engine = await async_setup_parcels(hass)
     fired = _listen(hass)
@@ -1491,21 +1474,17 @@ async def test_a_delivery_joined_and_taken_apart_is_told_once(
     _read(engine, "msg:done#0", 3, MailKind.DELIVERED)
     alone = _holder(engine, "msg:done#0").id
     _read(engine, "msg:one#0", 5, carrier="ctt", number="RR482915732PT")
-    package = _holder(engine, "msg:one#0")
-    assert "msg:done#0" in package.origins
-    assert package.auto_merged is not None
-    engine.undo_merge(package.id)
     await hass.async_block_till_done()
 
-    delivery = _holder(engine, "msg:done#0")
+    package = _holder(engine, "msg:one#0")
+    assert "msg:done#0" in package.origins
     assert package.state.status is ParcelStatus.SHIPPED
+    assert alone not in engine.data.parcels
     assert fired == [
         (EVENT_PARCEL_ADDED, later, "shipped"),
         (EVENT_PARCEL_ADDED, alone, "delivered"),
         (EVENT_DELIVERED, alone, "delivered"),
-        (EVENT_PARCEL_ADDED, package.id, "delivered"),
-        (EVENT_STATUS_CHANGED, package.id, "shipped"),
-        (EVENT_PARCEL_ADDED, delivery.id, "delivered"),
+        (EVENT_PARCEL_ADDED, package.id, "shipped"),
     ]
 
 
@@ -1569,9 +1548,9 @@ async def test_a_delivery_taken_off_a_package_still_delivered_is_not_told_again(
 async def test_a_delivery_beside_two_packages_is_told_once(
     hass: HomeAssistant,
 ) -> None:
-    """The shop's delivery stays apart from the order's two packages on
-    their way when one of them goes out for delivery, and its news is told
-    once."""
+    """The shop's delivery is a note on one of the order's two packages on
+    their way that closes neither (#39), also when one of them goes out for
+    delivery: no delivery is told."""
     add_hub(hass)
     engine = await async_setup_parcels(hass)
     fired = _listen(hass)
@@ -1593,36 +1572,11 @@ async def test_a_delivery_beside_two_packages_is_told_once(
     await hass.async_block_till_done()
 
     package = _holder(engine, "msg:one#0")
-    delivery = _holder(engine, "msg:done#0")
+    other = _holder(engine, "msg:two#0")
     assert package.state.status is ParcelStatus.OUT_FOR_DELIVERY
-    assert delivery.id != package.id
-    assert _holder(engine, "msg:two#0").id not in (package.id, delivery.id)
-    assert [event for event in fired if event[0] == EVENT_DELIVERED] == [
-        (EVENT_DELIVERED, delivery.id, "delivered")
-    ]
-
-
-async def test_a_suggested_delivery_accepted_is_told_once(
-    hass: HomeAssistant,
-) -> None:
-    """Putting the shop's delivery with one of two packages tells that the
-    package was delivered, but not of the delivery again."""
-    add_hub(hass)
-    engine = await async_setup_parcels(hass)
-    _read(engine, "msg:one#0", 5, carrier="ctt", number="RR482915732PT")
-    _read(engine, "msg:two#0", 4, carrier="ctt", number="RR123456785PT")
-    _read(engine, "msg:done#0", 1, MailKind.DELIVERED)
-    second = _holder(engine, "msg:two#0").id
-    delivery = _holder(engine, "msg:done#0").id
-    assert delivery != second
-    suggestion = next(s for s in engine.suggestions if s.parcel_id == second)
-    fired = _listen(hass)
-
-    engine.accept_suggestion(suggestion.id, delivery)
-    await hass.async_block_till_done()
-
-    assert _holder(engine, "msg:done#0").id == second
-    assert fired == [(EVENT_STATUS_CHANGED, second, "delivered")]
+    assert other.state.status is ParcelStatus.SHIPPED
+    assert _holder(engine, "msg:done#0") in (package, other)
+    assert [event for event in fired if event[0] == EVENT_DELIVERED] == []
 
 
 async def test_marking_again_after_an_undo_is_news(hass: HomeAssistant) -> None:
@@ -1675,11 +1629,11 @@ async def _restart(
 async def test_a_delivery_told_of_nothing_is_news_for_its_package(
     hass: HomeAssistant, how: str
 ) -> None:
-    """The shop's delivery, which names only the order, first joins the
-    order's only package, delivered the day before: nothing is told. Once the
-    order's other package is read, the delivery moves to it, and that
-    package's delivery is news, whether Home Assistant restarted meanwhile or
-    not."""
+    """The shop's delivery, which names only the order, is a note on the
+    order's only package, delivered the day before: nothing is told. The
+    order's other package, read later, isn't closed by it (#39), and its
+    news of two days ago is told of no more than any, whether Home Assistant
+    restarted meanwhile or not."""
     hub = add_hub(hass)
     engine = await async_setup_parcels(hass)
     fired = _listen(hass)
@@ -1701,13 +1655,9 @@ async def test_a_delivery_told_of_nothing_is_news_for_its_package(
     await hass.async_block_till_done()
 
     second = _holder(engine, "msg:two#0")
-    assert _holder(engine, "msg:done#0") is second
-    assert second.auto_merged is not None
-    assert second.auto_merged.reason == REASON_SAME_ORDER
-    assert fired == [
-        (EVENT_PARCEL_ADDED, second.id, "delivered"),
-        (EVENT_DELIVERED, second.id, "delivered"),
-    ]
+    assert _holder(engine, "msg:done#0").id == first
+    assert second.state.status is ParcelStatus.SHIPPED
+    assert fired == []
 
 
 @pytest.mark.parametrize("how", ["read", "after-a-restart", "after-an-upgrade"])
@@ -1716,9 +1666,9 @@ async def test_a_delivery_told_with_another_is_news_for_its_package(
 ) -> None:
     """The order's only package, its delivery and the shop's delivery, which
     names only the order, are read in one mail check: automations hear the
-    package was delivered. Once the order's other package is read, the shop's
-    delivery moves to it. The first package stays delivered without it, so
-    the other package's delivery is news."""
+    package was delivered. The order's other package, read later, isn't
+    closed by the shop's delivery, which stays a note on the first (#39):
+    nothing more is told."""
     hub = add_hub(hass)
     engine = await async_setup_parcels(hass)
     fired = _listen(hass)
@@ -1742,25 +1692,25 @@ async def test_a_delivery_told_with_another_is_news_for_its_package(
     await hass.async_block_till_done()
 
     second = _holder(engine, "msg:two#0")
-    assert _holder(engine, "msg:done#0") is second
+    assert _holder(engine, "msg:done#0").id == first
     assert _holder(engine, "msg:one-done#0").id == first
-    assert fired[2:] == [
-        (EVENT_PARCEL_ADDED, second.id, "delivered"),
-        (EVENT_DELIVERED, second.id, "delivered"),
-    ]
+    assert second.state.status is ParcelStatus.SHIPPED
+    assert fired[2:] == []
 
 
 async def test_a_delivery_placed_again_after_an_upgrade_is_told_once(
     hass: HomeAssistant,
 ) -> None:
-    """After an upgrade from 0.1.29, a delivery told before isn't news when
-    Parcels places it again."""
+    """After an upgrade from 0.1.29, the shop's delivery naming only the
+    order is a note on its package on its way that closes nothing (#39), and
+    the order's other package, read later, is news on its own."""
     hub = add_hub(hass)
     engine = await async_setup_parcels(hass)
     _read(engine, "msg:one#0", 5, carrier="ctt", number="RR482915732PT")
     _read(engine, "msg:done#0", 1, MailKind.DELIVERED)
-    first = _holder(engine, "msg:one#0").id
-    assert _holder(engine, "msg:done#0").id == first
+    first = _holder(engine, "msg:one#0")
+    assert _holder(engine, "msg:done#0") is first
+    assert first.state.status is ParcelStatus.SHIPPED
     engine = await _restart(hass, hub, upgrade=True)
     fired = _listen(hass)
 
@@ -1768,15 +1718,8 @@ async def test_a_delivery_placed_again_after_an_upgrade_is_told_once(
     await hass.async_block_till_done()
 
     second = _holder(engine, "msg:two#0").id
-    delivery = _holder(engine, "msg:done#0").id
-    assert delivery not in (first, second)
-    assert sorted(fired) == sorted(
-        [
-            (EVENT_STATUS_CHANGED, first, "shipped"),
-            (EVENT_PARCEL_ADDED, second, "shipped"),
-            (EVENT_PARCEL_ADDED, delivery, "delivered"),
-        ]
-    )
+    assert _holder(engine, "msg:done#0").id == first.id
+    assert fired == [(EVENT_PARCEL_ADDED, second, "shipped")]
 
 
 async def test_a_relayed_delivery_read_in_one_check_is_told_once(
@@ -2680,3 +2623,339 @@ async def test_a_private_parcels_new_date_names_nothing(hass: HomeAssistant) -> 
     assert event["private"] is True
     assert "merchant" not in event
     assert "tracking_number" not in event
+
+
+def _store_mail(name: str, hours: float, subject: str, text: str) -> MailMessage:
+    """Return a Shopify store's notification about order EX1001, sent
+    ``hours`` ago."""
+    message = load_message("shopify/shipped_en.eml")
+    sent = datetime.fromisoformat(NOW) - timedelta(hours=hours)
+    return dataclasses.replace(
+        message,
+        message_id=f"<{name}@example-outfitters.example>",
+        provider_id=name,
+        subject=subject,
+        text=text,
+        links=(),
+        date=sent,
+        received=sent,
+    )
+
+
+def _store_shipped(name: str, hours: float, number: str) -> MailMessage:
+    return _store_mail(
+        name,
+        hours,
+        "A shipment from order EX1001 is on the way",
+        f"EX1001\nYour order is on the way.\nDHL tracking number: {number}\n",
+    )
+
+
+STORE_DELIVERED = (
+    "Your order EX1001 has been delivered",
+    "EX1001\nYour order EX1001 has been successfully delivered, according to "
+    "the carrier's tracking information!\n",
+)
+
+
+@pytest.mark.parametrize("one_came", [False, True], ids=["on-their-way", "one-came"])
+async def test_a_shops_order_delivery_waits_while_its_packages_are_on_their_way(
+    hass: HomeAssistant, one_came: bool
+) -> None:
+    """A shop's "delivered" e-mail naming only its order, read while the
+    order's packages with tracking numbers are all on their way, waits under
+    Needs review and closes none of them (#39). Once one of them came, it's
+    a note on that one: nothing waits."""
+    client = FakeMailClient()
+    client.add(_store_shipped("one", 30, "CE123456785DE"))
+    client.add(_store_shipped("two", 29, "CE876543216DE"))
+    if one_came:
+        client.add(
+            _store_mail(
+                "one-came",
+                3,
+                "A shipment from order EX1001 has been delivered",
+                "EX1001\nYour order has been delivered.\n"
+                "DHL tracking number: CE123456785DE\n",
+            )
+        )
+    client.add(_store_mail("done", 1, *STORE_DELIVERED))
+    add_hub(hass)
+    add_mailbox(hass)
+
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+
+    statuses = {
+        parcel.state.tracking_number: parcel.state.status
+        for parcel in engine.data.parcels.values()
+    }
+    assert statuses == {
+        "CE123456785DE": (ParcelStatus.DELIVERED if one_came else ParcelStatus.SHIPPED),
+        "CE876543216DE": ParcelStatus.SHIPPED,
+    }
+    done = client.messages["done"].hash
+    waiting = [item for item in engine.data.review.values() if item.message == done]
+    if one_came:
+        assert not waiting
+        [holder] = [
+            parcel
+            for parcel in engine.data.parcels.values()
+            if any(origin.message == done for origin in parcel.origins.values())
+        ]
+        assert holder.state.tracking_number == "CE123456785DE"
+    else:
+        [item] = waiting
+        assert item.reason == REASON_ORDER_NEWS
+        assert item.suggestion is not None
+        assert item.suggestion.kind is MailKind.DELIVERED
+        assert not any(
+            origin.message == done
+            for parcel in engine.data.parcels.values()
+            for origin in parcel.origins.values()
+        )
+
+
+async def _store_order_news(
+    hass: HomeAssistant, packages: int = 2
+) -> tuple[ParcelsEngine, ReviewItem]:
+    """Read a store's order shipped in ``packages`` packages with DHL, and
+    its "delivered" e-mail naming only the order, waiting under review."""
+    client = FakeMailClient()
+    for index, number in enumerate(("CE123456785DE", "CE876543216DE")[:packages]):
+        client.add(_store_shipped(f"package-{index}", 30 - index, number))
+    client.add(_store_mail("done", 1, *STORE_DELIVERED))
+    add_hub(hass)
+    add_mailbox(hass)
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+    done = client.messages["done"].hash
+    [item] = [item for item in engine.data.review.values() if item.message == done]
+    assert item.reason == REASON_ORDER_NEWS
+    return engine, item
+
+
+def _carrier_delivered(engine: ParcelsEngine, number: str) -> None:
+    """Read DHL's e-mail that a package was delivered, an hour ago."""
+    apply_contribution(
+        engine.data,
+        contribution(
+            f"msg:dhl-{number}#0",
+            kind=MailKind.DELIVERED,
+            time=datetime.fromisoformat(NOW) - timedelta(minutes=30),
+            carrier="dhl",
+            number=number,
+            label="dhl.de",
+        ),
+        datetime.fromisoformat(NOW),
+    )
+    engine.async_changed()
+
+
+def _statuses(engine: ParcelsEngine) -> dict[str | None, ParcelStatus]:
+    return {
+        parcel.state.tracking_number: parcel.state.status
+        for parcel in engine.data.parcels.values()
+    }
+
+
+def _note_holder(engine: ParcelsEngine, item: ReviewItem) -> str | None:
+    """Return the tracking number of the parcel a review item's e-mail is
+    in, if any."""
+    return next(
+        (
+            parcel.state.tracking_number
+            for parcel in engine.data.parcels.values()
+            if any(origin.message == item.message for origin in parcel.origins.values())
+        ),
+        None,
+    )
+
+
+async def test_order_news_waiting_leaves_review_once_a_package_came(
+    hass: HomeAssistant,
+) -> None:
+    """Once one of the order's packages came, the shop's "delivered" e-mail
+    waiting under review leaves it, quietly, and is the note it would be if
+    read then: on the package that came, closing nothing (#39 round 1)."""
+    engine, item = await _store_order_news(hass)
+    delivered: list[Event] = []
+    hass.bus.async_listen(EVENT_DELIVERED, delivered.append)
+
+    _carrier_delivered(engine, "CE123456785DE")
+    await hass.async_block_till_done()
+
+    assert item.id not in engine.data.review
+    assert _note_holder(engine, item) == "CE123456785DE"
+    assert _statuses(engine) == {
+        "CE123456785DE": ParcelStatus.DELIVERED,
+        "CE876543216DE": ParcelStatus.SHIPPED,
+    }
+    assert len(delivered) == 1
+
+
+@pytest.mark.parametrize("why", ["archived", "unknown-sender"])
+async def test_order_news_waiting_goes_or_stays_for_its_own_reason(
+    hass: HomeAssistant, why: str
+) -> None:
+    """News whose order has no package on its way any more goes; news
+    waiting for another reason, as an unknown sender, stays (#39 round 1)."""
+    engine, item = await _store_order_news(hass)
+    if why == "archived":
+        for parcel_id in list(engine.data.parcels):
+            archive_parcel(engine.data, parcel_id, dt_util.utcnow())
+        engine.async_changed()
+        assert item.id not in engine.data.review
+        assert _note_holder(engine, item) is None
+        return
+    record = engine.data.messages[item.message]
+    other = dataclasses.replace(item, reason=REASON_UNKNOWN_FORMAT)
+    engine.add_review(other, record)
+    _carrier_delivered(engine, "CE123456785DE")
+    assert engine.data.review[other.id].reason == REASON_UNKNOWN_FORMAT
+
+
+async def test_accepting_order_news_never_guesses_the_package(
+    hass: HomeAssistant,
+) -> None:
+    """Accepted as it is while two of the order's packages are on their way,
+    a shop's "delivered" e-mail is refused, and waits; with the number of
+    the one that came, it closes that one (#39 round 1)."""
+    engine, item = await _store_order_news(hass)
+
+    with pytest.raises(ServiceValidationError) as refused:
+        engine.review_accept(item.id)
+
+    assert refused.value.translation_key == "order_news_open"
+    assert refused.value.translation_placeholders == {"count": "2"}
+    assert item.id in engine.data.review
+    assert set(_statuses(engine).values()) == {ParcelStatus.SHIPPED}
+
+    engine.review_accept(item.id, {"tracking_numbers": ["CE876543216DE"]})
+
+    assert _statuses(engine) == {
+        "CE123456785DE": ParcelStatus.SHIPPED,
+        "CE876543216DE": ParcelStatus.DELIVERED,
+    }
+
+
+async def test_accepting_order_news_never_guesses_beside_a_package_put_away(
+    hass: HomeAssistant,
+) -> None:
+    """Accepted while one of the order's packages is on its way and the user
+    put the other away before it came, a shop's "delivered" e-mail is
+    refused too: the one put away may be the one that came (#39 round 2)."""
+    engine, item = await _store_order_news(hass)
+    [put_away] = [
+        parcel.id
+        for parcel in engine.data.parcels.values()
+        if parcel.state.tracking_number == "CE876543216DE"
+    ]
+    archive_parcel(engine.data, put_away, dt_util.utcnow())
+    engine.async_changed()
+    assert item.id in engine.data.review
+
+    with pytest.raises(ServiceValidationError) as refused:
+        engine.review_accept(item.id)
+
+    assert refused.value.translation_key == "order_news_open"
+    assert refused.value.translation_placeholders == {"count": "2"}
+    assert set(_statuses(engine).values()) == {ParcelStatus.SHIPPED}
+
+
+async def test_accepting_order_news_closes_the_one_package_on_its_way(
+    hass: HomeAssistant,
+) -> None:
+    """With one package of the order on its way, accepting the shop's
+    "delivered" e-mail closes it, as the user confirmed (#39 round 1)."""
+    engine, item = await _store_order_news(hass, packages=1)
+
+    engine.review_accept(item.id)
+
+    assert _statuses(engine) == {"CE123456785DE": ParcelStatus.DELIVERED}
+    assert _note_holder(engine, item) == "CE123456785DE"
+
+
+async def test_accepting_order_news_after_a_package_came_is_a_note(
+    hass: HomeAssistant,
+) -> None:
+    """Accepted once one of the order's packages came, the shop's
+    "delivered" e-mail waiting for another reason is a note on that one and
+    closes nothing (#39 round 1)."""
+    engine, item = await _store_order_news(hass)
+    record = engine.data.messages[item.message]
+    other = dataclasses.replace(item, reason=REASON_UNKNOWN_FORMAT)
+    engine.add_review(other, record)
+    _carrier_delivered(engine, "CE123456785DE")
+
+    engine.review_accept(other.id)
+
+    assert _note_holder(engine, other) == "CE123456785DE"
+    assert _statuses(engine) == {
+        "CE123456785DE": ParcelStatus.DELIVERED,
+        "CE876543216DE": ParcelStatus.SHIPPED,
+    }
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["known-order", "other-order"])
+async def test_a_completed_order_is_shipped_when_parcels_knows_it(
+    hass: HomeAssistant, hass_storage: dict[str, Any], known: bool
+) -> None:
+    """A trusted shop's "your order is complete" without a tracking number
+    ships an order Parcels knows; another order's waits under Needs review,
+    as it did before (#39). It never says the order was delivered."""
+    now = datetime.fromisoformat(NOW)
+    data = ParcelsData()
+    data.engine[REPAIR_KEY] = REPAIR_VERSION
+    data.sender("loja-exemplo.example").trusted = True
+    order = "#4521" if known else "#7777"
+    placed = apply_contribution(
+        data,
+        contribution(
+            "msg:placed#0",
+            kind=MailKind.ORDER,
+            time=now - timedelta(days=2),
+            label="loja-exemplo.example",
+            merchant="Loja Exemplo",
+            orders=[order],
+        ),
+        now - timedelta(days=2),
+    ).parcel_id
+    hass_storage["parcels"] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": "parcels",
+        "data": data.as_dict(),
+    }
+    sent = now - timedelta(hours=1)
+    completed = dataclasses.replace(
+        load_message(SHOP_MAIL),
+        message_id="<completed-4521@loja-exemplo.example>",
+        provider_id="completed",
+        subject="A sua encomenda em Loja Exemplo está concluída",
+        text="Olá Alex,\nA sua encomenda foi processada.\n"
+        "[Encomenda #4521] (16 de Novembro de 2026)\n",
+        links=(),
+        date=sent,
+        received=sent,
+    )
+    client = FakeMailClient()
+    client.add(completed)
+    add_hub(hass)
+    add_mailbox(hass)
+
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+
+    record = engine.data.messages[completed.hash]
+    parcel = engine.data.parcels[placed]
+    applied = any(o.message == completed.hash for o in parcel.origins.values())
+    assert applied is known
+    assert parcel.state.status is (
+        ParcelStatus.SHIPPED if known else ParcelStatus.ORDERED
+    )
+    assert all(
+        p.state.status is not ParcelStatus.DELIVERED
+        for p in engine.data.parcels.values()
+    )
+    assert (record.state is MessageState.REVIEW) is not known

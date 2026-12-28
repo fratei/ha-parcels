@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from custom_components.parcels.const import MailKind, ParcelStatus
+from custom_components.parcels.dedup import RETURN_REPAIR_KEY, repair_store
 from custom_components.parcels.models import (
     Origin,
     Parcel,
@@ -267,3 +268,62 @@ def test_return_deadline_is_the_soonest() -> None:
     found = return_deadline([vinted], DAY)
     assert found is not None
     assert found.text == "Vinted, report a problem by Sat 12 Dec"
+
+
+def test_amazons_days_never_end_before_its_typical_window() -> None:
+    """A number of days Amazon's e-mail names never ends the window before
+    its typical one, Christmas returns included (#47)."""
+    ordered = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    legal = delivered("Amazon.es", return_days=14, ordered=ordered)
+    assert return_window(legal) == ReturnWindow(date(2027, 1, 31), True, False, DAY)
+    longer = delivered("Zalando", return_days=100)
+    assert return_window(longer) == ReturnWindow(
+        DAY + timedelta(days=100), False, False, DAY
+    )
+
+
+def test_packages_of_one_order_agree_on_christmas_returns() -> None:
+    """A package whose own e-mails don't tell its order's day takes it from
+    another package of the order, so both end on 31 January (#47)."""
+    data = ParcelsData()
+    order = "171-0000001-0000001"
+    first = delivered(
+        "Amazon.es", parcel_id="p1", ordered=datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    )
+    second = delivered("Amazon.es", parcel_id="p2")
+    for parcel in (first, second):
+        next(iter(parcel.origins.values())).order_numbers = (order,)
+        parcel.touch(NOW)
+        data.parcels[parcel.id] = parcel
+    assert return_window(second) == ReturnWindow(date(2027, 1, 9), True, False, DAY)
+    assert return_window(second, data) == ReturnWindow(
+        date(2027, 1, 31), True, False, DAY
+    )
+    assert return_window(first, data) == return_window(second, data)
+
+
+@pytest.mark.parametrize(
+    ("label", "merchant", "last_day", "kept"),
+    [
+        ("amazon.es", "Amazon.es", date(2026, 12, 30), False),
+        ("loja-exemplo.example", "Loja Exemplo", date(2026, 12, 22), False),
+        ("loja-exemplo.example", "Loja Exemplo", date(2027, 1, 30), True),
+    ],
+    ids=["amazon", "fourteen-days-after-the-e-mail", "a-real-date"],
+)
+def test_the_repair_drops_a_last_day_a_number_of_days_gave(
+    label: str, merchant: str, last_day: date, kept: bool
+) -> None:
+    """Repair 10 drops a last day to return read from a number of days and
+    counted from the e-mail: Amazon's, and any other exactly 14 days after
+    its e-mail (#47). A date the e-mail gave stays."""
+    data = ParcelsData()
+    parcel = delivered(merchant, return_by=last_day)
+    origin = next(iter(parcel.origins.values()))
+    origin.label, origin.message = label, "msg:1"
+    data.parcels[parcel.id] = parcel
+
+    repair_store(data, NOW, since=9)
+
+    assert (origin.return_by == last_day) is kept
+    assert data.engine[RETURN_REPAIR_KEY] == {"parcels": 0 if kept else 1}

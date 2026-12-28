@@ -127,6 +127,15 @@ def test_gls_twelve_digit_check_digit() -> None:
     assert validate_tracking_number("12345678901234", "gls")
 
 
+def test_mrw_number_with_a_letter() -> None:
+    """MRW's number may have a letter after the franchise's five digits
+    (#42); a letter elsewhere isn't MRW's."""
+    assert validate_tracking_number("02650A123456", "mrw")
+    assert validate_tracking_number("026500123456", "mrw")
+    assert not validate_tracking_number("0265A0123456", "mrw")
+    assert not validate_tracking_number("02650AB12345", "mrw")
+
+
 def _wide(number: str) -> str:
     """Write a number's digits as fullwidth ones."""
     return number.translate({ord(d): ord(d) + 0xFEE0 for d in "0123456789"})

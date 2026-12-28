@@ -562,7 +562,16 @@ class CarrierSpec:
     the shop (group ``shop``) a carrier's template names between its own
     words, as GLS Portugal's "O seu pedido … de <loja> com o N.º de
     seguimento GLS": the whole name, up to the template's next words (see
-    ``_slot_shop``).
+    ``_slot_shop``). ``eta_slots`` find, in the folded text, where the day a
+    carrier's template plans the delivery for starts (group ``day``), as
+    GLS Portugal's countdown "Planeamos entregá-lo a <dia> na seguinte
+    morada": read before any other date, as the day alone (see
+    ``_slot_eta``). ``order_slots`` find, in the folded text, the number
+    (group ``order``) a carrier's template gives as the parcel's order
+    besides the tracking number one of its labels gives, as GLS Portugal's
+    "A sua encomenda <encomenda> da <loja>, com o número de seguimento GLS
+    <número>": an order then, never a tracking number; alone, it's the
+    tracking number (see ``_slot_orders``).
     """
 
     carrier: str
@@ -579,12 +588,18 @@ class CarrierSpec:
     strip_slash: bool = False
     resolve: Callable[[str], str] | None = None
     merchant_labels: tuple[str, ...] = ()
+    # Whether a merchant label alone on its line names the shop on the next:
+    # Paack's "Encomenda de", but not Correos Express's "De:", which heads
+    # an address block (#42 round 1).
+    merchant_next_line: bool = True
     default_merchant: str | None = None
     decisive: tuple[tuple[MailKind, str], ...] = ()
     reference: re.Pattern[str] | None = None
     label_formats: tuple[tuple[str, re.Pattern[str]], ...] = ()
     subject_number: re.Pattern[str] | None = None
     shop_slots: tuple[re.Pattern[str], ...] = ()
+    eta_slots: tuple[re.Pattern[str], ...] = ()
+    order_slots: tuple[re.Pattern[str], ...] = ()
 
 
 @dataclass(slots=True)
@@ -7078,12 +7093,52 @@ def _deadline(doc: _Doc, start: int = 0, end: int | None = None) -> date | None:
     return None
 
 
-def _eta(doc: _Doc, kind: MailKind, matches: list[_KindMatch]) -> Eta | None:
+# A day written with spaced or other slashes, as a template may write it:
+# "18 / 12 / 2026", or with a fraction or division slash.
+_SLOT_DAY_SLASH_RE = re.compile(r"(?<=\d)[^\S\n]*[/\u2044\u2215\uff0f][^\S\n]*(?=\d)")
+# How far from where a template's day starts it's read.
+_SLOT_DAY_CHARS = 40
+
+
+def _slot_eta(doc: _Doc, spec: CarrierSpec) -> Eta | None:
+    """Return the day a carrier's template plans the delivery for.
+
+    Read where the template's words put it (see ``CarrierSpec.eta_slots``),
+    as GLS Portugal's countdown "Planeamos entregá-lo a 18/12/2026 na
+    seguinte morada": the day alone, never a time window, as the times such
+    an e-mail lists are its pickup points' opening hours ("De 09:00:00 a
+    12:30:00 y de 14:00:00 a 18:00:00").
+    """
+    for regex in spec.eta_slots:
+        for found in regex.finditer(doc.folded):
+            start = found.start("day")
+            end = min(doc.line(doc.line_index(start))[1], start + _SLOT_DAY_CHARS)
+            snippet = _SLOT_DAY_SLASH_RE.sub("/", doc.text[start:end])
+            eta = parse_eta(snippet, doc.date, doc.tz, doc.language)
+            if eta is not None:
+                return Eta(eta.start, eta.end)
+    return None
+
+
+def _eta_in_range(doc: _Doc, eta: Eta) -> bool:
+    """Return whether an expected delivery is neither past nor too far off."""
+    return doc.today <= eta.end and eta.start <= doc.today + timedelta(
+        days=MAX_ETA_DAYS
+    )
+
+
+def _eta(
+    doc: _Doc, spec: CarrierSpec, kind: MailKind, matches: list[_KindMatch]
+) -> Eta | None:
     """Return the expected delivery (or, for pickups, the collection) days."""
     if kind in (MailKind.DELIVERED, MailKind.RETURN, MailKind.CANCELLED):
         return None
     if kind is MailKind.READY_FOR_PICKUP:
         return Eta(doc.today, _deadline(doc) or doc.today)
+    # The day the carrier's template plans: no other date in the e-mail
+    # takes its place.
+    if (planned := _slot_eta(doc, spec)) is not None:
+        return planned if _eta_in_range(doc, planned) else None
     subject = _subject_matches(doc)
     eta = (
         find_eta(
@@ -7108,9 +7163,7 @@ def _eta(doc: _Doc, kind: MailKind, matches: list[_KindMatch]) -> Eta | None:
         eta = Eta(eta.start, eta.end, window[0], window[1])
     if eta is None and kind is MailKind.OUT_FOR_DELIVERY and (window := _window(doc)):
         eta = Eta(doc.today, doc.today, window[0], window[1])
-    if eta is not None and (
-        eta.end < doc.today or eta.start > doc.today + timedelta(days=MAX_ETA_DAYS)
-    ):
+    if eta is not None and not _eta_in_range(doc, eta):
         return None
     return eta
 
@@ -7903,7 +7956,14 @@ def _labelled_merchant(
     """Return the shop named after a label at the start of a line.
 
     A ``strict`` label needs a colon, a line of its own or nothing but the
-    shop after it: "Pedido de" is also how a sentence starts.
+    shop after it: "Pedido de" is also how a sentence starts. The shop's legal
+    form isn't its name ("Remetente: LOJA EXEMPLO, LDA", #42).
+
+    Only a shop (#42 round 1): never a street ("CALLE EJEMPLO 1", "28001
+    MADRID"); after a ``strict`` label, never a name with an e-mail address,
+    a forwarded e-mail's sender, nor the next line after it alone, unless
+    the carrier names its shop there (``CarrierSpec.merchant_next_line``).
+    After another label, a shop's address ends its name.
     """
     regex = _line_label_regex(labels)
     for index, start, end in doc.lines():
@@ -7912,7 +7972,9 @@ def _labelled_merchant(
             continue
         value_start, value_end = label.end(), end
         if _label_only(doc, value_start, value_end):
-            following = doc.next_line(index)
+            following = (
+                doc.next_line(index) if not strict or spec.merchant_next_line else None
+            )
             if following is None:
                 continue
             value_start, value_end = doc.line(following)
@@ -7922,9 +7984,41 @@ def _labelled_merchant(
             shop = _merchant_after(doc.text, value_start, value_end)
             if shop.strip(" .!;,") != rest:
                 continue
-        if value := _valid_merchant(doc.text[value_start:value_end][:60], spec):
-            return value
+        if address := [at for at, _ in doc.links if value_start <= at < value_end]:
+            if strict:
+                continue
+            value_end = min(address)
+        value = _SLOT_TAIL_RE.sub("", doc.text[value_start:value_end])
+        if _is_street(value):
+            continue
+        if value := _valid_merchant(value[:60], spec):
+            named = _LEGAL_FORM_RE.sub("", value).strip(" ,;:")
+            return (
+                named if named and not _LEGAL_FORM_ONLY_RE.fullmatch(named) else value
+            )
     return None
+
+
+# An address line: a street's word and a house number ("CALLE EJEMPLO 1",
+# "Rua Exemplo, 12", "Musterstraße 5"), or a postcode ("28001 MADRID").
+_STREET_WORD_RE = re.compile(
+    r"^(?:c/|calle|avda|avenida|av|paseo|plaza|carrer|camino|carretera|ronda"
+    r"|travesia|rua|r|estrada|largo|praca|alameda|urbanizacion|poligono|pol"
+    r"|rue|boulevard|bd|chemin|via|viale|piazza|corso|vicolo|strasse|str"
+    r"|street|st|road|rd|avenue|ave|lane|ln)\b\.?"
+    r"|\w(?:strasse|str|weg|gasse|allee|platz|straat|laan|plein|steeg)\b",
+    re.IGNORECASE,
+)
+_HOUSE_NUMBER_RE = re.compile(r"(?<![\w-])\d{1,4}[a-z]?(?![\w-])", re.IGNORECASE)
+
+
+def _is_street(value: str) -> bool:
+    """Return whether a labelled line is an address, not a shop."""
+    folded = fold_text(value.strip())
+    return bool(_POSTCODE_RE.search(value)) or (
+        any(_STREET_WORD_RE.search(word) for word in folded.split()[:2])
+        and bool(_HOUSE_NUMBER_RE.search(folded))
+    )
 
 
 # A company's legal form after its name: "TECNO-EXEMPLO, LDA", "Exemplo e
@@ -8062,6 +8156,20 @@ def _order_numbers(doc: _Doc, numbers: set[str]) -> tuple[str, ...]:
         if len(found) >= 3:
             break
     return tuple(found)
+
+
+def _slot_orders(doc: _Doc, spec: CarrierSpec) -> list[str]:
+    """Return the numbers a carrier's template gives as the parcel's order.
+
+    In text order, as written, each once (see ``CarrierSpec.order_slots``).
+    """
+    found: list[str] = []
+    for regex in spec.order_slots:
+        for match in regex.finditer(doc.folded):
+            value = doc.text[match.start("order") : match.end("order")]
+            if value not in found:
+                found.append(value)
+    return found
 
 
 def _references(doc: _Doc, spec: CarrierSpec) -> tuple[str, ...]:
@@ -8506,9 +8614,18 @@ def parse_with_spec(
     numbers = _numbers(plain, message, spec, carrier) or _subject_numbers(
         doc, spec, carrier
     )
+    # The template's order is no tracking number while another number is
+    # the e-mail's: GLS Portugal's "encomenda" beside "número de seguimento".
+    slot_orders = _slot_orders(plain, spec)
+    slot_keys = {normalize_tracking_number(value) for value in slot_orders}
+    if any(n.number not in slot_keys for n in numbers):
+        numbers = [n for n in numbers if n.number not in slot_keys]
+    else:
+        slot_orders = []
     number_set = {n.number for n in numbers}
     references = _references(plain, spec)
     orders = tuple(o for o in _order_numbers(plain, number_set) if o not in references)
+    orders += tuple(o for o in slot_orders if o not in orders and o not in references)
     reference = references[0] if references else None
     pickup_code = _code(doc, [*number_set, *orders, *references], locker)
     only_code = decision.kind is None and bool(
@@ -8537,7 +8654,7 @@ def parse_with_spec(
     event_time: datetime | None = None
     pickup_point: str | None = None
     if kind is not MailKind.CODE:
-        eta = _eta(doc, kind, matches)
+        eta = _eta(doc, spec, kind, matches)
         # On its way and expected today is out for delivery, unless only the
         # carrier's status label says what it is ("Estado: Em trânsito").
         if (

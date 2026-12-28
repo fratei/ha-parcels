@@ -335,7 +335,8 @@ def test_a_kept_package_keeps_the_day(reports: tuple[datetime, ...]) -> None:
 
     An e-mail that doesn't say when tells the day only when it was sent on a
     day the packages were expected; of two, the one that tells it counts. A
-    shop's order due that day may then be in either package: the user picks.
+    shop's order shipped and due that day may then be in either package:
+    the user picks.
     """
     data = ParcelsData()
     first = _box(data, FIRST)
@@ -348,7 +349,7 @@ def test_a_kept_package_keeps_the_day(reports: tuple[datetime, ...]) -> None:
         data,
         contribution(
             "msg:order#0",
-            kind=MailKind.ORDER,
+            kind=MailKind.SHIPPED,
             time=SENT,
             merchant=SHOP_NAME,
             eta=Eta(start=date(2026, 11, 4), end=date(2026, 11, 4)),

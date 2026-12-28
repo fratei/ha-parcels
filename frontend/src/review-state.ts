@@ -92,6 +92,23 @@ export function settleHidden<S extends object>(
   return next ?? hidden;
 }
 
+/**
+ * The item to focus once the focused one was handled: itself, re-rendered;
+ * after a Merge in a box's question, the box's next question (#45); else the
+ * item now in its place.
+ */
+export function itemToFocus<T extends { dataset: DOMStringMap }>(
+  items: readonly T[],
+  focused: { id: string; index: number },
+  boxId: string | null,
+): T | undefined {
+  return (
+    items.find((element) => element.dataset.itemId === focused.id) ??
+    (boxId === null ? undefined : items.find((element) => element.dataset.boxMore === boxId)) ??
+    items[Math.min(Math.max(focused.index, 0), items.length - 1)]
+  );
+}
+
 /** "3 e-mails waiting for the local AI, about 3 min"; null when none is waiting. */
 export function aiQueueText(queue: number, seconds: number | null): string | null {
   if (queue <= 0) {

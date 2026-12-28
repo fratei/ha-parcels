@@ -357,7 +357,7 @@ describe("reconnecting", () => {
     connection.call(1).reject({ code: "home_assistant_error", message: "Home Assistant is starting" });
     await flush();
     const last = states.at(-1);
-    assert.equal(last?.error, "Home Assistant is starting");
+    assert.equal(last?.error, "Home Assistant is starting.");
     assert.equal(last?.snapshot?.parcels[0]?.merchant, "Example Shop");
     release();
   });
@@ -418,7 +418,7 @@ describe("errors", () => {
 
     connection.call(1).reject(new Error("Still starting"));
     await flush();
-    assert.equal(states.at(-1)?.error, "Still starting");
+    assert.equal(states.at(-1)?.error, "Still starting.");
     t.mock.timers.tick(second - 1);
     assert.equal(connection.calls.length, 2);
     t.mock.timers.tick(1);
@@ -513,7 +513,7 @@ describe("errors", () => {
     const { states, listener } = recorder();
     const release = subscribeSnapshot(connection, listener);
     await flush();
-    assert.deepEqual(states, [{ snapshot: null, error: "Socket closing" }]);
+    assert.deepEqual(states, [{ snapshot: null, error: "Socket closing." }]);
     t.mock.timers.tick(RETRY_DELAYS_MS[0] ?? 0);
     assert.equal(connection.calls.length, 1);
     release();

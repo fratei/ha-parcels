@@ -22,11 +22,13 @@ from custom_components.parcels.cards import (
     async_register_frontend,
 )
 from custom_components.parcels.const import DOMAIN, FRONTEND_URL_PATH
+from custom_components.parcels.models import CARRIER_FAMILIES
 
 from .common import add_hub
 
 CARDS = FRONTEND_DIR / CARDS_FILE
 STRINGS = Path(__file__).parents[1] / "frontend" / "src" / "strings.ts"
+CARRIERS = Path(__file__).parents[1] / "frontend" / "src" / "carriers.ts"
 BENCHMARK = Path(__file__).parents[1] / "docs" / "ai-benchmark.md"
 
 
@@ -76,6 +78,15 @@ def test_review_card_labels_every_review_reason() -> None:
     assert len(set(reasons)) == len(reasons)
     assert set(reasons) <= set(labels)
     assert len({labels[reason] for reason in reasons}) == len(reasons)
+
+
+def test_the_page_knows_the_networks_parcels_compares_carriers_by() -> None:
+    """The merge picker tells carriers of one network as Parcels does (#45)."""
+    source = CARRIERS.read_text(encoding="utf-8")
+    block = source.split("export const CARRIER_FAMILIES", 1)[1].split("};", 1)[0]
+    assert dict(re.findall(r'^\s*(\w+): "(\w+)",$', block, re.MULTILINE)) == (
+        CARRIER_FAMILIES
+    )
 
 
 def test_review_card_explains_every_ai_note() -> None:

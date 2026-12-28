@@ -2350,20 +2350,18 @@ def test_guess_never_shows_a_private_parcel_to_someone_else(accept: bool) -> Non
     assert "held_guesses" not in data.engine
 
 
-@pytest.mark.parametrize(
-    ("owner", "joins"), [("person.one", True), ("person.two", False)]
-)
-def test_private_mail_is_guessed_only_into_its_owners_parcel(
-    owner: str, joins: bool
-) -> None:
-    """A private e-mail joins a guessed parcel only when it's its owner's."""
+@pytest.mark.parametrize("owner", ["person.one", "person.two"])
+def test_private_mail_is_never_guessed_into_a_shared_parcel(owner: str) -> None:
+    """A private e-mail never joins a parcel that isn't private by a guess,
+    also its owner's: the parcel would turn private, so the owners are asked
+    (#38 round 1)."""
     data = ParcelsData()
     tracked = apply_contribution(data, _tracked_shop(private=False), T0)
     news = apply_contribution(data, _shop_news(owner=owner, private=True), at(hours=3))
 
-    assert (news.parcel_id == tracked.parcel_id) is joins
-    assert data.parcels[tracked.parcel_id].private is joins
-    assert ("held_guesses" in data.engine) is not joins
+    assert news.parcel_id != tracked.parcel_id
+    assert not data.parcels[tracked.parcel_id].private
+    assert "held_guesses" in data.engine
 
 
 def test_guess_into_a_private_parcel_of_its_owner() -> None:

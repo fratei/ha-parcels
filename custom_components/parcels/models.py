@@ -14,12 +14,13 @@ for items in the "Needs review" and "Filtered" lists, which expire.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 from functools import lru_cache
+from itertools import combinations
 import logging
 import re
 import secrets
@@ -53,11 +54,13 @@ from .parsers.senders import (
     relays_carrier_mail,
 )
 from .parsers.tracking import (
+    CARRIER_PATTERNS,
     detect_carrier,
     normalize_tracking_number,
     number_key_text,
     paack_stem,
     tracking_url,
+    validate_tracking_number,
 )
 from .recipients import resolve as resolve_recipient
 
@@ -1163,8 +1166,11 @@ class ParcelState:
     inferred_over: ParcelStatus | None = None
     # Some details were filled in by the local AI and aren't confirmed yet.
     ai_filled: bool = False
-    # What the user calls the parcel in the Parcel app.
+    # What the user calls the parcel in the Parcel app; for a box carrying
+    # several orders, its orders (see _orders_name()).
     name: str | None = None
+    # How many orders a box carries, when it's more than one (#48).
+    carried_orders: int = 0
     # Which source gave the expected date: the newest event that did.
     eta_source: Source | None = None
     # Shipment numbers, see Origin.reference, other than the tracking numbers.
@@ -1212,8 +1218,9 @@ class ParcelState:
     # adding it again under the order's number stays its tracking number.
     typed_number: str | None = None
     typed_order: bool = False
-    # The IDs of the e-mail deliveries that the carrier's tracking took back:
-    # see _held_deliveries().
+    # The IDs of the e-mail deliveries that the carrier's tracking took back,
+    # and of a shop's news of its order that a tracked package doesn't take:
+    # see _held_deliveries() and order_news_held().
     held_deliveries: frozenset[str] = frozenset()
     # Who the parcel is for, a person, when its e-mails or the user say so;
     # else whom to ask about (see recipients.py).
@@ -1408,6 +1415,56 @@ def _home_events(value: Any) -> list[HomeEvent]:
 def is_carrier_mail(origin: Origin) -> bool:
     """Return True for an origin from an e-mail of a carrier's own domain."""
     return (info := lookup(origin.label)) is not None and info.kind == "carrier"
+
+
+# Carriers that hand parcels over to each other under the same number.
+CARRIER_FAMILIES: Final[dict[str, str]] = {
+    "ctt_expresso": "ctt",
+    "correos_express": "correos",
+    "deutsche_post": "dhl",
+    "seur": "dpd",
+    "evri": "hermes",
+    "colissimo": "la_poste",
+    "tnt": "fedex",
+    "vinted_go": "inpost",
+}
+
+
+def _family(carrier: str | None) -> str | None:
+    if not carrier or carrier == "other":
+        return None
+    return CARRIER_FAMILIES.get(carrier, carrier)
+
+
+def carrier_named_numbers(origin: Origin) -> frozenset[str]:
+    """Return the numbers a carrier's own e-mail names a parcel by besides
+    its tracking number, as tracking numbers compare.
+
+    GLS Portugal's notices give the parcel's number after "N.º de seguimento
+    GLS" and, as its "pedido" or "encomenda", the number the shop and GLS
+    abroad know it by: one parcel (#37). From an e-mail of the carrier's own
+    domain with a tracking number of its own, its orders and reference in
+    that carrier's tracking format.
+    """
+    if (
+        not origin.tracking_number
+        or not (origin.order_numbers or origin.reference)
+        or origin.source not in (Source.PARSER, Source.AI)
+        or (carrier := _family(origin.carrier)) is None
+        or (info := lookup(origin.label)) is None
+        or info.kind != "carrier"
+        or _family(info.carrier) != carrier
+        or origin.carrier not in CARRIER_PATTERNS
+    ):
+        return frozenset()
+    own = number_key_text(origin.tracking_number)
+    return frozenset(
+        key
+        for value in (*origin.order_numbers, origin.reference)
+        if value
+        and (key := number_key_text(value)) != own
+        and validate_tracking_number(value, origin.carrier)
+    )
 
 
 _BARE_DOMAIN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.IGNORECASE)
@@ -1844,6 +1901,220 @@ def _held_deliveries(parcel: Parcel) -> frozenset[str]:
     return frozenset(held)
 
 
+def order_news(origin: Origin) -> bool:
+    """Return whether an origin is a shop's e-mail that names only its order.
+
+    No tracking number, shipment or reference tells which of the order's
+    packages it's about. A reading the user accepted names its package.
+    """
+    return (
+        origin.message is not None
+        and origin.source in _MAIL_SOURCES
+        and not origin.confirmed
+        and bool(origin.order_numbers)
+        and not origin.tracking_number
+        and not origin.amazon_shipment_id
+        and not origin.reference
+    )
+
+
+def order_news_held(parcel: Parcel) -> frozenset[str]:
+    """Return the IDs of a shop's news that its order came, or went back,
+    on a package with a tracking number (#39).
+
+    Such news, naming no package (see :func:`order_news`), never changes a
+    tracked package's status: its carrier tells, and a shop may send it
+    while the order's other packages are still on their way. It stays on
+    the package, changing nothing. An order number that is the package's
+    tracking number names it.
+    """
+    numbers = {
+        plain_number(origin.tracking_number)
+        for origin in parcel.origins.values()
+        if origin.tracking_number
+    }
+    return frozenset(
+        event.id
+        for event in parcel.events
+        if event.status in (ParcelStatus.DELIVERED, ParcelStatus.RETURNED)
+        and not event.inferred
+        and not event.force
+        and event.origin is not None
+        and (origin := parcel.origins.get(event.origin)) is not None
+        and order_news(origin)
+        and numbers.isdisjoint(plain_number(order) for order in origin.order_numbers)
+    )
+
+
+def _carried_orders(origins: Sequence[Origin]) -> list[list[Origin]]:
+    """Return the orders whose Amazon shipments a package carries (#38): each
+    order's origins naming a shipment, first joined first."""
+    orders: dict[str, list[Origin]] = {}
+    for origin in origins:
+        if not origin.amazon_shipment_id:
+            continue
+        for order in origin.order_numbers:
+            orders.setdefault(plain_number(order), []).append(origin)
+    return list(orders.values())
+
+
+def _description(group: Sequence[Origin], merchant: str | None) -> str | None:
+    """Return what the Parcel app calls an order's shipment, unless it only
+    names the shop or a carrier ("Encomenda da Amazon")."""
+    name = next((o.name for o in reversed(group) if o.name), None)
+    if name is None:
+        return None
+    core = " ".join(
+        token for token in _name_tokens(name) if token not in _GENERIC_TITLE_WORDS
+    )
+    if not core or is_carrier_name(core) or is_merchant_name(core, [merchant]):
+        return None
+    return name
+
+
+ORDERS_SEP = "; "
+_ORDERS_SHOWN = 2
+_CUT_MARK = "\u2026"
+_CUT_TRAILING = ",;:·-\u2013\u2014 "
+# Words a shortened description doesn't end on ("Escova de…"), in the 7 languages.
+_CUT_STOP_WORDS = frozenset(
+    [
+        "a",
+        "and",
+        "com",
+        "con",
+        "da",
+        "das",
+        "de",
+        "del",
+        "der",
+        "des",
+        "di",
+        "die",
+        "do",
+        "dos",
+        "du",
+        "e",
+        "een",
+        "el",
+        "em",
+        "en",
+        "et",
+        "für",
+        "het",
+        "il",
+        "la",
+        "las",
+        "le",
+        "les",
+        "lo",
+        "los",
+        "met",
+        "mit",
+        "o",
+        "of",
+        "para",
+        "per",
+        "por",
+        "pour",
+        "sem",
+        "sin",
+        "the",
+        "und",
+        "van",
+        "von",
+        "voor",
+        "with",
+        "y",
+    ]
+)
+
+
+def _whole_words(label: str, room: int, least: int) -> str | None:
+    """Return ``label`` in at most ``room`` characters, cut after a whole
+    word and marked "…", keeping at least ``least`` words; None if it can't."""
+    label = " ".join(label.split())
+    if len(label) <= room:
+        return label
+    words = label.split(" ")
+    for count in range(len(words) - 1, 0, -1):
+        kept = words[:count]
+        while (
+            len(kept) > 1
+            and kept[-1].strip(_CUT_TRAILING).casefold() in _CUT_STOP_WORDS
+        ):
+            kept.pop()
+        cut = " ".join(kept).rstrip(_CUT_TRAILING) + _CUT_MARK
+        if len(kept) >= min(least, len(words)) and len(cut) <= room:
+            return cut
+    return None
+
+
+def _fit_labels(labels: Sequence[str], room: int, least: int) -> list[str] | None:
+    """Return the labels, shortest first given an equal share of ``room``
+    and the rest left to the others, joined by ORDERS_SEP; None if one can't
+    keep ``least`` words."""
+    room -= len(ORDERS_SEP) * (len(labels) - 1)
+    fitted: list[str] = list(labels)
+    order = sorted(range(len(labels)), key=lambda index: len(labels[index]))
+    for done, index in enumerate(order):
+        share = room // (len(order) - done)
+        if (cut := _whole_words(labels[index], share, least)) is None:
+            return None
+        fitted[index] = cut
+        room -= len(cut)
+    return fitted
+
+
+def _orders_name(
+    carried: Sequence[Sequence[Origin]],
+    merchant: str | None,
+    limit: int | None = None,
+) -> str:
+    """Return a box's name by the orders it carries: "7 orders: Cabo USB-C
+    2 m; Capa; +5" (#48). An order is named by the Parcel app's description
+    of it, unless that only names the shop, else the first item its e-mails
+    list. Orders are separated by semicolons, as items have commas.
+
+    Within a ``limit``, the name is built to fit: descriptions cut after a
+    whole word, or fewer of them, and the "+N" of the others always there.
+    """
+    labels: list[str] = []
+    for group in carried:
+        if label := _description(group, merchant) or next(
+            (item for o in group for item in o.items), None
+        ):
+            labels.append(" ".join(label.split()))
+    head = f"{len(carried)} orders"
+    if limit is None:
+        shown = labels[:_ORDERS_SHOWN]
+        rest = len(carried) - len(shown)
+        tail = f"{ORDERS_SEP}+{rest}" if shown and rest else ""
+        return f"{head}: " + ORDERS_SEP.join(shown) + tail if shown else head
+    for least in (2, 1):
+        for shown in range(min(_ORDERS_SHOWN, len(labels)), 0, -1):
+            rest = len(carried) - shown
+            tail = f"{ORDERS_SEP}+{rest}" if rest else ""
+            room = limit - len(head) - len(": ") - len(tail)
+            # The first orders whose descriptions fit, first joined first.
+            for chosen in combinations(labels, shown):
+                if names := _fit_labels(chosen, room, least):
+                    return f"{head}: " + ORDERS_SEP.join(names) + tail
+    return head
+
+
+def orders_name(parcel: Parcel, limit: int | None = None) -> str | None:
+    """Return the name of a box carrying several orders, built to fit
+    ``limit`` characters (see :func:`_orders_name`); None for one order."""
+    origins = sorted(parcel.origins.values(), key=lambda o: (o.time, o.id))
+    carried = _carried_orders(origins)
+    if len(carried) < 2 or (
+        limit is not None and limit < len(f"{len(carried)} orders")
+    ):
+        return None
+    return _orders_name(carried, parcel.state.merchant, limit)
+
+
 def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     """Compute the current state of a parcel from its origins and events.
 
@@ -1907,8 +2178,18 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             number_set, number = _number_typed_before(
                 manual[manual.index(added) + 1 :], typed_number or "", ordered
             )
+    # A number a carrier's own e-mail names the parcel by besides its tracking
+    # number shows as an order: the carrier's tracking number shows (#37).
+    named = {plain_number(key) for o in origins for key in carrier_named_numbers(o)}
     if not number_set:
-        number = next((o.tracking_number for o in numbered if o.tracking_number), None)
+        number = next(
+            (
+                o.tracking_number
+                for o in numbered
+                if o.tracking_number and plain_number(o.tracking_number) not in named
+            ),
+            None,
+        ) or next((o.tracking_number for o in numbered if o.tracking_number), None)
     if not carrier_set or (typed_order and carrier == "other"):
         carrier = _best_carrier(numbered, number) or carrier
 
@@ -1953,7 +2234,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     tracking_keys = {
         plain_number(value)
         for value in (number, *(o.tracking_number for o in numbered))
-        if value
+        if value and (value == number or plain_number(value) not in named)
     }
     order_numbers = unique_orders(
         order
@@ -2052,6 +2333,8 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     restored: Eta | None = None
     timeline: list[TimelineEntry] = []
     taken_back = _held_deliveries(parcel)
+    if number:
+        taken_back |= order_news_held(parcel)
     for event in sorted(parcel.events, key=_event_sort_key):
         key = _event_sort_key(event)
         accepted, new_status = _accepts(status, event)
@@ -2451,6 +2734,22 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     )
     provisional = not number and not shipment_ids and status is ParcelStatus.ORDERED
     inferred = status_inferred and status is ParcelStatus.DELIVERED
+    name = next((o.name for o in reversed(origins) if o.name), None)
+    carried = _carried_orders(origins)
+    if len(carried) > 1:
+        # A box carrying several orders shows them all (#48).
+        name = _orders_name(carried, merchant)
+        items = unique_items(
+            [
+                *items,
+                *(
+                    description
+                    for group in carried
+                    if not any(o.items for o in group)
+                    and (description := _description(group, merchant))
+                ),
+            ]
+        )
     return ParcelState(
         status=status,
         status_time=status_time,
@@ -2480,7 +2779,8 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         inferred_reason=inferred_by if inferred else None,
         inferred_over=inferred_over if inferred else None,
         ai_filled=ai_filled,
-        name=next((o.name for o in reversed(origins) if o.name), None),
+        name=name,
+        carried_orders=len(carried) if len(carried) > 1 else 0,
         eta_source=eta_source,
         references=tuple(references),
         status_undated=status_undated,

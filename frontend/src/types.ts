@@ -162,8 +162,14 @@ export interface Parcel {
   merchant: string | null;
   /** Who sold it, when the merchant is a marketplace; null when restricted. */
   seller: string | null;
-  /** What the user calls the parcel in the Parcel app; null when restricted. */
+  /**
+   * What the user calls the parcel in the Parcel app, or, for a box with
+   * several orders, those orders ("3 orders: Cabo, Capa, +1"); null when
+   * restricted.
+   */
   name: string | null;
+  /** How many orders the box carries when it's more than one, else 0. */
+  carried_orders: number;
   carrier: string | null;
   carrier_name: string | null;
   tracking_number: string | null;

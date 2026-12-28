@@ -151,3 +151,29 @@ def test_a_carriers_e_mail_says_nothing_of_returns(
     result = parse_message(message, verdict_for(message), tz)
     assert result.shipments
     assert all(shipment.return_days is None for shipment in result.shipments)
+
+
+@pytest.mark.parametrize(
+    ("text", "days"),
+    [
+        (
+            "Para além da garantia de devolução no prazo de 30 dias, os clientes "
+            "residentes na União Europeia têm o direito legal ao cancelamento/"
+            "devolução no prazo de 14 dias consecutivos.",
+            30,
+        ),
+        ("Tem o direito de devolução no prazo de 14 dias.", 14),
+        ("Tienes derecho a la devolución en un plazo de 30 días.", 30),
+        (
+            "Rückgabe innerhalb von 14 Tagen. Freiwillige Rückgabe: 30 Tage.",
+            30,
+        ),
+    ],
+    ids=["amazon-pt", "legal-pt", "es-plazo", "longest"],
+)
+def test_a_number_of_days_is_never_a_last_day(
+    text: str, days: int, tz: ZoneInfo
+) -> None:
+    """A number of days counts from the delivery, never from the e-mail; of
+    several, the longest is the shop's own guarantee (#47)."""
+    assert find_return_window(text, REF, tz) == ReturnWindow(days=days)

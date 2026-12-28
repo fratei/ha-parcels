@@ -37,6 +37,26 @@ export const CARRIER_NAMES: Readonly<Record<string, string>> = {
   other: "Other",
 };
 
+/** Carriers of another's network; keep in sync with CARRIER_FAMILIES in models.py. */
+export const CARRIER_FAMILIES: Readonly<Record<string, string>> = {
+  ctt_expresso: "ctt",
+  correos_express: "correos",
+  deutsche_post: "dhl",
+  seur: "dpd",
+  evri: "hermes",
+  colissimo: "la_poste",
+  tnt: "fedex",
+  vinted_go: "inpost",
+};
+
+/** The network a carrier belongs to; null when it isn't known. */
+export function carrierFamily(id: string | null | undefined): string | null {
+  if (!id || id === "other") {
+    return null;
+  }
+  return Object.hasOwn(CARRIER_FAMILIES, id) ? (CARRIER_FAMILIES[id] ?? id) : id;
+}
+
 /** Carrier options for pickers, sorted by name, with "Other" last. */
 export function carrierOptions(): Array<{ id: string; name: string }> {
   return Object.entries(CARRIER_NAMES)

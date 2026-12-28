@@ -46,6 +46,7 @@ from custom_components.parcels.const import (
 from custom_components.parcels.convert import fill_contribution
 from custom_components.parcels.dedup import (
     KEPT_APART,
+    REASON_BOX_MORE,
     REASON_SAME_MERCHANT_DAY,
     REASON_SAME_ORDER,
     Contribution,
@@ -2922,7 +2923,10 @@ async def test_merge_suggestions(
     assert data.parcels[second].auto_merged is None
     assert data.parcels[second].state.order_numbers == ("171-0000001-0000001",)
     assert data.parcels[first].state.order_numbers == ()
-    assert (await result(ws, "parcels/list"))["merge_suggestions"] == []
+    # The other order may be in the box too: the question stays for it (#45).
+    (more,) = (await result(ws, "parcels/list"))["merge_suggestions"]
+    assert (more["parcel"]["id"], more["reason"]) == (second, REASON_BOX_MORE)
+    assert [parcel["id"] for parcel in more["candidates"]] == [orders[1]]
     for command, extra in (("accept", {"parcel_id": orders[1]}), ("dismiss", {})):
         await refused(
             ws,
@@ -2931,6 +2935,132 @@ async def test_merge_suggestions(
             suggestion_id=item["id"],
             **extra,
         )
+    assert (
+        await result(ws, "parcels/suggestion/dismiss", suggestion_id=more["id"]) is None
+    )
+    assert (await result(ws, "parcels/list"))["merge_suggestions"] == []
+
+
+def _tracked_at_hub(
+    data: Any, key: str, mail: str, label: str, **fields: Any
+) -> Contribution:
+    """The Parcel app's tracking of a parcel at the hub, on 16 and 17 Nov."""
+    events = [
+        ParcelEvent(
+            time=datetime(2026, 11, 16, 13, 11, tzinfo=UTC),
+            source=Source.PARCELAPP,
+            status=ParcelStatus.IN_TRANSIT,
+            label=label,
+        ),
+        ParcelEvent(
+            time=datetime(2026, 11, 17, 2, 48, tzinfo=UTC),
+            source=Source.PARCELAPP,
+            status=ParcelStatus.IN_TRANSIT,
+            label=label,
+        ),
+    ]
+    return Contribution(
+        origin=Origin(
+            id=f"pa:{key}",
+            source=Source.PARCELAPP,
+            time=events[0].time,
+            label="Parcel app",
+            **fields,
+        ),
+        events=events,
+        anchor=mail,
+    )
+
+
+async def test_a_gift_in_a_shared_box_stays_its_buyer_s_secret(
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    sam_ws: MockHAClientWebSocket,
+) -> None:
+    """A box carries three orders; one is Alex's private gift. The box
+    stays Sam's too, with the other two orders, and Sam never hears of the
+    gift: only Alex is asked whether it came in the box (#38 round 1)."""
+    data = engine.data
+    now = dt_util.utcnow()
+    box = apply_contribution(
+        data,
+        contribution(
+            "msg:box#0",
+            kind=MailKind.IN_TRANSIT,
+            time=datetime(2026, 11, 15, 15, tzinfo=UTC),
+            carrier="ups",
+            number="1Z999AA10123456793",
+            label="ups.com",
+            owner=OTHER_OWNER,
+        ),
+        now,
+    ).parcel_id
+    apply_contribution(
+        data,
+        _tracked_at_hub(
+            data,
+            "box",
+            "msg:box#0",
+            "Facility scan, Herne-Norte, , Germany",
+            carrier="ups",
+            tracking_number="1Z999AA10123456793",
+        ),
+        now,
+    )
+    orders = []
+    for index, (order, shipment) in enumerate(
+        (
+            ("171-0000001-0000001", "Kd3Fw9Qa2"),
+            ("171-0000002-0000002", "Mv8Hc4Tn6"),
+            ("171-0000003-0000003", "Wp5Gx2Rk8"),
+        )
+    ):
+        mail = f"msg:a{index}#0"
+        parcel_id = apply_contribution(
+            data,
+            contribution(
+                mail,
+                time=datetime(2026, 11, 16, 9 + index, tzinfo=UTC),
+                merchant="Amazon.es",
+                orders=[order],
+                shipment_id=shipment,
+                label="amazon.es",
+                owner=OWNER,
+            ),
+            now,
+        ).parcel_id
+        apply_contribution(
+            data,
+            _tracked_at_hub(
+                data,
+                f"a{index}",
+                mail,
+                "o pedido passou por uma instalação da transportadora, Herne-Norte, DE",
+                order_numbers=(order,),
+                amazon_shipment_id=shipment,
+            ),
+            now,
+        )
+        orders.append(parcel_id)
+    gift = data.parcels[orders[1]]
+    gift.private = True
+    gift.touch(now)
+    engine.async_changed()
+
+    assert not data.parcels[box].private
+    assert set(data.parcels[box].state.amazon_shipment_ids) == {
+        "Kd3Fw9Qa2",
+        "Wp5Gx2Rk8",
+    }
+    sam_sees = {
+        item["id"]: item for item in (await result(sam_ws, "parcels/list"))["parcels"]
+    }
+    assert not sam_sees[box]["restricted"]
+    assert "Mv8Hc4Tn6" not in json.dumps(sam_sees)
+    assert await suggested(sam_ws) == {}
+    assert [
+        (pid, candidates) for pid, (_, candidates) in (await suggested(ws)).items()
+    ] == [(box, [gift.id])]
 
 
 async def suggested(client: MockHAClientWebSocket) -> dict[str, tuple[str, list[str]]]:

@@ -14,7 +14,13 @@ import { callParcelsCommand, callParcelsService, callParcelsServiceForParcel } f
 import { concernNotice, estimateReason, estimateText } from "./attention.ts";
 import { canCheckAgain, checkAgainText, normalizeCheckAgain } from "./check-again.ts";
 import { diffDays, parseInstant } from "./dates.ts";
-import { amazonTrackingLine, candidateLabel, candidateLines, couldAlsoBe } from "./describe.ts";
+import {
+  amazonTrackingLine,
+  candidateLabel,
+  candidateLines,
+  couldAlsoBe,
+  packageLine,
+} from "./describe.ts";
 import {
   ParcelsDialogBase,
   OPEN_RETURN_EVENT,
@@ -79,7 +85,10 @@ import {
 import {
   alsoPossible,
   amazonMark,
+  boxDone,
   etaRange,
+  makesPrivate,
+  packagesConflict,
   possibleGroups,
   possibleMatches,
   rankMergeCandidates,
@@ -110,6 +119,9 @@ import type {
 } from "./types.ts";
 
 type Mode = "view" | "date" | "number" | "merge" | "split" | "archive" | "code" | "share" | "help";
+
+/** "Merge anyway" takes no press this soon after the question (#45). */
+const MERGE_ANYWAY_DELAY_MS = 600;
 type CopyState = "idle" | "copied" | "failed";
 type ShareState = "idle" | "shared" | "copied" | "failed";
 
@@ -232,6 +244,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _mergeQuery: { state: true },
     _mergeOlder: { state: true },
     _mergeHint: { state: true },
+    _mergeAsk: { state: true },
     _splitSelection: { state: true },
     _pendingPrivate: { state: true },
     _pendingReminder: { state: true },
@@ -585,6 +598,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   declare private _mergeOlder: boolean;
   /** Merge was pressed before a parcel was chosen. */
   declare private _mergeHint: boolean;
+  /** The chosen parcel looks like another package: Merge asks first (#45). */
+  declare private _mergeAsk: boolean;
+  /** When Merge asked, so a double press can't answer the question (#45). */
+  private _mergeAskedAt = 0;
   declare private _splitSelection: readonly string[];
   /** The private value just chosen, until the next snapshot. */
   declare private _pendingPrivate: boolean | null;
@@ -638,6 +655,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._mergeQuery = "";
     this._mergeOlder = false;
     this._mergeHint = false;
+    this._mergeAsk = false;
     this._splitSelection = [];
     this._pendingPrivate = null;
     this._pendingReminder = null;
@@ -1243,6 +1261,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
               const candidate = candidateLabel(match.parcel, locale);
               return html`<li class="possible-item" data-possible=${match.parcel.id}>
                 ${this._renderCandidateLines(match.parcel, parcel.id)}
+                ${makesPrivate(parcel, match.parcel)
+                  ? html`<p class="hint" data-makes-private>${STRINGS.mergeMakesPrivate}</p>`
+                  : nothing}
                 <span class="possible-actions">
                   <button
                     type="button"
@@ -1269,9 +1290,35 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                 </span>
               </li>`;
             })}
-          </ul>`;
+          </ul>
+          ${boxDone(group.matches)
+            ? html`<div class="row-actions">
+                <button
+                  type="button"
+                  class="btn"
+                  data-box-done
+                  aria-label=${fmt(STRINGS.boxDoneLabel, { title })}
+                  aria-disabled=${busy}
+                  @click=${() => this._boxDone(group.matches[0]?.suggestionId)}
+                >
+                  ${STRINGS.done}
+                </button>
+              </div>`
+            : nothing}`;
       })}
     </section>`;
+  }
+
+  /** Done with a box's question: no other order came in it, so they're kept apart (#45). */
+  private _boxDone(suggestionId: string | undefined): void {
+    const hass = this.hass;
+    if (!hass || suggestionId === undefined) {
+      return;
+    }
+    void this.runAction(
+      () => callParcelsCommand(hass, "suggestion/dismiss", { suggestion_id: suggestionId }),
+      () => void this.focusAfterRender("[data-autofocus]"),
+    );
   }
 
   private _renderMergeNotice(parcel: Parcel): TemplateResult {
@@ -2050,7 +2097,24 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         : nothing}
       ${this._mergeHint && !target
         ? html`<p class="hint merge-hint" role="alert">${STRINGS.mergeChooseFirst}</p>`
-        : nothing}`;
+        : nothing}
+      ${this._mergeAsk && target ? this._renderMergeQuestion(parcel, target) : nothing}`;
+  }
+
+  /** "These look like two packages: …. Merge anyway?" before a merge that may be a mistake (#45). */
+  private _renderMergeQuestion(parcel: Parcel, target: string): TemplateResult | typeof nothing {
+    const other = this.snapshot?.parcels.find((candidate) => candidate.id === target);
+    if (!other) {
+      return nothing;
+    }
+    const { today } = this._dayContext();
+    const question = fmt(STRINGS.mergeConflictQuestion, {
+      first: packageLine(parcel, this.locale, today),
+      second: packageLine(other, this.locale, today),
+    });
+    return html`<p class="hint merge-conflict" role="alert" data-merge-question>
+      ${question} ${STRINGS.mergeConflictSplit}
+    </p>`;
   }
 
   private _renderCandidate(
@@ -2086,8 +2150,15 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       : couldAlsoBe(alsoPossible(this.snapshot?.merge_suggestions, candidate.id, parcelId));
     const evidence = amazonTrackingLine(candidate, this.locale);
     const mark = amazonMark(candidate.id, this._ruledOut(parcelId), this._pointsElsewhere(parcelId));
+    const another = this._anotherPackage(candidate, parcelId);
     return html`<span class="merge-lines">
       <span class="merge-line"><strong>${lines.title}</strong> · ${lines.when}</span>
+      ${another
+        ? html`<span class="merge-line ruled-out" data-another-package>
+            <ha-icon icon="mdi:package-variant-closed-remove" aria-hidden="true"></ha-icon>
+            <span>${another}</span>
+          </span>`
+        : nothing}
       ${mark === "ruled_out"
         ? html`<span class="merge-line ruled-out" data-ruled-out>
             <ha-icon icon="mdi:alert-circle-outline" aria-hidden="true"></ha-icon>
@@ -2108,6 +2179,19 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       </span>
       ${also ? html`<span class="merge-line items" data-also>${also}</span>` : nothing}
     </span>`;
+  }
+
+  /**
+   * "Another package: DPD …00212, due Tue 29 Dec" when a candidate looks like
+   * another package than the parcel on show (#45); null otherwise.
+   */
+  private _anotherPackage(candidate: Parcel, parcelId: string): string | null {
+    const parcel = this._parcel;
+    const { today, timeZone } = this._dayContext();
+    if (parcel?.id !== parcelId || !packagesConflict(parcel, candidate, timeZone)) {
+      return null;
+    }
+    return fmt(STRINGS.mergeAnotherPackage, { package: packageLine(candidate, this.locale, today) });
   }
 
   /** Today and the server's time zone, from the snapshot. */
@@ -2170,7 +2254,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                 aria-disabled=${this._busy || !target ? "true" : "false"}
                 @click=${this._merge}
               >
-                ${STRINGS.mergeConfirm}
+                ${this._mergeAsk && target ? STRINGS.mergeAnyway : STRINGS.mergeConfirm}
               </button>`
             : nothing}
         </div>`;
@@ -2324,6 +2408,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._mergeQuery = "";
     this._mergeOlder = false;
     this._mergeHint = false;
+    this._mergeAsk = false;
     this._setMode("merge");
   }
 
@@ -2618,6 +2703,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   private _onMergeTarget(event: Event): void {
     this._mergeTarget = (event.currentTarget as HTMLInputElement).value;
     this._mergeHint = false;
+    this._mergeAsk = false;
   }
 
   private _onMergeQuery(event: Event): void {
@@ -2684,6 +2770,19 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     if (!target) {
       this._mergeHint = true;
       void this.focusAfterRender('input[name="merge-target"]');
+      return;
+    }
+    const other = this.snapshot?.parcels.find((candidate) => candidate.id === target);
+    const { timeZone } = this._dayContext();
+    if (!this._mergeAsk && other && packagesConflict(parcel, other, timeZone)) {
+      // Two packages, most likely: ask before merging them, with focus on
+      // Cancel, so a double press doesn't answer (#45).
+      this._mergeAsk = true;
+      this._mergeAskedAt = Date.now();
+      void this.focusAfterRender("[data-cancel]");
+      return;
+    }
+    if (this._mergeAsk && Date.now() - this._mergeAskedAt < MERGE_ANYWAY_DELAY_MS) {
       return;
     }
     // The open parcel is the target: the chosen one is merged into it.

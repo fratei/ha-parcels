@@ -233,6 +233,7 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     merchant: str(raw.merchant),
     seller: str(raw.seller),
     name: str(raw.name),
+    carried_orders: count(raw.carried_orders),
     carrier: str(raw.carrier),
     carrier_name: str(raw.carrier_name),
     tracking_number: str(raw.tracking_number),

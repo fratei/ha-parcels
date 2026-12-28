@@ -613,6 +613,12 @@ def _shipment_ids(urls: tuple[str, ...]) -> list[str]:
     return ids
 
 
+def link_shipment_ids(links: tuple[Link, ...]) -> list[str]:
+    """Return the shipments the Amazon links of an e-mail name, as this
+    parser reads them (see ``_shipment_ids``)."""
+    return _shipment_ids(_amazon_urls(links))
+
+
 def _link_asins(link: Link) -> list[str]:
     """Return the ASINs of the Amazon product pages a link goes to."""
     return [

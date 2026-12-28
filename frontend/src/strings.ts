@@ -427,6 +427,16 @@ export const STRINGS = {
     "Not confirmed: these name the same order, which may come in more than one package. Merge the one about this package, or rule out the others.",
   possibleHintSameOrderOne:
     "Not confirmed: both name the same order, which may come in more than one package. Merge it if it's about the same package, or rule it out.",
+  possibleHintBoxMore:
+    "An order was merged into this box. Merge any other order that came in it, then select Done.",
+  possibleHintBoxMoreOrder:
+    "Another order was merged into this box. Merge this one too if it came in it, or rule it out.",
+  boxMoreTitle: "Merge another order into this box?",
+  mergeMakesPrivate: "Merging makes it private: only its owners will see it.",
+  orderNewsHint:
+    "Select Edit and add the tracking number of the package that came. Once one of the order's packages is delivered, this leaves Needs review by itself.",
+  boxMoreHint: "Merge each other order that came in this box. Select Done when the others didn't.",
+  boxDoneLabel: "Done: no other order came in {title}",
   candidateEmail: "1 e-mail from {name}",
   candidateEmails: "{count} e-mails from {name}",
   candidateUpdate: "1 update from {name}",
@@ -781,6 +791,14 @@ export const STRINGS = {
   mergeChoose: "Parcel",
   mergeConfirm: "Merge",
   mergeChooseFirst: "Choose a parcel first.",
+  mergeAnotherPackage: "Another package: {package}",
+  mergeConflictQuestion: "These look like two packages: {first}, and {second}. Merge anyway?",
+  mergeConflictSplit: "You can take it apart later with Split…",
+  mergeAnyway: "Merge anyway",
+  packageDue: "due {date}",
+  packageDelivered: "delivered {date}",
+  dayToday: "today",
+  dayTomorrow: "tomorrow",
   mergeSearch: "Search",
   mergeSearchPlaceholder: "Shop, item, order, number or carrier",
   mergeShowOlder: "Show older ({count})",
@@ -963,6 +981,7 @@ export const REASON_LABELS: Readonly<Record<string, string>> = {
   ai_rejected: "The local AI's answer didn't pass the checks",
   restored: "Moved back from Filtered",
   payment_request: "A payment request from a carrier that never asks for payment online",
+  order_news: "The shop names no package, and all the order's packages are still on their way",
 };
 
 /** What each failed check on an AI answer means, as docs/ai-benchmark.md explains it. */
@@ -1027,6 +1046,7 @@ export const NOTE_MEANINGS: Readonly<Record<string, string>> = {
   item_is_carrier_label: "In a carrier's e-mail, an item that only names the sender, the carrier or the shipper was dropped, such as Envios Exemplo in your Envios Exemplo package.",
   item_placeholder: "A generic placeholder given as an item, such as Item 1, was dropped.",
   item_fragment: "Pieces of a promotion or a footer given as items, such as Recomende or e ganhe, were dropped.",
+  item_size_or_label: "A size alone, such as S or 38, or a label of the shop's item table, such as TAMANHO: Azul-M, given as an item was dropped.",
   kind_from_text: "The e-mail's words give a different status from the answer's, and theirs was used.",
   out_for_delivery_not_today: "Out for delivery, with a later delivery date and no such words in the e-mail, was read as in transit.",
   eta_dropped_for_kind: "A date was dropped, as no delivery is pending in e-mails of this kind.",
@@ -1038,6 +1058,7 @@ export const NOTE_MEANINGS: Readonly<Record<string, string>> = {
   carrier_unproven: "The shop, such as Amazon, was given as the carrier without proof that it delivers, so the carrier was left empty.",
   merchant_from_sender_name: "A shop given as a domain was named from the sender's name.",
   merchant_from_text: "A shop given as a domain was named from a line of the e-mail.",
+  merchant_whole_words: "A shop's name cut in the middle of a word was completed: from the sender's name when that holds it, else from the e-mail's own words.",
   pickup_point_not_pickup: "An address the e-mail doesn't give as a pickup point was dropped.",
   pickup_point_generic: "A generic pickup point, such as a branch, was dropped.",
 };
@@ -1091,6 +1112,7 @@ export const MERGE_REASON_LABELS: Readonly<Record<string, string>> = {
   same_number: "same tracking number",
   same_merchant_eta: "same shop and delivery date",
   same_merchant_day: "same shop, delivered on the expected day",
+  box_more: "same shop, expected the same day",
   same_merchant_domain: "the shop's tracked shipment followed its order",
   same_order: "same order",
   same_reference: "same shipment reference",

@@ -221,10 +221,11 @@ describe("labels", () => {
 });
 
 describe("errorMessage", () => {
-  test("uses the error's message", () => {
-    assert.equal(errorMessage({ code: "not_found", message: "Parcel not found" }), "Parcel not found");
-    assert.equal(errorMessage(new Error("Boom")), "Boom");
-    assert.equal(errorMessage("Plain text"), "Plain text");
+  test("uses the error's message, as a sentence", () => {
+    assert.equal(errorMessage({ code: "not_found", message: "Parcel not found" }), "Parcel not found.");
+    assert.equal(errorMessage(new Error("Boom")), "Boom.");
+    assert.equal(errorMessage("Plain text"), "Plain text.");
+    assert.equal(errorMessage("Is it?"), "Is it?");
     assert.equal(errorMessage({ code: "unknown_command" }), "unknown_command");
     assert.equal(errorMessage(null), "Unknown error");
     assert.equal(errorMessage({ message: "" }), "Unknown error");
@@ -233,8 +234,17 @@ describe("errorMessage", () => {
   test("leaves out Home Assistant's prefix of a validation error", () => {
     const refused = { code: "service_validation_error", message: "Validation error: This parcel is private to someone else." };
     assert.equal(errorMessage(refused), "This parcel is private to someone else.");
-    assert.equal(errorMessage(new Error("Validation error: Parcel not found")), "Parcel not found");
+    assert.equal(errorMessage(new Error("Validation error: Parcel not found")), "Parcel not found.");
     assert.equal(errorMessage({ message: "Validation error: " }), "Validation error:");
-    assert.equal(errorMessage({ message: "Not a Validation error: here" }), "Not a Validation error: here");
+    assert.equal(errorMessage({ message: "Not a Validation error: here" }), "Not a Validation error: here.");
+  });
+
+  test("gives back the full stop Home Assistant drops from a translated message (#39 round 2)", () => {
+    const refused = {
+      code: "service_validation_error",
+      message:
+        "2 packages of this order are on their way. Select Edit and add the tracking number of the one that came",
+    };
+    assert.match(errorMessage(refused), /of the one that came\.$/);
   });
 });

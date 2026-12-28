@@ -88,6 +88,18 @@ describe("renderChip", () => {
     );
   });
 
+  test("keeps a box's other orders on its line when the names are cut (#48)", () => {
+    const html = chip({
+      merchant: "Amazon",
+      name: "3 orders: Escova de dentes elétrica Exemplo; Capa para telemóvel Exemplo, azul; +1",
+      carried_orders: 3,
+    });
+    assert.match(
+      html,
+      /<span class="chip-orders">3 orders: Escova de dentes elétrica Exemplo; Capa para telemóvel Exemplo, azul;<\/span><span class="chip-more">\+1<\/span>/,
+    );
+  });
+
   test("says first that a parcel is late, also to screen readers", () => {
     const parcel = makeParcel({ merchant: "Example Shop", carrier: "ups", window_start: "13:00", window_end: "15:00" });
     const placement = { kind: "late", from: "2026-07-15", to: "2026-07-15", expected: "2026-07-14" } as const;

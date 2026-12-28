@@ -6,6 +6,7 @@ import {
   amazonMark,
   etaRange,
   isActiveParcel,
+  packagesConflict,
   possibleGroups,
   possibleHint,
   possibleMatches,
@@ -166,6 +167,29 @@ describe("rankMergeCandidates", () => {
     assert.deepEqual(ids(likely), ["shop", "other", "order"]);
     assert.deepEqual(ids(older), ["archived", "cancelled"]);
     assert.deepEqual(ids(rankMergeCandidates(parcels, self, ctx).likely), ["order", "shop", "other"]);
+  });
+
+  test("puts the parcels that look like another package after the others (#45)", () => {
+    const box = makeParcel({
+      id: "box",
+      merchant: "Example Shop",
+      carrier: "ctt",
+      tracking_number: "RR123456721PT",
+      eta_start: "2026-07-14",
+      eta_end: "2026-07-14",
+    });
+    const parcels = [
+      box,
+      makeParcel({
+        id: "dpd",
+        merchant: "Example Shop",
+        carrier: "dpd",
+        tracking_number: "05347220000212",
+        eta_start: "2026-07-14",
+      }),
+      makeParcel({ id: "order", merchant: "Example Shop", eta_start: "2026-07-15" }),
+    ];
+    assert.deepEqual(ids(rankMergeCandidates(parcels, box, ctx).likely), ["order", "dpd"]);
   });
 
   test("Amazon's tracking marks a candidate it points away from, unless it rules it out", () => {
@@ -518,5 +542,30 @@ describe("possible matches", () => {
     const alone = matches.filter((match) => match.reason === "same_order");
     assert.deepEqual(possibleGroups(alone), [{ hint: possibleHint(alone), matches: alone }]);
     assert.deepEqual(possibleGroups([]), []);
+  });
+});
+
+describe("packagesConflict", () => {
+  const TZ = "Europe/Lisbon";
+  const ctt = makeParcel({ carrier: "ctt", tracking_number: "RR123456721PT" });
+  const delivered = (at: string): Parcel =>
+    makeParcel({ status: "delivered", delivered_at: at, status_time: at });
+
+  test("tells two packages by their numbers, their carriers' networks and their days (#45)", () => {
+    const other = (overrides: Partial<Parcel>): boolean =>
+      packagesConflict(ctt, makeParcel(overrides), TZ);
+    assert.equal(other({ carrier: "dpd", tracking_number: "05347220000212" }), true);
+    assert.equal(other({ carrier: "ctt", tracking_number: "RR123456722PT" }), true);
+    assert.equal(other({ carrier: "ctt", tracking_number: "rr 123456721 pt" }), false);
+    assert.equal(other({ carrier: "dpd" }), true);
+    assert.equal(other({ carrier: "ctt_expresso" }), false);
+    assert.equal(other({ merchant: "Example Shop" }), false);
+    assert.equal(
+      packagesConflict(makeParcel({ carrier: "ctt" }), makeParcel({ carrier: "dpd" }), TZ),
+      false,
+    );
+    const day = delivered("2026-12-22T10:00:00Z");
+    assert.equal(packagesConflict(day, delivered("2026-12-23T10:00:00Z"), TZ), true);
+    assert.equal(packagesConflict(day, delivered("2026-12-22T15:00:00Z"), TZ), false);
   });
 });

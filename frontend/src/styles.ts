@@ -461,6 +461,21 @@ export const chipStyles = css`
     font-size: 0.75rem;
     line-height: 1.3;
   }
+  /* A box's orders: the names take the ellipsis, the "+N" stays (#48). */
+  .chip-items.orders {
+    display: flex;
+    gap: 0.25em;
+    min-width: 0;
+  }
+  .chip-orders {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip-more {
+    flex: none;
+  }
   .chip-title.unknown,
   .chip-items.unknown {
     color: var(--secondary-text-color, #727272);

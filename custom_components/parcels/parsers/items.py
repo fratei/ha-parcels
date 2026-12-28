@@ -136,6 +136,54 @@ def is_placeholder_item(title: str) -> bool:
     return _PLACEHOLDER_RE.fullmatch(item_key(title)) is not None
 
 
+# --- Sizes and labels --------------------------------------------------------
+
+# A size alone, folded: "S", "XXL", "S/M", "38", "38,5", "EU 42", "6-7 anos",
+# "12 meses", "One size".
+_LETTER_SIZE = r"(?:[2-6]?x{0,4}[sl]|m|[2-6]?xl)"
+_NUMBER_SIZE = (
+    r"(?:(?:eu|uk|us|fr|it) ?)?\d{1,3}(?:[.,]5)?(?: ?[-/] ?\d{1,3}(?:[.,]5)?)?"
+    r"(?: ?(?:anos?|anos|years?|yrs?|y|jahre|ans|anni|jaar|meses|months?|monate"
+    r"|mois|mesi|maanden|m|cm))?"
+)
+_ONE_SIZE = (
+    r"(?:tamanho|talla|taglia|taille) unic[oa]|taille unique|one ?size"
+    r"(?: fits all)?|einheitsgrosse|unic[oa]|unique|tu"
+)
+_SIZE = rf"(?:{_LETTER_SIZE}(?: ?[-/] ?{_LETTER_SIZE})?|{_NUMBER_SIZE}|{_ONE_SIZE})"
+_SIZE_RE = re.compile(_SIZE)
+# A shop's label for an item's size, quantity or colour, in our languages.
+_ITEM_LABEL = (
+    r"(?:tamanho|quantidade|qtde?|quant|cor|medida"
+    r"|talla|cantidad|cant|color|tamano"
+    r"|size|qty|quantity|colou?r"
+    r"|grosse|menge|farbe|anzahl|anz"
+    r"|taille|quantite|qte|couleur|pointure"
+    r"|taglia|quantita|qta|colore|misura"
+    r"|maat|aantal|kleur)\.?"
+)
+# A label line: the labels alone ("TAMANHO / QUANTIDADE"), a label and a
+# value ("QUANTIDADE: 2", "TAMANHO: Azul-M"), or a label and a size ("Size M").
+_LABEL_LINE_RE = re.compile(
+    rf"{_ITEM_LABEL}(?: ?/ ?{_ITEM_LABEL})*(?: ?:.*| (?:{_SIZE}|\d{{1,3}}))?"
+)
+
+
+def is_size_or_label(title: str) -> bool:
+    """Return True for a title that is a size or a shop's label, not a product.
+
+    Local models list an item's size ("S", "38", "6-7 anos") and the
+    labels of the shop's item table ("TAMANHO: Azul-M", "QUANTIDADE: 2",
+    "Size / Qty") as items. ``"Size Matters T-shirt"`` and ``"Cabo USB-C 2
+    m"`` aren't.
+    """
+    folded = " ".join(fold(title).split())
+    return bool(folded) and (
+        _SIZE_RE.fullmatch(folded) is not None
+        or _LABEL_LINE_RE.fullmatch(folded) is not None
+    )
+
+
 # --- Fragments ---------------------------------------------------------------
 
 # Single words that promotions and footers put on a line of their own, which

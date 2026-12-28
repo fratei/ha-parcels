@@ -34,6 +34,7 @@ from custom_components.parcels.models import (
     merchant_key,
     one_day,
     order_key,
+    orders_name,
     shop_key,
     shown_items,
 )
@@ -2790,3 +2791,96 @@ def test_a_customs_hold_keeps_what_its_notices_say() -> None:
     add(7, ParcelStatus.IN_TRANSIT)
     assert parcel.state.customs is None
     assert parcel.state.customs_settled is None
+
+
+def _carried(index: int, name: str | None, items: tuple[str, ...] = ()) -> Origin:
+    """Return the Parcel app's tracking of an Amazon order's shipment, and
+    what Amazon's e-mail lists, joined to a carrier's package (#38)."""
+    return _origin(
+        f"o{index}",
+        source=Source.PARCELAPP,
+        time=at(hours=index),
+        order_numbers=(f"40{index}-1234567-1234567",),
+        amazon_shipment_id=f"Sh{index}pment0",
+        name=name,
+        items=items,
+    )
+
+
+def test_a_box_carrying_several_orders_is_named_by_them() -> None:
+    """A package carrying several orders' shipments is named by its orders,
+    not by the last one joined, and each order the e-mails name no item of
+    shows what the Parcel app calls it as an item (#48)."""
+    box = _carrier("o0", carrier="correos_express", tracking_number="3230009955071001")
+    parcel = _parcel(
+        _event(S.OUT_FOR_DELIVERY, at(hours=9), origin="o0"),
+        origins=(
+            box,
+            _carried(1, "Encomenda da Amazon", items=("Pilhas AA (24)",)),
+            _carried(2, "Cabo USB-C 2 m"),
+            _carried(3, "Capa para telemóvel"),
+            _carried(4, "Lâmpada LED E27"),
+        ),
+    )
+    state = parcel.state
+    assert state.carried_orders == 4
+    assert state.name == "4 orders: Pilhas AA (24); Cabo USB-C 2 m; +2"
+    assert set(state.items) == {
+        "Cabo USB-C 2 m",
+        "Capa para telemóvel",
+        "Pilhas AA (24)",
+        "Lâmpada LED E27",
+    }
+
+
+@pytest.mark.parametrize(
+    ("names", "name"),
+    [
+        (
+            ("Garrafa térmica Exemplo, 500 ml", "Luvas de ciclismo Exemplo", "Capa"),
+            "3 orders: Garrafa térmica…; Capa; +1",
+        ),
+        (
+            ("Escova de dentes elétrica Exemplo", "Capa para telemóvel Exemplo, azul"),
+            "2 orders: Escova de dentes elétrica…; +1",
+        ),
+        (
+            ("Cabo USB-C 2 m", "Capa", "Caderno A5"),
+            "3 orders: Cabo USB-C 2 m; Capa; +1",
+        ),
+        (
+            ("Bateria", "Supercalifragilisticexpialidociousexemplo"),
+            "2 orders: Bateria; +1",
+        ),
+        (("Supercalifragilisticexpialidociousexemplo", "Outra"), "2 orders: Outra; +1"),
+    ],
+)
+def test_a_box_s_name_is_built_to_fit(names: tuple[str, ...], name: str) -> None:
+    """On a phone, a box's name fits 40 characters: descriptions cut after a
+    whole word, not a function word, or fewer of them, and the "+N" of the
+    others always there (#48)."""
+    box = _carrier("o0", carrier="correos_express", tracking_number="3230009955071001")
+    parcel = _parcel(
+        _event(S.OUT_FOR_DELIVERY, at(hours=9), origin="o0"),
+        origins=(
+            box,
+            *(_carried(index, label) for index, label in enumerate(names, 1)),
+        ),
+    )
+    assert orders_name(parcel, 40) == name
+    assert len(name) <= 40
+    assert orders_name(parcel, 7) is None
+    assert orders_name(parcel) == parcel.state.name
+
+
+def test_a_package_of_one_order_keeps_its_name() -> None:
+    """One order's package is named as the Parcel app calls it, as before."""
+    parcel = _parcel(
+        _event(S.SHIPPED, at(), origin="o1"),
+        origins=(_carried(1, "Cabo USB-C 2 m"), _carried(2, "Cabo USB-C")),
+    )
+    parcel.origins["o2"].order_numbers = parcel.origins["o1"].order_numbers
+    state = parcel.state
+    assert state.carried_orders == 0
+    assert state.name == "Cabo USB-C"
+    assert state.items == ()

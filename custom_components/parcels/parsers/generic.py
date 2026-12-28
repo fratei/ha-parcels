@@ -33,6 +33,7 @@ from .codes import find_code, has_code_label, mask_codes, strip_codes
 from .eta import find_eta
 from .lang import detect_language, fold, fold_aligned
 from .senders import SenderInfo, lookup, organizational_domain
+from .shopify import subject_order
 from .tracking import (
     TrackingMatch,
     check_digit_ok,
@@ -1134,6 +1135,9 @@ NOTE_KIND_FROM_BODY = "kind_from_body"
 NOTE_KIND_DEFAULT = "kind_default"
 NOTE_CHECK_DIGIT = "check_digit"
 NOTE_KIND_FROM_CODE = "kind_from_code"
+# WooCommerce's "your order is complete": the shop fulfilled the order, which
+# usually means it shipped, never that it was delivered (#39).
+NOTE_ORDER_COMPLETED = "order_completed"
 
 # Words that are not a shop's name in a From display name ("Example Shop
 # Orders", "No-Reply | Example", "Customer Service - Example").
@@ -1469,6 +1473,229 @@ _ORDER_SHORT_RE = re.compile(
 )
 _DATE_LIKE_RE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4}")
 _NON_ALNUM_RE = re.compile(r"[^0-9A-Z]")
+# PrestaShop's order reference: nine capital letters after "reference" in
+# our languages ("A sua encomenda com a refer\u00eancia KHWLILZLL foi enviada").
+_REFERENCE_RE = re.compile(
+    r"(?<![A-Za-z])(?i:refer[e\u00ea]ncia|r[e\u00e9]f[e\u00e9]rence|referenz"
+    r"|riferimento|referentie)\s*:?\s+(?P<value>[A-Z]{9})(?![A-Za-z0-9])"
+)
+# Nine-letter words of our languages a shop's e-mail may write in capitals
+# after "reference", e.g. a table's heading: never a reference (#39 round 1).
+_REFERENCE_WORDS = frozenset(
+    [
+        "ADDRESSES",
+        "AVAILABLE",
+        "CANCELLED",
+        "COMPLETED",
+        "CONFIRMED",
+        "CUSTOMERS",
+        "DELIVERED",
+        "DISCOUNTS",
+        "PROCESSED",
+        "PURCHASED",
+        "REFERENCE",
+        "SHIPMENTS",
+        "SUBSCRIBE",
+        "CANCELADA",
+        "CANCELADO",
+        "CONFIRMAR",
+        "CONTACTOS",
+        "DESCONTOS",
+        "DEVOLVIDA",
+        "DEVOLVIDO",
+        "ENCOMENDA",
+        "ENTREGUES",
+        "EXPEDIDAS",
+        "EXPEDIDOS",
+        "LEVANTADA",
+        "PAGAMENTO",
+        "PENDENTES",
+        "PROCESSAR",
+        "DESCUENTO",
+        "DEVUELTOS",
+        "DIRECCION",
+        "ENTREGADA",
+        "ENTREGADO",
+        "FACTURADA",
+        "FACTURADO",
+        "IMPUESTOS",
+        "PENDIENTE",
+        "PRODUCTOS",
+        "RECOGIDOS",
+        "ARTIKELNR",
+        "BESTELLER",
+        "GELIEFERT",
+        "LIEFERUNG",
+        "STORNIERT",
+        "VERSENDET",
+        "ZAHLUNGEN",
+        "COMMANDES",
+        "EXPEDIEES",
+        "LIVRAISON",
+        "PAIEMENTS",
+        "REMBOURSE",
+        "RETOURNES",
+        "ANNULLATO",
+        "INDIRIZZO",
+        "BEZORGING",
+        "GEBRUIKER",
+        "PRODUCTEN",
+        "VERZONDEN",
+    ]
+)
+# WooCommerce's "completed order" e-mail in our languages (#39): a whole
+# statement of its subject, the order's possessive first and "is complete"
+# last, with the shop's name anywhere between ("Your Example Shop order is
+# now complete", "A sua encomenda em Loja Exemplo está concluída"), or the
+# body's first statement ("We have finished processing your order."). As
+# whole statements, "once your order is complete", "is not complete yet" and
+# "is almost complete" never match (#39 round 1).
+_SHOP_GAP = r"(?:\s+[^.!?;\n]{1,60}?)?"
+_COMPLETED_SUBJECT_RE = re.compile(
+    r"(?:"
+    rf"your{_SHOP_GAP}\s+order{_SHOP_GAP}\s+(?:is|has\s+been)\s+(?:now\s+)?"
+    r"complete(?:d)?"
+    rf"|(?:(?:a|o)\s+)?(?:sua|tua|seu|teu){_SHOP_GAP}\s+(?:encomenda|compra|pedido)"
+    rf"{_SHOP_GAP}\s+(?:esta|foi)\s+(?:agora\s+)?conclu[ií]d[oa]"
+    rf"|(?:tu|su){_SHOP_GAP}\s+pedido{_SHOP_GAP}\s+(?:(?:ya\s+)?esta\s+complet[oa]"
+    r"|se\s+ha\s+completado|ha\s+sido\s+completado)"
+    rf"|(?:deine|ihre|dein|ihr){_SHOP_GAP}\s+bestellung{_SHOP_GAP}\s+"
+    r"(?:ist\s+(?:nun\s+|jetzt\s+)?abgeschlossen|wurde\s+abgeschlossen)"
+    rf"|(?:votre|ta){_SHOP_GAP}\s+commande{_SHOP_GAP}\s+(?:est\s+(?:maintenant\s+)?"
+    r"(?:terminee|complete)|a\s+ete\s+(?:terminee|completee))"
+    rf"|(?:il\s+)?(?:tuo|suo|vostro){_SHOP_GAP}\s+ordine{_SHOP_GAP}\s+"
+    r"(?:e\s+stato\s+completato|e\s+(?:ora\s+)?completo)"
+    rf"|(?:je|jouw|uw){_SHOP_GAP}\s+bestelling{_SHOP_GAP}\s+is\s+(?:nu\s+)?"
+    r"(?:afgerond|voltooid)"
+    r")"
+    r"(?:\s*[-|\u2013\u2014]\s*[^.!?;\n]{1,60})?"
+)
+_COMPLETED_BODY_RE = re.compile(
+    r"we\s+have\s+finished\s+processing\s+your\s+order"
+    r"|your\s+order(?:\s+at\s+[^.!?;\n]{1,60}?)?\s+has\s+been\s+marked\s+complete"
+    r"(?:\s+on\s+our\s+side)?"
+    r"|conclu[ií]mos\s+o\s+processamento\s+d[ao]\s+(?:sua|seu)\s+(?:encomenda|pedido)"
+    r"|hemos\s+terminado\s+de\s+procesar\s+tu\s+pedido"
+    r"|wir\s+haben\s+(?:deine|ihre)\s+bestellung\s+(?:abgeschlossen|bearbeitet)"
+    r"|nous\s+avons\s+termine\s+de\s+traiter\s+votre\s+commande"
+    r"|abbiamo\s+terminato\s+l['\u2019]?\s*elaborazione\s+del(?:l['\u2019]?\s*|\s+tuo\s+)"
+    r"ordine"
+    r"|we\s+zijn\s+klaar\s+met\s+het\s+verwerken\s+van\s+(?:je|uw)\s+bestelling"
+    r"|we\s+hebben\s+(?:je|uw)\s+bestelling\s+afgerond"
+)
+# What else may be complete: a refund, a return, a payment, a cancellation
+# or an exchange ("Your refund for order #4521 is complete").
+_NOT_THE_ORDER_RE = re.compile(
+    r"(?<![a-z])(?:refund\w*|return\w*|payment|cancel\w*|exchange\w*"
+    r"|reembols\w*|devolu\w*|pagamento|cancelament\w*|troca"
+    r"|devoluci\w*|pago|cancelaci\w*|cambio"
+    r"|ruckerstatt\w*|erstatt\w*|rucksend\w*|zahlung\w*|storn\w*|umtausch\w*"
+    r"|rembours\w*|retour\w*|paiement|annul\w*|echange"
+    r"|rimbors\w*|reso|cancellazion\w*"
+    r"|terugbetal\w*|betaling\w*|annuler\w*|ruil\w*)(?![a-z])"
+)
+# A statement that the order isn't complete yet, or almost, in our
+# languages: "A sua encomenda não está concluída", "Tu pedido todavía no
+# está completo", "Il tuo ordine non è stato completato" (#39 round 2). A
+# Spanish "no" only before its verb, as Portuguese "no" is "in the".
+_NOT_DONE_RE = re.compile(
+    r"(?<![a-z])(?:nao|ainda|quase|todavia|aun|casi|non|quasi|almost|nearly|not|yet"
+    r"|nicht|noch|fast|pas|presque|encore|niet|nog|bijna)(?![a-z])"
+    r"|(?<![a-z])no\s+(?:esta|ha|se|fue)(?![a-z])"
+    r"|n['\u2019]t(?![a-z])"
+)
+# A greeting that opens the body ("Hi Alex,", "Olá Alex,", "Sehr geehrte
+# Frau Exemplo,"), skipped to find its first statement.
+_GREETING_RE = re.compile(
+    r"(?:hi|hello|hey|dear|ola|oi|caro|cara|prezad[oa]|hola|estimad[oa]"
+    r"|buenos\s+dias|hallo|liebe[rs]?|sehr\s+geehrte[rs]?|guten\s+tag|bonjour"
+    r"|cher|chere|salut|ciao|salve|gentile|buongiorno|hoi|beste|geachte"
+    r"|goedendag)(?![a-z])[^,:!\n]{0,60}[,:!]?"
+)
+_BRACKETED_RE = re.compile(r"\s*\[[^\]\n]{1,60}\]\s*")
+_STATEMENT_RE = re.compile(r"(?P<text>[^.!?;\n]+)(?P<end>[.!?;]*)")
+
+
+def _statements(text: str) -> list[tuple[str, bool]]:
+    """Return the statements of a folded text, each with whether it asks."""
+    return [
+        (" ".join(match.group("text").split()), "?" in match.group("end"))
+        for match in _STATEMENT_RE.finditer(text)
+        if match.group("text").strip()
+    ]
+
+
+def _opening(text: str) -> tuple[str, bool] | None:
+    """Return the body's first statement, after a greeting in its first
+    lines, folded, and whether it asks."""
+    lines = [line.strip() for line in fold(text[:KIND_BODY_CHARS]).splitlines()]
+    lines = [line for line in lines if line]
+    for index, line in enumerate(lines[:5]):
+        if (greeting := _GREETING_RE.match(line)) is not None:
+            rest = [line[greeting.end() :].strip(), *lines[index + 1 :]]
+            break
+    else:
+        rest = lines
+    statements = _statements("\n".join(part for part in rest if part))
+    return statements[0] if statements else None
+
+
+def order_completed(
+    subject: str,
+    text: str,
+    kind: MailKind | None = None,
+    source: str = "",
+) -> bool:
+    """Return whether an e-mail's own news is that the order is complete (#39).
+
+    A whole statement of the subject, or the body's first statement after
+    its greeting, as a main clause: never a question, nor over a kind the
+    e-mail gives otherwise (an order, a cancellation, a return, out for
+    delivery, ready for pickup, delivered). The subject's statement goes
+    over an order its body's ``source`` thanks for ("Gracias por tu
+    compra", WooCommerce's Spanish heading, #39 round 1).
+    """
+    if kind not in (None, MailKind.SHIPPED, MailKind.ORDER):
+        return False
+    heading = _BRACKETED_RE.sub(" ", fold(subject[:MAX_SUBJECT_CHARS]))
+    for statement, question in _statements(heading):
+        if (
+            not question
+            and (kind is not MailKind.ORDER or source == "body")
+            and _COMPLETED_SUBJECT_RE.fullmatch(statement)
+            and not _NOT_THE_ORDER_RE.search(statement)
+            and not _NOT_DONE_RE.search(statement)
+        ):
+            return True
+    if kind is MailKind.ORDER:
+        return False
+    opening = _opening(text)
+    return (
+        opening is not None
+        and not opening[1]
+        and not _NOT_THE_ORDER_RE.search(opening[0])
+        and not _NOT_DONE_RE.search(opening[0])
+        and (
+            _COMPLETED_BODY_RE.fullmatch(opening[0]) is not None
+            or _COMPLETED_SUBJECT_RE.fullmatch(opening[0]) is not None
+        )
+    )
+
+
+# A bare order name in a subject, from a sender without a reader of its own,
+# is an order only when it's long, with digits: "Your Glovo order 8H3K2 has
+# been delivered" or "Your ticket order TK2026A is confirmed" name no parcel
+# (#39 round 2).
+_BARE_MIN_CHARS = 8
+_BARE_MIN_DIGITS = 4
+
+
+def _long_bare(name: str) -> bool:
+    """Return whether a bare order name is long enough for the generic reader."""
+    return (
+        len(name) >= _BARE_MIN_CHARS
+        and sum(char.isdigit() for char in name) >= _BARE_MIN_DIGITS
+    )
 
 
 def find_order_numbers(text: str) -> list[str]:
@@ -1495,8 +1722,26 @@ def find_order_numbers(text: str) -> list[str]:
             if folded[match.start() : start].rstrip().endswith("#"):
                 value = f"#{value}"
             found.append((start, value))
+    for match in _REFERENCE_RE.finditer(text):
+        value = match.group("value")
+        if value in seen or value in _REFERENCE_WORDS or _written_as_word(value, text):
+            continue
+        seen.add(value)
+        found.append((match.start("value"), value))
     found.sort()
     return [value for _, value in found[:MAX_ORDER_NUMBERS]]
+
+
+def _written_as_word(value: str, text: str) -> bool:
+    """Return whether nine capitals are a word the e-mail also writes in
+    small letters ("ENCOMENDA" and "encomenda"): a reference never is."""
+    folded = value.casefold()
+    return any(
+        word != value and word.casefold() == folded for word in _WORD_RE.findall(text)
+    )
+
+
+_WORD_RE = re.compile(r"[^\W\d_]+")
 
 
 # Pickup point labels. Strong labels may stand alone on a line (the point
@@ -1623,6 +1868,12 @@ def _merchant(message: MailMessage, info: SenderInfo | None, domain: str) -> str
     if info is not None:
         return info.name
     return organizational_domain(domain) if domain else None
+
+
+def reader_merchant(message: MailMessage) -> str | None:
+    """Return the shop this reader names for an e-mail (see ``_merchant``)."""
+    domain = (message.sender_domain or "").lower()
+    return _merchant(message, lookup(domain) if domain else None, domain)
 
 
 def _host(url: str) -> str:
@@ -1760,10 +2011,18 @@ def parse_generic(
         f"{subject}\n{text[:KIND_BODY_CHARS]}"
     )
     kind, source = detect_kind(subject, text, lang=language)
+    completed = order_completed(subject, text, kind, source)
+    if completed:
+        # Shipped, usually; never delivered.
+        kind = MailKind.SHIPPED
     locker = kind in _LOCKER_KINDS
     # Numbers are read without the codes, so a PIN is never one of them.
     plain = f"{mask_codes(subject, locker=locker)}\n{mask_codes(text, locker=locker)}"
     orders = find_order_numbers(plain)
+    if not orders and (bare := subject_order(subject)) is not None and _long_bare(bare):
+        # "Your order EX104063771596259001 has been successfully delivered"
+        # (#39 round 1).
+        orders = [bare]
     numbers = _numbers(message, info, orders, plain)
     code: str | None = None
     if len(numbers) <= 1:
@@ -1775,7 +2034,7 @@ def parse_generic(
     if not numbers and (kind is None or not orders) and not only_code:
         return None
 
-    notes: list[str] = []
+    notes: list[str] = [NOTE_ORDER_COMPLETED] if completed else []
     if only_code:
         kind = MailKind.CODE
         notes.append(NOTE_KIND_FROM_CODE)

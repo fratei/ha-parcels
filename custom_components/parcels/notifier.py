@@ -149,7 +149,10 @@ Packages
     each once, and only those the device may show (see :func:`_holds`). A
     change in that alone is a quiet update. An order that no package may hold
     counts on its own. When an order stops riding along, its activity starts
-    again.
+    again. An order an Undo took out of a box was told as part of it: that
+    day, it starts no activity and sends no alert, nor counts for the shared
+    activity, until it has news of its own from a carrier, Amazon's tracking
+    or the user (see :func:`~.dedup.told_with_their_box`).
 
 Joined parcels
     A parcel merged into another today, as a relay join merges a shop's
@@ -294,7 +297,7 @@ from .const import (
 )
 from .customer_returns import linked_parcels, order_index, pickup_today
 from .customs import asks_payment, pay_by
-from .dedup import boxes_of_day
+from .dedup import boxes_of_day, told_with_their_box
 from .interruptions import (
     NO_QUIET_HOURS,
     QuietHours,
@@ -310,6 +313,7 @@ from .models import (
     dt_from_str,
     local_date,
     merchant_key,
+    orders_name,
     shown_items,
 )
 from .muting import Muting
@@ -365,6 +369,8 @@ COMBINED_TITLE = "Parcels today"
 TEST_TAG = "parcels-test"
 MAX_TAG = 64
 MAX_TEXT = 40
+# A box's orders on the Lock Screen, built to fit (#48).
+MAX_ORDERS_NAME = 40
 MAX_NAME = 20
 MAX_PLACE = 28
 # The query parameters the dashboard opens details from.
@@ -1328,7 +1334,10 @@ def _parcel_content(
         parts = [text]
     parts += [name for name in _names(state) if name.casefold() != title.casefold()]
     if ctx.options.item_names and not parcel.private:
-        if items := shown_items(parcel):
+        if state.carried_orders and (name := orders_name(parcel, MAX_ORDERS_NAME)):
+            # A box carrying several orders shows them all (#48), built to fit.
+            parts.append(name)
+        elif items := shown_items(parcel):
             item = _clean(items[0], 30)
             more = len(items) - 1
             parts.append(f"{item} +{more} more" if more else item)
@@ -1406,10 +1415,13 @@ def _packages(
     """Return the parcels that count on a day, and what each package may hold.
 
     An order that one of the day's packages may hold rides along with it and
-    doesn't count. Each package gets the items of the public orders it may
-    hold, and every order it may hold: one that several packages may hold
-    rides with each of them.
+    doesn't count. Nor does an order an Undo took out of a box until it has
+    news of its own: devices were told of it as part of the box (see
+    :func:`~.dedup.told_with_their_box`). Each package gets the items of the
+    public orders it may hold, and every order it may hold: one that several
+    packages may hold rides with each of them.
     """
+    told = told_with_their_box(data, day)
     covered = boxes_of_day(data, parcels, day)
     items: dict[str, list[str]] = {}
     riding: dict[str, list[Parcel]] = {}
@@ -1419,7 +1431,11 @@ def _packages(
             if not parcel.private:
                 items.setdefault(box, []).extend(shown_items(parcel))
     return (
-        [parcel for parcel in parcels if parcel.id not in covered],
+        [
+            parcel
+            for parcel in parcels
+            if parcel.id not in covered and parcel.id not in told
+        ],
         {box: unique_items(names) for box, names in items.items()},
         riding,
     )

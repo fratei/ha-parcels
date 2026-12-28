@@ -340,8 +340,9 @@ class ReturnDeadlineSensor(_ComputedSensor):
     @callback
     def _async_compute(self) -> None:
         self._today = summary.today()
+        data = self.engine.data
         self._deadline = summary.return_deadline(
-            self.engine.data.parcels.values(), self._today
+            data.parcels.values(), self._today, data
         )
 
     @property

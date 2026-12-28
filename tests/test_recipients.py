@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 import dataclasses
+from datetime import UTC, datetime
 import json
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.auth.models import User
@@ -19,10 +21,11 @@ from pytest_homeassistant.typing import (
     WebSocketGenerator,
 )
 
-from custom_components.parcels.engine import ParcelsEngine
+from custom_components.parcels.engine import ParcelsEngine, _parse_with_recipient
 from custom_components.parcels.matching import ParcelFilter
 from custom_components.parcels.models import Parcel
-from custom_components.parcels.parsers.base import MailMessage
+from custom_components.parcels.parsers import parse_message
+from custom_components.parcels.parsers.base import MailMessage, SenderVerdict
 from custom_components.parcels.parsers.normalize import message_from_bytes
 from custom_components.parcels.recipients import (
     AMBIGUOUS,
@@ -31,6 +34,7 @@ from custom_components.parcels.recipients import (
     Person,
     Recipient,
     match,
+    names_a_person,
     normal,
     outcome,
     recipient_fields,
@@ -48,6 +52,7 @@ from .common import (
 )
 
 NOW = "2026-11-17 10:00:00+00:00"
+LISBON = ZoneInfo("Europe/Lisbon")
 CTT = "carriers/ctt_in_transit_pt.eml"
 # The people's entities, named after them.
 ALEX_ID = "person.alex_example"
@@ -245,6 +250,35 @@ def test_matching_a_name_with_the_people(
     name: str, crowd: list[tuple[str, str]], expected: str
 ) -> None:
     assert match(name, people(*crowd)) == expected
+
+
+def test_a_shop_is_never_a_person_of_the_home() -> None:
+    """A sender line naming someone of the home, as on a return they send,
+    names no shop (#42 round 1)."""
+    message = MailMessage(
+        message_id="<cex-return@example.com>",
+        provider_id="cex-return",
+        provider="graph",
+        mailbox="alex@example.com",
+        sender="notificaciones@correosexpress.com",
+        sender_name="Correos Express",
+        subject="Tu envío está en reparto",
+        date=datetime(2026, 11, 17, 9, tzinfo=UTC),
+        text=(
+            "Hola,\nTu envío 3230009955071001 está en reparto y lo recibirás hoy.\n"
+            "De: ALEX EXAMPLE\nPara: TIENDA EJEMPLO S.L.\n"
+        ),
+    )
+    verdict = SenderVerdict(domain="correosexpress.com", authenticated=True, known=True)
+    crowd = people(ALEX, SAM)
+    assert parse_message(message, verdict, LISBON).merchant == "ALEX EXAMPLE"
+
+    result = _parse_with_recipient(message, verdict, LISBON, frozenset(), crowd)
+
+    assert result.is_parcel
+    assert result.merchant is None
+    assert not names_a_person("Sam", crowd)
+    assert not names_a_person("Tienda Ejemplo", crowd)
 
 
 def test_a_persons_user_name_counts() -> None:
