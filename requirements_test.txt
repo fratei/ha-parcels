@@ -6,3 +6,9 @@ ruff==0.17.4
 hassil==3.12.1
 home-assistant-intents==2026.10.27
 gazetteer-matcher==1.1.0
+# Home Assistant 2026.11's Bluetooth libraries: pytest-homeassistant's
+# fixtures patch them for every test, and habluetooth 10 dropped one.
+habluetooth==7.1.2
+bluetooth-adapters==2.4.0
+bluetooth-auto-recovery==1.6.4
+bluetooth-data-tools==1.29.24
