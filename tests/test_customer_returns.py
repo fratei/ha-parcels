@@ -35,6 +35,7 @@ from custom_components.parcels.dedup import (
     add_owner,
     add_owner_to,
     apply_contribution,
+    mark_not_mine,
     remove_message,
     remove_owner_from,
 )
@@ -607,20 +608,25 @@ def test_no_inferred_delivery_for(case: str) -> None:
     assert parcel.events == events
 
 
-def test_removing_a_return_takes_back_its_inferred_delivery() -> None:
+@pytest.mark.parametrize("not_mine", [False, True], ids=["mine", "not-mine"])
+def test_removing_a_return_takes_back_its_inferred_delivery(not_mine: bool) -> None:
     data = ParcelsData()
     parcel_id = _shipped(data, "msg:s1#0")
     entry = _apply(data, "m1", _nov(10))
     infer_return_deliveries(data, _nov(10))
     parcel = data.parcels[parcel_id]
-    parcel.archived = _nov(12)
+    if not_mine:
+        mark_not_mine(data, parcel_id, _nov(12))
+    else:
+        parcel.archived = _nov(12)
     assert remove_return(data, entry.id, _nov(13)) is entry
     assert entry.id not in data.returns
     assert parcel.state.status is ParcelStatus.SHIPPED
     assert not any(event.inferred for event in parcel.events)
     assert parcel.updated == _nov(13)
-    # Not finished any more: back on the page.
-    assert parcel.archived is None
+    # Not finished any more: back on the page, unless it isn't for the home.
+    assert parcel.archived == (_nov(12) if not_mine else None)
+    assert parcel.not_mine is not_mine
     with pytest.raises(KeyError):
         remove_return(data, entry.id, _nov(13))
 

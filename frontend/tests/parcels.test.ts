@@ -512,6 +512,37 @@ describe("possible matches", () => {
     );
   });
 
+  test("say when the carrier's e-mails name the shop, not the order (#54)", () => {
+    const moving = (id: string): Parcel => box(id, "2026-07-18", { status: "in_transit", delivered_at: null });
+    const lamp = makeParcel({ id: "lamp", merchant: "Example Shop", items: ["Lumen desk lamp"] });
+    const asked = [
+      suggestion("s1", moving("g1"), [order, lamp], "same_merchant"),
+      suggestion("s2", moving("g2"), [order], "same_merchant"),
+    ];
+    assert.equal(
+      possibleHint(possibleMatches(asked, "order")),
+      "Not confirmed: the carrier's e-mails for these packages name the shop, not the order. Merge the one this order came in, or rule out the others.",
+    );
+    assert.equal(
+      possibleHint(possibleMatches(asked.slice(1), "order")),
+      "Not confirmed: the carrier's e-mails for this package name the shop, not the order. Merge it if this order came in it, or rule it out.",
+    );
+    assert.equal(
+      possibleHint(possibleMatches(asked, "g1")),
+      "Not confirmed: the carrier's e-mails for this package name the shop, not the order. Merge the order that came in it, or rule out the others.",
+    );
+    assert.equal(
+      possibleHint(possibleMatches(asked, "g2")),
+      "Not confirmed: the carrier's e-mails for this package name the shop, not the order. Merge the order if it came in it, or rule it out.",
+    );
+    assert.deepEqual(
+      possibleGroups(possibleMatches([...asked, suggestion("s3", box("b3", "2026-07-18"), [order])], "order")).map(
+        (group) => group.key,
+      ),
+      ["same_merchant", ""],
+    );
+  });
+
   test("give the order's packages their own hint beside a carrier's delivery", () => {
     const out = (id: string): Parcel => box(id, "2026-07-18", { status: "out_for_delivery", delivered_at: null });
     const delivery = makeParcel({ ...order, id: "delivery", status: "delivered" });

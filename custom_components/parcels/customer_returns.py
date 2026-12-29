@@ -354,6 +354,10 @@ def remove_return(data: ParcelsData, entry_id: str, now: datetime) -> ReturnEntr
             event for event in parcel.events if not _inferred_by_return(event)
         ]
         parcel.touch(now)
-        if parcel.archived is not None and not parcel.state.terminal:
+        if (
+            parcel.archived is not None
+            and not parcel.state.terminal
+            and not parcel.not_mine
+        ):
             parcel.archived = None
     return entry

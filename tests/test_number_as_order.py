@@ -731,14 +731,18 @@ def shop_package(name: str, number: str, hours: float) -> Contribution:
     )
 
 
-def one_gls_parcel(data: ParcelsData) -> None:
+def one_gls_parcel(data: ParcelsData, *, shop: bool = False) -> None:
     """Assert one parcel, not a guess, showing GLS Portugal's number and
-    still found by the other, its order."""
+    still found by the other: its order, or once the ``shop``'s own order is
+    known, a reference (#54)."""
     ((_, parcel),) = data.parcels.items()
     assert parcel.auto_merged is None
     state = parcel.state
     assert (state.tracking_number, state.carrier) == (GLS_LOCAL, "gls")
-    assert GLS_NUMBER in state.order_numbers
+    if shop:
+        assert (state.order_numbers, state.references) == ((SHOP_ORDER,), (GLS_NUMBER,))
+    else:
+        assert GLS_NUMBER in state.order_numbers
 
 
 @pytest.mark.parametrize("shop_first", [True, False])
@@ -758,7 +762,7 @@ def test_gls_s_own_notice_joins_the_shop_s_parcel(shop_first: bool) -> None:
 
     assert applied.parcel_id == first
     assert applied.auto_merged is None
-    one_gls_parcel(data)
+    one_gls_parcel(data, shop=True)
     assert not reconcile(data, at(hours=73)).suggestions
 
 

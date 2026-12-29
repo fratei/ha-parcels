@@ -36,6 +36,7 @@ from custom_components.parcels.dedup import (
     REASON_AMAZON_TRACKING,
     REASON_BOX_MORE,
     REASON_RELAY,
+    REASON_SAME_MERCHANT,
     REASON_SAME_MERCHANT_DAY,
     REASON_SAME_MERCHANT_DOMAIN,
     REASON_SAME_MERCHANT_ETA,
@@ -51,6 +52,7 @@ from custom_components.parcels.dedup import (
     DedupError,
     MergeSuggestion,
     Reconciled,
+    _may_hold,
     _pair_by_relay,
     _same_place,
     accept_suggestion,
@@ -85,6 +87,7 @@ from custom_components.parcels.dedup import (
     undo_hand_merge,
     update_parcel,
 )
+from custom_components.parcels.export import parcel_row
 from custom_components.parcels.models import (
     AutoMerge,
     HandMerge,
@@ -9319,7 +9322,10 @@ def test_relay_to_a_package_nobody_owns_is_suggested() -> None:
     [pytest.param("Amazon.es", id="known"), pytest.param("Loja Exemplo", id="mailing")],
 )
 def test_relay_needs_a_package_naming_no_shop(merchant: str) -> None:
-    """A package of a shop Parcels knows, or one whose own e-mails it reads."""
+    """A package of a shop Parcels knows, or one whose own e-mails it reads.
+
+    The shop whose e-mails it reads may have sent it: Parcels asks about its
+    open order (#54)."""
     data = ParcelsData()
     shop = contribution(
         "msg:l1#0",
@@ -9337,8 +9343,18 @@ def test_relay_needs_a_package_naming_no_shop(merchant: str) -> None:
 
     result = _read_all(data, [shop, *mails], _nov(13, 15))
 
-    assert not result.suggestions
     assert len(data.parcels) == 3
+    asked = (
+        [(_holder(data, "msg:c1#0").id, (_holder(data, "msg:l1#0").id,))]
+        if merchant == "Loja Exemplo"
+        else []
+    )
+    assert [
+        (s.parcel_id, s.candidates)
+        for s in result.suggestions
+        if s.reason == REASON_SAME_MERCHANT
+    ] == asked
+    assert not [s for s in result.suggestions if s.reason != REASON_SAME_MERCHANT]
 
 
 def test_relay_needs_the_shops_own_e_mails() -> None:
@@ -9443,10 +9459,11 @@ def test_relay_reads_the_shops_first_news_of_each(read: Reader) -> None:
     assert parcel.auto_merged.reason == REASON_RELAY
 
 
-def test_relay_leaves_a_package_naming_the_shops_seller_to_the_day() -> None:
+def test_relay_leaves_a_package_naming_the_shops_seller_to_the_shop() -> None:
     """The carrier may name the seller of a marketplace's order.
 
-    Then the day's rule joins them, and the relay adds no suggestion.
+    Then the shop's rule joins them as the carrier's first e-mail comes, and
+    the relay adds no suggestion (#54).
     """
     data = ParcelsData()
     seller = "Loja Exemplo"
@@ -9462,7 +9479,7 @@ def test_relay_leaves_a_package_naming_the_shops_seller_to_the_day() -> None:
     assert not result.suggestions
     [parcel] = data.parcels.values()
     assert parcel.auto_merged is not None
-    assert parcel.auto_merged.reason == REASON_SAME_MERCHANT_DAY
+    assert parcel.auto_merged.reason == REASON_SAME_MERCHANT
 
 
 def test_relay_leaves_a_pair_another_rule_suggested() -> None:
@@ -10456,3 +10473,493 @@ def test_news_that_an_unknown_order_came_waits_for_the_carriers(
     together = _holder(data, "msg:o1#0").id == _holder(data, "msg:b1#0").id
     assert together is paired
     assert _holder(data, "msg:b1#0").state.status is ParcelStatus.DELIVERED
+
+
+# --- A shop's order and the package its carrier names the shop on (#54) --------
+# A small shop's e-mails often give no tracking number, and no days. GLS's
+# notice names the shop and gives a number of its own as the "pedido".
+
+SHOP_54 = "Moda Exemplo"
+ORDER_54 = "50000000001"
+OTHER_ORDER_54 = "50000000002"
+PEDIDO_54 = "460000000001"
+GLS_54 = "1405000001"
+OTHER_GLS_54 = "1405000002"
+
+
+def _shop_mail(key: int, kind: MailKind, when: datetime, **fields: Any) -> Contribution:
+    """The shop's own e-mail about its order, without a tracking number."""
+    fields.setdefault("orders", (ORDER_54,))
+    return contribution(
+        f"msg:s{key}#0",
+        kind=kind,
+        time=when,
+        merchant=SHOP_54,
+        label="modaexemplo.example",
+        **fields,
+    )
+
+
+def _gls_mail(
+    key: int, kind: MailKind, when: datetime, number: str = GLS_54, **fields: Any
+) -> Contribution:
+    """GLS's notice naming the shop, with its "pedido" of its own."""
+    fields.setdefault("orders", (PEDIDO_54,))
+    return contribution(
+        f"msg:g{key}#0",
+        kind=kind,
+        time=when,
+        carrier="gls",
+        number=number,
+        merchant="MODA EXEMPLO",
+        label="gls-portugal.com",
+        **fields,
+    )
+
+
+def _in_turn(data: ParcelsData, mails: Iterable[Contribution]) -> Reconciled:
+    """Read e-mails as they come, reconciling a minute after each; return the
+    last pass."""
+    result = Reconciled()
+    for mail in sorted(mails, key=lambda mail: mail.origin.time):
+        apply_contribution(data, mail, mail.origin.time)
+        result = reconcile(data, mail.origin.time + timedelta(minutes=1))
+    return result
+
+
+def _asked(
+    result: Reconciled, reason: str = REASON_SAME_MERCHANT
+) -> list[tuple[str, tuple[str, ...], date | None]]:
+    """Return the questions of one reason: package, orders, day."""
+    return sorted(
+        (s.parcel_id, s.candidates, s.day)
+        for s in result.suggestions
+        if s.reason == reason
+    )
+
+
+@pytest.mark.parametrize(
+    ("pedido", "one"),
+    [(PEDIDO_54, True), ("50000000009", False)],
+    ids=["its-own", "like-the-shops"],
+)
+def test_a_carriers_own_order_number_never_rules_a_match_out(
+    pedido: str, one: bool
+) -> None:
+    """GLS's "pedido" is the shop's reference for GLS: its notice joins the
+    shop's order expected that day. One written like the shop's own order
+    numbers is another order (#54)."""
+    data = ParcelsData()
+    shop = _shop_mail(1, MailKind.SHIPPED, _nov(3, 10), eta=_eta(4, 9))
+    gls = _gls_mail(1, MailKind.IN_TRANSIT, _nov(3, 15), orders=(pedido,), eta=_eta(4))
+
+    _in_turn(data, [shop, gls])
+
+    assert len(data.parcels) == (1 if one else 2)
+    if one:
+        [parcel] = data.parcels.values()
+        assert parcel.auto_merged is not None
+        assert parcel.auto_merged.reason == REASON_SAME_MERCHANT_ETA
+
+
+@pytest.mark.parametrize("pedido", [(PEDIDO_54,), ()], ids=["pedido", "no-pedido"])
+@pytest.mark.parametrize("shipped", [_nov(3, 10), _nov(4, 9)], ids=["before", "after"])
+def test_the_shops_order_joins_the_package_naming_the_shop(
+    pedido: tuple[str, ...], shipped: datetime
+) -> None:
+    """The shop's e-mails give no days: its only order on its way joins the
+    only package naming the shop by a guess, as the shop said it shipped
+    within a day of the package's first news, which came within three days
+    of the shop's. The guess notes the order it took (#54)."""
+    data = ParcelsData()
+    order = _apply(data, _shop_mail(1, MailKind.ORDER, _nov(1, 21)))
+
+    result = _in_turn(
+        data,
+        [
+            _shop_mail(2, MailKind.SHIPPED, shipped),
+            _gls_mail(1, MailKind.IN_TRANSIT, _nov(3, 15), orders=pedido),
+        ],
+    )
+
+    [parcel] = data.parcels.values()
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.reason == REASON_SAME_MERCHANT
+    assert parcel.state.tracking_number == GLS_54
+    assert result.joined == {order: parcel.id}
+    assert not result.suggestions
+
+
+@pytest.mark.parametrize(
+    ("kind", "at_once"),
+    [(MailKind.IN_TRANSIT, False), (MailKind.OUT_FOR_DELIVERY, True)],
+    ids=["in-transit", "out-for-delivery"],
+)
+def test_the_package_naming_the_shop_is_asked_about_when_times_dont_fit(
+    kind: MailKind, at_once: bool
+) -> None:
+    """Shipped four days before the package's first news: no guess. The
+    package is asked about, without a day, once Parcels has known it for a
+    day, or at once when it's out for delivery (#54)."""
+    data = ParcelsData()
+    order = _apply(data, _shop_mail(1, MailKind.SHIPPED, _nov(1, 10)))
+
+    result = _in_turn(data, [_gls_mail(1, kind, _nov(5, 15))])
+    package = _holder(data, "msg:g1#0").id
+    asked = [(package, (order,), None)]
+
+    assert len(data.parcels) == 2
+    assert _asked(result) == (asked if at_once else [])
+    assert _asked(reconcile(data, _nov(6, 15, 1))) == asked
+
+
+def test_an_order_only_placed_is_asked_about_never_joined() -> None:
+    """The shop said nothing of its order's shipping: the package naming the
+    shop is asked about, a day on, but never joins it by a guess (#54)."""
+    data = ParcelsData()
+    order = _apply(data, _shop_mail(1, MailKind.ORDER, _nov(3, 10)))
+
+    _in_turn(data, [_gls_mail(1, MailKind.IN_TRANSIT, _nov(3, 15))])
+    result = reconcile(data, _nov(4, 16))
+
+    package = _holder(data, "msg:g1#0").id
+    assert len(data.parcels) == 2
+    assert _asked(result) == [(package, (order,), None)]
+
+
+@pytest.mark.parametrize(
+    ("days", "kind", "reason"),
+    [
+        (None, MailKind.IN_TRANSIT, REASON_SAME_MERCHANT),
+        (_eta(5, 9), MailKind.IN_TRANSIT, REASON_SAME_MERCHANT),
+        (_eta(5, 9), MailKind.OUT_FOR_DELIVERY, REASON_SAME_MERCHANT_DAY),
+    ],
+    ids=["no-days", "one-with-days", "one-with-days-out"],
+)
+def test_two_open_orders_of_the_shop_leave_the_package_to_the_user(
+    days: Eta | None, kind: MailKind, reason: str
+) -> None:
+    """Two of the shop's orders on their way, one of them maybe with days:
+    no guess picks one, by the times or by the day, and Parcels asks (#54)."""
+    data = ParcelsData()
+    first = _apply(data, _shop_mail(1, MailKind.SHIPPED, _nov(3, 10), eta=days))
+    second = _apply(
+        data,
+        _shop_mail(2, MailKind.SHIPPED, _nov(3, 11), orders=(OTHER_ORDER_54,)),
+    )
+
+    _in_turn(data, [_gls_mail(1, kind, _nov(5, 9), orders=(), eta=_eta(5))])
+    result = reconcile(data, _nov(6, 10))
+
+    package = _holder(data, "msg:g1#0").id
+    assert len(data.parcels) == 3
+    if reason == REASON_SAME_MERCHANT:
+        assert _asked(result) == [(package, (first, second), None)]
+    else:
+        assert _asked(result, reason) == [(package, (first,), date(2026, 11, 5))]
+
+
+def test_an_order_another_question_names_joins_nothing() -> None:
+    """The first sync reads everything at once. The day's rule asks about the
+    box out for delivery for the order expected days before; the package that
+    moved as the order shipped isn't joined with it by a guess, but asked
+    about too, and every question names parcels that are there (#54)."""
+    data = ParcelsData()
+    now = _nov(18, 10)
+    for mail in (
+        _shop_mail(1, MailKind.SHIPPED, _nov(2, 10), eta=_eta(5, 6)),
+        _gls_mail(1, MailKind.IN_TRANSIT, _nov(2, 15), orders=()),
+        _gls_mail(2, MailKind.IN_TRANSIT, _nov(17, 9), OTHER_GLS_54, orders=()),
+        _gls_mail(
+            3,
+            MailKind.OUT_FOR_DELIVERY,
+            _nov(18, 9),
+            OTHER_GLS_54,
+            orders=(),
+            eta=_eta(18),
+        ),
+    ):
+        apply_contribution(data, mail, now)
+
+    result = reconcile(data, now)
+
+    order = _holder(data, "msg:s1#0").id
+    package, box = _holder(data, "msg:g1#0").id, _holder(data, "msg:g2#0").id
+    assert len(data.parcels) == 3
+    assert _asked(result) == [(package, (order,), None)]
+    assert _asked(result, REASON_SAME_MERCHANT_DAY) == [
+        (box, (order,), date(2026, 11, 18))
+    ]
+    assert all(
+        {s.parcel_id, *s.candidates} <= data.parcels.keys() for s in result.suggestions
+    )
+
+
+def test_a_joined_parcel_shows_the_shops_order_and_gls_s_reference() -> None:
+    """After the join, the parcel's order is the shop's, and GLS's number a
+    shipment reference: in its numbers, its details and its e-mail's row,
+    and in the export. Both still find it (#54)."""
+    data = ParcelsData()
+    _in_turn(
+        data,
+        [
+            _shop_mail(1, MailKind.SHIPPED, _nov(3, 10)),
+            _gls_mail(1, MailKind.IN_TRANSIT, _nov(3, 15)),
+        ],
+    )
+    [parcel] = data.parcels.values()
+    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS, translator=None)
+
+    shown = details(engine, parcel, SYSTEM_VIEWER)
+
+    state = parcel.state
+    assert (state.order_numbers, state.references) == ((ORDER_54,), (PEDIDO_54,))
+    assert [order["number"] for order in shown["orders"]] == [ORDER_54]
+    rows = {row["id"]: row for row in shown["origins"]}
+    assert (rows["msg:g1#0"]["order_numbers"], rows["msg:g1#0"]["reference"]) == (
+        [],
+        PEDIDO_54,
+    )
+    assert rows["msg:s1#0"]["order_numbers"] == [ORDER_54]
+    assert parcel_row(parcel)["order_numbers"] == [ORDER_54]
+    found = parcel_json(parcel, SYSTEM_VIEWER)
+    assert {*found["order_numbers"], *found["references"]} == {ORDER_54, PEDIDO_54}
+
+
+@pytest.mark.parametrize(
+    ("pedido", "may"), [(PEDIDO_54, True), ("50000000009", False)], ids=["own", "shops"]
+)
+def test_a_delivery_with_gls_s_own_number_may_hold_the_shops_order(
+    pedido: str, may: bool
+) -> None:
+    """A delivery may have held the shop's order when its only order number
+    is GLS's own; one written like the shop's own is another order (#54)."""
+    data = ParcelsData()
+    order = _apply(data, _shop_mail(1, MailKind.SHIPPED, _nov(3, 10), eta=_eta(5, 6)))
+    package = _apply(
+        data, _gls_mail(1, MailKind.DELIVERED, _nov(6, 12), orders=(pedido,))
+    )
+
+    held = _may_hold(
+        data.parcels[order], data.parcels[package], _nov(6, 12), [], lambda *_: False
+    )
+
+    assert held is may
+
+
+# Order 2's "shipped", sent before GLS's package moved, is read late: the
+# package is order 2's, and order 1 joined it by a guess as the shop's only
+# order on its way then (#54).
+
+
+def _guessed(data: ParcelsData, *, came: bool = False) -> str:
+    """Let order 1 join GLS's package by the shop's guess, GLS delivering it
+    on 6 November when ``came``; return the package's parcel."""
+    mails = [
+        _gls_mail(1, MailKind.IN_TRANSIT, _nov(3, 9, 58)),
+        _shop_mail(1, MailKind.SHIPPED, _nov(3, 10)),
+    ]
+    if came:
+        mails += [
+            _gls_mail(2, MailKind.OUT_FOR_DELIVERY, _nov(6, 8)),
+            _gls_mail(3, MailKind.DELIVERED, _nov(6, 13)),
+        ]
+    _in_turn(data, mails)
+    [parcel] = data.parcels.values()
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.reason == REASON_SAME_MERCHANT
+    return parcel.id
+
+
+def _order_2_shipped() -> Contribution:
+    """Order 2's "shipped", sent three minutes before the package moved."""
+    return _shop_mail(2, MailKind.SHIPPED, _nov(3, 9, 55), orders=(OTHER_ORDER_54,))
+
+
+@pytest.mark.parametrize("came", [False, True], ids=["on-its-way", "came"])
+def test_a_shops_guess_is_taken_back_when_its_other_order_turns_up(
+    came: bool,
+) -> None:
+    """Order 2's "shipped" is read late: Parcels takes back the guess of
+    order 1 and asks which order the package holds. The package keeps its
+    parcel, and order 1 gets its own status back, also once the package
+    came (#54)."""
+    data = ParcelsData()
+    package = _guessed(data, came=came)
+    read = _nov(6, 18) if came else _nov(5, 12)
+
+    second = _apply(data, _order_2_shipped(), read)
+    result = reconcile(data, read + timedelta(minutes=1))
+
+    first = _holder(data, "msg:s1#0").id
+    assert _holder(data, "msg:g1#0").id == package
+    assert len(data.parcels) == 3
+    assert data.parcels[package].auto_merged is None
+    assert data.parcels[package].state.status is (
+        ParcelStatus.DELIVERED if came else ParcelStatus.IN_TRANSIT
+    )
+    assert data.parcels[first].state.status is ParcelStatus.SHIPPED
+    assert result.taken_apart == {first: package}
+    assert [(p, {*c}, d) for p, c, d in _asked(result)] == [
+        (package, {first, second}, None)
+    ]
+
+
+def test_a_shops_guess_taken_back_is_neither_made_again_nor_undone_again() -> None:
+    """After the take-back, 50 looks change nothing: the package is still
+    asked about with both orders (#54)."""
+    data = ParcelsData()
+    package = _guessed(data, came=True)
+    _apply(data, _order_2_shipped(), _nov(6, 18))
+    asked = _asked(reconcile(data, _nov(6, 18, 1)))
+    parcels = set(data.parcels)
+
+    for hours in range(1, 51):
+        result = reconcile(data, _nov(6, 18, 1) + timedelta(hours=hours))
+        assert (result.changed, result.removed, result.taken_apart) == (
+            set(),
+            set(),
+            {},
+        )
+        assert _asked(result) == asked
+
+    assert set(data.parcels) == parcels
+    assert asked[0][0] == package
+
+
+@pytest.mark.parametrize("at_once", [False, True], ids=["in-turn", "at-once"])
+def test_an_order_placed_after_the_package_moved_isnt_in_it(at_once: bool) -> None:
+    """He ordered again an hour after GLS's package moved, and the shop said
+    it shipped that day: that order isn't in the package. Read at once, it
+    doesn't keep the first order from joining the package by a guess; read
+    in turn, it doesn't take the guess back (#54)."""
+    data = ParcelsData()
+    mails = [
+        _gls_mail(1, MailKind.IN_TRANSIT, _nov(3, 9, 58)),
+        _shop_mail(1, MailKind.SHIPPED, _nov(3, 10)),
+        _shop_mail(5, MailKind.ORDER, _nov(3, 11), orders=(OTHER_ORDER_54,)),
+        _shop_mail(6, MailKind.SHIPPED, _nov(3, 18), orders=(OTHER_ORDER_54,)),
+    ]
+    if at_once:
+        for mail in mails:
+            apply_contribution(data, mail, _nov(3, 18, 5))
+        result = reconcile(data, _nov(3, 18, 6))
+    else:
+        result = _in_turn(data, mails)
+
+    package = _holder(data, "msg:g1#0")
+    assert "msg:s1#0" in package.origins
+    assert package.auto_merged is not None
+    assert package.auto_merged.reason == REASON_SAME_MERCHANT
+    assert _holder(data, "msg:s6#0").id != package.id
+    assert not result.taken_apart
+    assert not result.suggestions
+
+
+@pytest.mark.parametrize("why", ["shop-says-it-came", "done"])
+def test_a_shops_guess_something_confirms_stays(why: str) -> None:
+    """Order 2's "shipped" is read late, but something confirms the guess
+    of order 1: the shop said order 1 came an hour after GLS delivered the
+    package, or the user keeps order 2 apart from the package, as Done does
+    (#54)."""
+    data = ParcelsData()
+    package = _guessed(data, came=True)
+    if why == "shop-says-it-came":
+        _in_turn(data, [_shop_mail(3, MailKind.DELIVERED, _nov(6, 14))])
+    second = _apply(data, _order_2_shipped(), _nov(6, 18))
+    if why == "done":
+        dismiss_suggestion(data, package, [second])
+
+    result = reconcile(data, _nov(6, 18, 1))
+
+    parcel = _holder(data, "msg:s1#0")
+    assert parcel.id == package
+    assert parcel.auto_merged is not None
+    assert parcel.state.status is ParcelStatus.DELIVERED
+    assert not result.taken_apart
+
+
+def test_a_days_guess_stays_when_the_other_orders_days_miss_the_delivery() -> None:
+    """GLS delivered on order 1's day, so the day's rule joined them. Order 2
+    is due over a week later: the shop's times say it could be in the
+    package, its days say not. The guess stays, and isn't taken back and
+    made again at every look (#54)."""
+    data = ParcelsData()
+    _apply(
+        data,
+        _shop_mail(
+            2, MailKind.SHIPPED, _nov(3, 11), orders=(OTHER_ORDER_54,), eta=_eta(14, 15)
+        ),
+    )
+    _in_turn(
+        data,
+        [
+            _shop_mail(1, MailKind.SHIPPED, _nov(3, 10), eta=_eta(5, 6)),
+            _gls_mail(1, MailKind.IN_TRANSIT, _nov(4, 9), orders=()),
+            _gls_mail(2, MailKind.DELIVERED, _nov(5, 13), orders=()),
+        ],
+    )
+    package = _holder(data, "msg:g1#0")
+    assert package.auto_merged is not None
+    assert package.auto_merged.reason == REASON_SAME_MERCHANT_DAY
+
+    for hours in range(1, 51):
+        result = reconcile(data, _nov(5, 13, 1) + timedelta(hours=hours))
+        assert (result.changed, result.removed, result.taken_apart) == (
+            set(),
+            set(),
+            {},
+        )
+
+    assert _holder(data, "msg:s1#0") is package
+
+
+@pytest.mark.parametrize("rang", [None, _nov(3, 10)], ids=["now", "rang-before"])
+def test_a_shops_guess_the_user_said_came_stays(rang: datetime | None) -> None:
+    """Once matched, the user marked the parcel delivered, now or at a
+    doorbell's ring from before the match: when the user acted counts.
+    Order 2's "shipped", read late, doesn't take the guess back, also after
+    a restart (#54)."""
+    data = ParcelsData()
+    package = _guessed(data)
+    mark_delivered(data, package, _nov(5, 14), rang)
+    data = ParcelsData.from_dict(json.loads(json.dumps(data.as_dict())))
+
+    _apply(data, _order_2_shipped(), _nov(5, 18))
+    result = reconcile(data, _nov(5, 18, 1))
+
+    parcel = _holder(data, "msg:s1#0")
+    assert parcel.id == package
+    assert parcel.auto_merged is not None
+    assert parcel.state.status is ParcelStatus.DELIVERED
+    assert not result.taken_apart
+
+
+@pytest.mark.parametrize("mark", ["on-its-own", "taken-back"])
+def test_a_mark_that_says_nothing_of_the_order_keeps_no_guess(mark: str) -> None:
+    """The user marked GLS's package delivered while it was on its own,
+    before the shop's "shipped" joined it by a guess; or marked the joined
+    parcel delivered by mistake, and took it back. Neither says the order
+    came: order 2's "shipped", read late, still takes the guess back, and
+    Parcels asks (#54)."""
+    data = ParcelsData()
+    if mark == "on-its-own":
+        package = _apply(data, _gls_mail(1, MailKind.IN_TRANSIT, _nov(3, 9, 58)))
+        mark_delivered(data, package, _nov(3, 11))
+        _in_turn(data, [_shop_mail(1, MailKind.SHIPPED, _nov(3, 12))])
+        assert _holder(data, "msg:s1#0").id == package
+    else:
+        package = _guessed(data)
+        mark_delivered(data, package, _nov(4, 9))
+        undo_delivery(data, package, _nov(4, 10))
+
+    second = _apply(data, _order_2_shipped(), _nov(4, 12))
+    result = reconcile(data, _nov(4, 12, 1))
+
+    first = _holder(data, "msg:s1#0").id
+    assert first != package
+    assert data.parcels[package].state.status is (
+        ParcelStatus.DELIVERED if mark == "on-its-own" else ParcelStatus.IN_TRANSIT
+    )
+    assert result.taken_apart == {first: package}
+    assert [(p, {*c}) for p, c, _day in _asked(result)] == [(package, {first, second})]

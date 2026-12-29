@@ -45,6 +45,7 @@ from custom_components.parcels.convert import result_contributions
 from custom_components.parcels.dedup import (
     ORDER_FOLD_KEY,
     REASON_RELAY,
+    REASON_SAME_MERCHANT,
     REASON_SAME_ORDER,
     REPAIR_KEY,
     REPAIR_VERSION,
@@ -1755,6 +1756,99 @@ async def test_a_relayed_delivery_read_in_one_check_is_told_once(
         (EVENT_STATUS_CHANGED, shop, "delivered"),
         (EVENT_DELIVERED, shop, "delivered"),
         (EVENT_PARCEL_ADDED, parcel.id, "delivered"),
+    ]
+
+
+@pytest.mark.parametrize("shop_first", [True, False], ids=["shop-first", "gls-first"])
+async def test_a_package_joined_by_the_shops_rule_is_no_new_parcel(
+    hass: HomeAssistant, shop_first: bool
+) -> None:
+    """The shop's order and GLS's package naming the shop join by the shop's
+    rule in the check that read the later one. The package isn't told as a
+    new parcel, its status is news of the order; the order joining a package
+    told before is no news (#54)."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen(hass)
+    shop = {
+        "label": "modaexemplo.example",
+        "merchant": "Moda Exemplo",
+        "orders": ["50000000001"],
+    }
+    gls = {
+        "carrier": "gls",
+        "number": "1405000001",
+        "label": "gls-portugal.com",
+        "merchant": "MODA EXEMPLO",
+        "orders": ["460000000001"],
+    }
+    mails = [
+        ("msg:s1#0", MailKind.SHIPPED, shop),
+        ("msg:g1#0", MailKind.IN_TRANSIT, gls),
+    ]
+    if not shop_first:
+        mails.reverse()
+
+    _read(engine, mails[0][0], 10, mails[0][1], **mails[0][2])
+    await hass.async_block_till_done()
+    first = _holder(engine, mails[0][0]).id
+    engine.begin_sync("mbx")
+    _read(engine, mails[1][0], 6, mails[1][1], **mails[1][2])
+    engine.end_sync("mbx", more=False)
+    await hass.async_block_till_done()
+
+    [parcel] = engine.data.parcels.values()
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.reason == REASON_SAME_MERCHANT
+    assert fired == (
+        [
+            (EVENT_PARCEL_ADDED, first, "shipped"),
+            (EVENT_STATUS_CHANGED, parcel.id, "in_transit"),
+        ]
+        if shop_first
+        else [(EVENT_PARCEL_ADDED, parcel.id, "in_transit")]
+    )
+
+
+@pytest.mark.parametrize(
+    "kind", [MailKind.IN_TRANSIT, MailKind.OUT_FOR_DELIVERY], ids=["moving", "out"]
+)
+async def test_a_shops_guess_taken_back_is_no_news(
+    hass: HomeAssistant, kind: MailKind
+) -> None:
+    """The shop's other order turns up, and Parcels takes back its guess of
+    the first: GLS's package keeps its parcel and status, and the order that
+    left isn't a new parcel. Only the other order is news (#54)."""
+    add_hub(hass)
+    engine = await async_setup_parcels(hass)
+    fired = _listen(hass)
+    shop = {"label": "modaexemplo.example", "merchant": "Moda Exemplo"}
+    gls = {
+        "carrier": "gls",
+        "number": "1405000001",
+        "label": "gls-portugal.com",
+        "merchant": "MODA EXEMPLO",
+        "orders": ["460000000001"],
+    }
+    _read(engine, "msg:s1#0", 10, orders=["50000000001"], **shop)
+    await hass.async_block_till_done()
+    first = _holder(engine, "msg:s1#0").id
+    _read(engine, "msg:g1#0", 9.9, kind, **gls)
+    await hass.async_block_till_done()
+    package = _holder(engine, "msg:g1#0").id
+    assert _holder(engine, "msg:s1#0").id == package
+
+    _read(engine, "msg:s2#0", 10.1, orders=["50000000002"], **shop)
+    await hass.async_block_till_done()
+
+    order = _holder(engine, "msg:s1#0").id
+    other = _holder(engine, "msg:s2#0").id
+    assert _holder(engine, "msg:g1#0").id == package
+    assert order not in (package, other)
+    assert fired == [
+        (EVENT_PARCEL_ADDED, first, "shipped"),
+        (EVENT_STATUS_CHANGED, package, kind.value),
+        (EVENT_PARCEL_ADDED, other, "shipped"),
     ]
 
 

@@ -94,6 +94,7 @@ from .models import (
     merchant_key,
     one_day,
     order_label,
+    plain_number,
     shown_items,
     time_to_str,
 )
@@ -1057,9 +1058,13 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
     timeline = _with_home_rows(
         _timeline_rows(parcel.state.timeline, engine.translator), parcel.home_events
     )
+    # A carrier's number given as the order is a reference (#54).
+    references = {plain_number(number) for number in parcel.state.order_references}
     orders = []
     for key in sorted(parcel_order_keys(parcel)):
-        if (order := data.orders.get(key)) is None:
+        if (order := data.orders.get(key)) is None or plain_number(
+            order.number
+        ) in references:
             continue
         orders.append(
             {
@@ -1271,10 +1276,13 @@ def origin_rows(
     What the local AI filled in for an e-mail is "part_of" that e-mail's
     row: the two move together. A carrier's e-mail naming who sent the
     package, when that isn't the parcel's shop (the shop's agent), says
-    it's "sent_by" them.
+    it's "sent_by" them. A number a carrier's e-mail gives as the order that
+    the parcel shows as a reference is the row's reference (#54).
     """
     edits = manual_origin_id(parcel.id)
     shipments = _shipment_numbers(engine, parcel, viewer)
+    # A carrier's number given as the order is a reference (#54).
+    moved = {plain_number(number) for number in parcel.state.order_references}
     parts = _email_parts(parcel)
     shop = merchant_key(parcel.state.merchant)
     groups: dict[str, set[str]] = defaultdict(set)
@@ -1288,6 +1296,10 @@ def origin_rows(
         eta = estimate.eta if estimate else None
         carrier = origin.carrier or None
         shipment = origin.amazon_shipment_id
+        orders = [n for n in origin.order_numbers if plain_number(n) not in moved]
+        reference = origin.reference or next(
+            (n for n in origin.order_numbers if plain_number(n) in moved), None
+        )
         rows.append(
             {
                 "id": origin.id,
@@ -1311,7 +1323,7 @@ def origin_rows(
                 if carrier
                 else None,
                 "tracking_number": origin.tracking_number or None,
-                "reference": origin.reference or None,
+                "reference": reference or None,
                 "merchant": origin.merchant or None,
                 "sent_by": origin.merchant
                 if origin.merchant
@@ -1319,7 +1331,7 @@ def origin_rows(
                 and merchant_key(origin.merchant) != shop
                 else None,
                 "seller": origin.seller or None,
-                "order_numbers": list(origin.order_numbers),
+                "order_numbers": orders,
                 "items": list(origin.items),
                 "pickup_point": strip_codes(origin.pickup_point),
                 "shipment": shipments.get(shipment) if shipment else None,

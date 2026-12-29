@@ -2585,6 +2585,41 @@ def test_references() -> None:
         assert Origin.from_dict(json.loads(json.dumps(origin.as_dict()))) == origin
 
 
+@pytest.mark.parametrize(
+    ("gls", "shop", "orders", "references"),
+    [
+        ("460000000001", True, ("50000000001",), ("460000000001",)),
+        ("460000000001", False, ("460000000001",), ()),
+        ("50000000009", True, ("50000000001", "50000000009"), ()),
+    ],
+    ids=["beside-the-shops", "alone", "like-the-shops"],
+)
+def test_a_carriers_order_number_beside_the_shops_is_a_reference(
+    gls: str, shop: bool, orders: tuple[str, ...], references: tuple[str, ...]
+) -> None:
+    """A number only GLS's e-mail gives as the order is the shop's reference
+    for GLS once the shop's own order is known, unless it's written like
+    that: then it's another order. Alone, it's the order (#54)."""
+    origins = [
+        _origin(
+            "o2",
+            label="gls-portugal.com",
+            carrier="gls",
+            tracking_number="1405000001",
+            order_numbers=(gls,),
+        )
+    ]
+    if shop:
+        origins.insert(
+            0, _origin(label="modaexemplo.example", order_numbers=("50000000001",))
+        )
+
+    state = _parcel(_event(S.SHIPPED, at()), origins=tuple(origins)).state
+
+    assert (state.order_numbers, state.references) == (orders, references)
+    assert state.order_references == references
+
+
 def test_seller() -> None:
     """A parcel shows the marketplace seller its newest e-mail names."""
     parcel = _parcel(

@@ -684,6 +684,38 @@ export function packageName(parcel: Parcel): string {
 }
 
 /**
+ * An order as a question about its package names it: its first item and
+ * the end of its order number, "Caderno Exemplo A5 · Order #7502", as its
+ * Undo does; else its title (#54).
+ */
+export function orderName(parcel: Parcel): string {
+  if (parcel.restricted) {
+    return parcelTitle(parcel);
+  }
+  const item = parcel.items.find((name) => name.trim() !== "")?.trim();
+  const tail = numberTail(parcel.order_numbers[0]);
+  const shown = [item, tail ? fmt(STRINGS.orderTail, { tail }) : null].filter(
+    (value): value is string => Boolean(value),
+  );
+  return shown.length ? shown.join(" · ") : parcelTitle(parcel);
+}
+
+/**
+ * Whether a question names its package by carrier and number and its orders
+ * by item and number: one whose package goes by the shop's name, as its
+ * orders do, because the carrier's e-mails name the shop (#54).
+ */
+export function namesPackage(reason: string): boolean {
+  return reason === "same_merchant";
+}
+
+/** The order and the package of such a question, whichever is shown (#54). */
+export function orderAndPackage(one: Parcel, other: Parcel): { order: string; box: string } {
+  const [box, order] = one.tracking_number || !other.tracking_number ? [one, other] : [other, one];
+  return { order: orderName(order), box: packageName(box) };
+}
+
+/**
  * A package as merging may mix it up with another: "DPD …00212, due Tue 29
  * Dec", "CTT …721PT, delivered today"; without a number, its order's tail;
  * without a carrier, only the number, "…40001".

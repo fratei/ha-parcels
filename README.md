@@ -59,8 +59,13 @@ api.parcel.app, which Parcels contacts itself with your API key.
   when no e-mail says whose number it is, in a format with a check digit.
   That join isn't marked as a guess: **Split…** in the parcel's details moves
   it apart again, and it stays apart. A number in no such format is
-  suggested in **Needs review** instead. An
-  order e-mail that fits several of the order's packages joins the one last
+  suggested in **Needs review** instead. A number that only a carrier's own
+  e-mail gives as the order, as GLS's "pedido", is often the shop's
+  reference for the carrier: it confirms a match and never rules one out,
+  unless it's written like the shop's own order numbers, with the same
+  letters and digits in the same places. Once the shop's order number is
+  known, the carrier's shows as a shipment reference. An order e-mail that
+  fits several of the order's packages joins the one last
   heard of before it was sent, or else the first heard of after it. A
   later e-mail about the same order and items updates that order's parcel,
   and a delivery e-mail without items, or one saying the parcel went back to
@@ -197,8 +202,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   them. The parcel's details say so when the e-mails a guess joined list
   other items than the rest of its e-mails, as when the local AI misread
   them. A guess counts only when no other open parcel of that shop could be
-  the one, late parcels and those due in the next days included, and when the
-  carriers named by the shop and the delivery agree. A delivery that names
+  the one, late parcels and those due in the next days included, nor an
+  open order of the shop that gave no days, and when the carriers named by
+  the shop and the delivery agree. A delivery that names
   only its order is never guessed onto one of the order's packages, even when
   that package's carrier says it's out for delivery that day: the order's
   rules above decide. One guessed onto the shop's only parcel due that day,
@@ -465,13 +471,31 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - **Shop and carrier apart**: shops such as Amazon often hand their parcels to
   a local carrier. A carrier's e-mail joins the shop's parcel when they share a
   tracking number or an order number, and the details then show the shop and
-  who delivers it ("Delivered by"). Until an e-mail names the carrier, or the
-  tracking number's format gives it away, the parcel says "Carrier not known
-  yet". Amazon is the carrier (Amazon Logistics) only with one of its
-  numbers (`TBA` and 12 digits) or an e-mail naming Amazon Logistics:
-  Amazon's own e-mails name Amazon whoever delivers, and so do the Parcel
-  app's codes for Amazon's stores. With the [Parcel app](#parcel-app), an
-  Amazon shipment also joins the carrier's package that carried it, by the
+  who delivers it ("Delivered by"). A small shop's e-mails often give neither
+  a tracking number nor days, while the carrier's e-mails name the shop. The
+  shop's only order on its way then joins the only package whose carrier
+  names the shop, as a guess you can undo, when the times fit: the shop said
+  it shipped no later than a day after the package was first seen moving,
+  and that was no later than three days after the shop said so. Otherwise
+  Parcels asks in **Needs review**, once it has known the package for a day,
+  or once the package is out for delivery or came, which of the shop's
+  orders it holds: those that shipped up to two weeks before it moved, else
+  those only placed. An order only placed is never joined by itself, and
+  Amazon's orders keep their own rules. An order placed after the package was
+  first seen moving isn't in it. When another of the shop's orders that could
+  be in the package turns up later, as when its e-mail is read late, Parcels
+  takes such a guess back and asks: the package keeps its place, and the order
+  gets its own status back, quietly. The guess stays when the shop says the
+  order came with the package, when you marked the parcel delivered since
+  it was matched, or when you keep the other order apart from it.
+  Joined in the mail check that brought the package, the package isn't told as
+  a new parcel: automations hear of the order's new status. Until an e-mail
+  names the carrier, or the tracking number's format gives it away, the parcel
+  says "Carrier not known yet". Amazon is the carrier (Amazon Logistics) only
+  with one of its numbers (`TBA` and 12 digits) or an e-mail naming Amazon
+  Logistics: Amazon's own e-mails name Amazon whoever delivers, and so do the
+  Parcel app's codes for Amazon's stores. With the [Parcel app](#parcel-app),
+  an Amazon shipment also joins the carrier's package that carried it, by the
   times in Amazon's tracking (see
   [How the day is counted](#how-the-day-is-counted)).
 - **Paack**: Paack's order IDs, nine letters and digits, `_` and the package
@@ -1175,10 +1199,14 @@ add a resource.
   details list every parcel that Parcels suggests may be the same package
   under **Possibly the same package as**, to merge or rule out with one
   tap. They're grouped by why, each group under its own hint: the same
-  order, a shared shipment reference, Amazon's tracking, or, for the rest,
+  order, a shared shipment reference, Amazon's tracking, the carrier's
+  e-mails naming the shop but not the order, or, for the rest,
   that the carrier's e-mails name no order, as for a shop that tells its
   carrier's news again. The nearest to the parcel's day come first, in
-  each group and among the groups. A delivery whose items aren't known
+  each group and among the groups. When the parcel shown joins another, as
+  when you rule out one of an order's two packages and Parcels joins it with
+  the other by itself, or a mail check joins it, the details follow it
+  there, with its notice and **Undo**. A delivery whose items aren't known
   says why, such as "Carrier e-mails don't list items", and which other
   orders it could also be, with their items, so you can rule them out. The
   card also adds parcels by tracking number, and its calendar button gives
@@ -1198,12 +1226,18 @@ add a resource.
   e-mails Parcels wasn't sure about, with what it found filled in, to accept,
   edit or dismiss, and to trust or ignore a sender Parcels doesn't know (see
   [Trusted and ignored senders](#trusted-and-ignored-senders)). It also
-  lists parcels that may be the same one, to merge or keep apart; merging
-  two parcels you kept apart, later, forgets that you did. A carrier's box
-  lists the shop's orders that have shipped and were expected on its day or
-  before; once you merge one, it asks for the others as **Merge another
-  order into this box?**, which takes the focus, until you merge them or
-  select **Done**; archived, the box asks nothing until you bring it back,
+  lists parcels that may be the same one, to merge or keep apart, the latest
+  day first: a box's day, or the day its package came or is due, then those
+  without one; merging two parcels you kept apart, later, forgets that you
+  did. A package whose carrier names the shop lists the shop's orders that may
+  be in it, without a day. As the shop's name is the orders' too, it goes by
+  its carrier and number, as "Same parcel as CTT …727PT?", and its buttons
+  name each order by its first item and number, as "Merge Order #7504 into CTT
+  …727PT", there and in both parcels' details. A carrier's box lists the
+  shop's orders that have shipped and were expected on its day or before; once
+  you merge one, it asks for the others as **Merge another order into this
+  box?**, which takes the focus, until you merge them or select **Done**;
+  archived, the box asks nothing until you bring it back,
   then asks again. Its orders' names keep the "+1" of the others when the
   line is cut, as on a phone. Merging a private parcel with one that isn't
   says that it makes the merged parcel private. A shop's e-mail that its
@@ -4053,7 +4087,10 @@ each fires it when it's told before then. Parcels may
 place a delivery's e-mail again: a release's new rules, a join, a split or
 an undone guess. The parcels whose status that changes fire
 `parcels_parcel_added` or `parcels_status_changed`, but the delivery
-doesn't fire `parcels_delivered` again. A merge you make, with **Merge** or
+doesn't fire `parcels_delivered` again. A shop's order that Parcels takes
+back from a package, when another of the shop's orders turns up, fires
+neither: the package keeps its ID and status, and the order isn't a new
+parcel. A merge you make, with **Merge** or
 on a suggestion, and its **Undo**, fire nothing for the parcel that stays: a
 merge isn't news. A parcel that the Undo takes out has a new ID, and fires
 `parcels_parcel_added` while its news is recent. What you do never fires

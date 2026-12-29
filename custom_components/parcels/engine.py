@@ -131,6 +131,7 @@ from .dedup import (
     DedupError,
     JoinKey,
     MergeSuggestion,
+    Reconciled,
     accept_suggestion,
     accepted_order_news,
     add_owner,
@@ -1443,6 +1444,7 @@ class ParcelsEngine:
         try:
             data = self.data
             result = reconcile(data, now)
+            self._go_on_as_told(result)
             # A return is stronger evidence than another package of the
             # shipment, which is stronger than another parcel of the shop, and
             # all are stronger than three weeks without news.
@@ -1454,6 +1456,7 @@ class ParcelsEngine:
             if touched:
                 # Its note may join, or leave, a parcel: look again.
                 result = reconcile(data, now)
+                self._go_on_as_told(result)
                 inferred |= touched
         except Exception as err:
             # What it changed before it failed still counts.
@@ -1472,6 +1475,29 @@ class ParcelsEngine:
             )
             return True
         return False
+
+    def _go_on_as_told(self, result: Reconciled) -> None:
+        """Let a package the shop's rule joined with an order go on as the
+        order, when automations weren't told of the package: it isn't a new
+        parcel, and the join isn't news. Its status, if another, is (#54).
+
+        Neither is taking such a guess back: what left a parcel automations
+        were told of isn't a new parcel, and gets its own status quietly.
+        """
+        for parcel_id, left_id in result.taken_apart.items():
+            if (
+                (parcel := self.data.parcels.get(parcel_id)) is not None
+                and parcel_id not in self._statuses
+                and left_id in self._statuses
+            ):
+                self._statuses[parcel_id] = parcel.state.news_status
+        for order_id, package_id in result.joined.items():
+            if (
+                package_id in self.data.parcels
+                and package_id not in self._statuses
+                and (told := self._statuses.get(order_id)) is not None
+            ):
+                self._statuses[package_id] = told
 
     def _release_order_news(self, now: datetime) -> tuple[bool, set[str]]:
         """Let a shop's news that its order came, or went back, leave review

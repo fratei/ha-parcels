@@ -1,6 +1,6 @@
 {
   "name": "parcels-cards",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "private": true,
   "description": "Lovelace cards for the Parcels Home Assistant integration",
   "license": "MIT",

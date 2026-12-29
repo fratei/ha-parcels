@@ -196,6 +196,55 @@ describe("the card of a user who isn't an administrator", () => {
     assert.doesNotMatch(html, /> Keep apart </);
   });
 
+  test("names a package whose carrier's e-mails name the shop by its carrier and number (#54)", () => {
+    const question = {
+      id: "m5",
+      reason: "same_merchant",
+      merchant: "Loja Dupla Exemplo",
+      day: null,
+      parcel: {
+        id: "p1",
+        merchant: "Loja Dupla Exemplo",
+        carrier: "ctt",
+        carrier_name: "CTT",
+        tracking_number: "RR000000727PT",
+        status: "in_transit",
+      },
+      candidates: [{ id: "p2", merchant: "Loja Dupla Exemplo", status: "shipped", order_numbers: ["#7504"] }],
+    };
+    const html = renderText(card(true, [question]).render());
+    assert.match(html, /Same parcel as CTT …727PT\?/);
+    assert.match(html, /aria-label="Merge Order #7504 into CTT …727PT"/);
+    assert.match(html, /aria-label="Keep apart: CTT …727PT and these parcels"/);
+  });
+
+  test("lists the latest day first, a package's own for a question without a box's day (#54)", () => {
+    const question = (id: string, reason: string, day: string | null, parcel: object) => ({
+      ...SAME_ORDER,
+      id,
+      reason,
+      day,
+      parcel: { ...SAME_ORDER.parcel, ...parcel },
+    });
+    const html = renderText(
+      card(true, [
+        question("m1", "same_merchant", null, { status: "in_transit" }),
+        question("m2", "same_merchant_day", "2030-03-06", {}),
+        question("m3", "same_merchant", null, {
+          status: "in_transit",
+          eta_start: "2030-03-05",
+          eta_end: "2030-03-07",
+        }),
+        question("m4", "same_merchant", null, {
+          status: "delivered",
+          delivered_at: "2030-03-04T10:00:00+00:00",
+        }),
+      ]).render(),
+    );
+    const shown = [...html.matchAll(/data-item-id="(m\d)"/g)].map((match) => match[1]);
+    assert.deepEqual(shown, ["m2", "m3", "m4", "m1"]);
+  });
+
   test("keeps a box's \"+1\" when its orders' names are cut (#51)", () => {
     const box = {
       ...SAME_ORDER,
@@ -481,7 +530,7 @@ describe("the card of a user who isn't an administrator", () => {
         parcels: ["p2", "p1"],
         message: STRINGS.reviewDoneMerged,
       });
-      assert.deepEqual(await decide(async () => null, "apart from these parcels"), KEPT);
+      assert.deepEqual(await decide(async () => null, "and these parcels"), KEPT);
       const failed = await decide(async () => {
         throw new Error("Offline");
       }, "Merge Example Shop");

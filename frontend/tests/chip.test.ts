@@ -154,7 +154,7 @@ describe("a chip whose shop shipped without a tracking number", () => {
         `<a class="link-btn" href="${ORDER_PAGE}" target="_blank" rel="noopener noreferrer" aria-label="Open the order page of Example Shop (opens in a new tab)">Open order page</a>`,
       ),
     );
-    assert.match(text, /<button type="button" class="link-btn" aria-label="Add a tracking number to Example Shop"> Add tracking number <\/button>/);
+    assert.match(text, /<button type="button" class="link-btn" aria-label="Add tracking number to Example Shop"> Add tracking number <\/button>/);
     assert.match(text, /aria-label="Example Shop, carrier not known yet, Shipped, no tracking number from the shop"/);
   });
 
@@ -164,7 +164,7 @@ describe("a chip whose shop shipped without a tracking number", () => {
       ...OPTIONS,
       onAddNumber: (parcel, opener) => opened.push([parcel.id, opener]),
     });
-    const add = listener(chip, "Add a tracking number to Example Shop");
+    const add = listener(chip, "Add tracking number to Example Shop");
     assert.equal(typeof add, "function");
     const button = { name: "add" };
     (add as (event: unknown) => void)({ currentTarget: button });

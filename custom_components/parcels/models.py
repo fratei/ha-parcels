@@ -963,6 +963,10 @@ class ParcelEvent:
     available_from: date | None = None
     # What a carrier's customs notice says is due (kind "customs").
     customs: CustomsDue | None = None
+    # When the user said the parcel came, marking it delivered by hand or
+    # keeping a delivery Parcels inferred: ``time`` is when it came, which
+    # can be a doorbell's ring from before (#54).
+    noted: datetime | None = None
     id: str = field(default_factory=lambda: secrets.token_hex(6))
 
     def as_dict(self) -> dict[str, Any]:
@@ -989,6 +993,7 @@ class ParcelEvent:
                 "left_at": self.left_at.value if self.left_at else None,
                 "available_from": date_to_str(self.available_from),
                 "customs": customs_to_dict(self.customs),
+                "noted": dt_to_str(self.noted),
             }
         )
 
@@ -1016,6 +1021,7 @@ class ParcelEvent:
             left_at=left_at_from_str(data.get("left_at")),
             available_from=date_from_str(data.get("available_from")),
             customs=customs_from_dict(data.get("customs")),
+            noted=stored_dt(data.get("noted")),
         )
 
 
@@ -1386,6 +1392,9 @@ class ParcelState:
     eta_source: Source | None = None
     # Shipment numbers, see Origin.reference, other than the tracking numbers.
     references: tuple[str, ...] = ()
+    # Of the references, the numbers only a carrier's own e-mails give as the
+    # order, once the shop's own are known (see carrier_order_references).
+    order_references: tuple[str, ...] = ()
     # The status, or the delivery, came without a date: its time is only the
     # last known day (see ParcelEvent.undated), or None when no day is known.
     status_undated: bool = False
@@ -1771,6 +1780,12 @@ def plain_number(number: str | None) -> str:
     return re.sub(r"[^0-9A-Z]", "", (number or "").upper())
 
 
+def order_shape(number: str) -> str:
+    """Return how an order number is written: "A" for each letter and "9"
+    for each digit of its letters and digits ("#AB-1234" is "AA9999")."""
+    return re.sub(r"[0-9]", "9", re.sub(r"[A-Z]", "A", plain_number(number)))
+
+
 def unique_orders(numbers: Iterable[str]) -> list[str]:
     """Return order numbers once each: "#5501" and "5501" are one order, which
     shows as the shop writes it, with its "#".
@@ -1784,6 +1799,34 @@ def unique_orders(numbers: Iterable[str]) -> list[str]:
         elif number.startswith("#") and not kept[at].startswith("#"):
             kept[at] = number
     return kept
+
+
+def carrier_order_references(
+    origins: Iterable[Origin], orders: Sequence[str]
+) -> list[str]:
+    """Return those of a parcel's ``orders`` that only a carrier's own e-mails
+    give, once the shop's own order numbers are known: the shop's reference
+    for the carrier, as GLS's "pedido", not an order (#54). Not one written
+    like the shop's order numbers, the same letters and digits in the same
+    places: that's another order. Without the shop's own, the carrier's
+    stays the order.
+    """
+    given = {plain_number(order) for order in orders}
+    own = {
+        plain
+        for origin in origins
+        if not is_carrier_mail(origin)
+        for order in origin.order_numbers
+        if (plain := plain_number(order)) in given
+    }
+    if not own:
+        return []
+    shapes = {order_shape(order) for order in own}
+    return [
+        order
+        for order in orders
+        if plain_number(order) not in own and order_shape(order) not in shapes
+    ]
 
 
 def _may_be_order_number(
@@ -2510,6 +2553,9 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         for order in o.order_numbers
         if plain_number(order) not in tracking_keys
     )
+    order_references = carrier_order_references(origins, order_numbers)
+    if order_references:
+        order_numbers = [n for n in order_numbers if n not in order_references]
     shipment_ids: set[str] = set()
     references: list[str] = []
     # A shop's shipment number that's the tracking number too shows once.
@@ -2526,6 +2572,8 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             ):
                 references.append(reference)
         owners.update(origin.owners)
+    shown = {plain_number(reference) for reference in references}
+    references += [n for n in order_references if plain_number(n) not in shown]
 
     url: str | None = None
     if number:
@@ -3074,6 +3122,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         carried_orders=len(carried) if len(carried) > 1 else 0,
         eta_source=eta_source,
         references=tuple(references),
+        order_references=tuple(order_references),
         status_undated=status_undated,
         status_by=status_by if status_undated else None,
         delivered_undated=delivered_undated,

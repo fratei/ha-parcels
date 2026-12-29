@@ -445,6 +445,15 @@ export const STRINGS = {
     "Not confirmed: these name the same order, which may come in more than one package. Merge the one about this package, or rule out the others.",
   possibleHintSameOrderOne:
     "Not confirmed: both name the same order, which may come in more than one package. Merge it if it's about the same package, or rule it out.",
+  /** The carrier's e-mails name the shop, not one of its orders (#54). */
+  possibleHintShopMany:
+    "Not confirmed: the carrier's e-mails for these packages name the shop, not the order. Merge the one this order came in, or rule out the others.",
+  possibleHintShopOne:
+    "Not confirmed: the carrier's e-mails for this package name the shop, not the order. Merge it if this order came in it, or rule it out.",
+  possibleHintShopPackageMany:
+    "Not confirmed: the carrier's e-mails for this package name the shop, not the order. Merge the order that came in it, or rule out the others.",
+  possibleHintShopPackageOne:
+    "Not confirmed: the carrier's e-mails for this package name the shop, not the order. Merge the order if it came in it, or rule it out.",
   possibleHintBoxMore:
     "An order was merged into this box. Merge any other order that came in it, then select Done.",
   possibleHintBoxMoreOrder:
@@ -515,7 +524,7 @@ export const STRINGS = {
   openOrderPage: "Open order page",
   openOrderPageLabel: "Open the order page of {title}",
   addTrackingNumber: "Add tracking number",
-  addTrackingNumberLabel: "Add a tracking number to {title}",
+  addTrackingNumberLabel: "Add tracking number to {title}",
   addTrackingNumberHint: "Parcels finds the carrier from the number.",
   continuesBefore: "started before this week",
   continuesAfter: "continues after this week",
@@ -546,7 +555,7 @@ export const STRINGS = {
   mergeSuggested: "Merge",
   mergeSuggestedLabel: "Merge {candidate} into {title}",
   keepApart: "Keep apart",
-  keepApartLabel: "Keep {title} apart from these parcels",
+  keepApartLabel: "Keep apart: {title} and these parcels",
   reviewDoneMerged: "Merged. Nothing else to review.",
   reviewDoneKeptApart: "Kept apart. Nothing else to review.",
   reviewDoneNothing: "Nothing else to review.",
@@ -1159,6 +1168,7 @@ export const MERGE_REASON_LABELS: Readonly<Record<string, string>> = {
   amazon_tracking: "Amazon's tracking matches the carrier's times",
   parcel_switch: "the Parcel app switched Amazon's tracking to the carrier's number",
   relay: "the shop relayed the carrier's news",
+  same_merchant: "the carrier's e-mails name the shop",
 };
 
 /** Fills `{name}` placeholders; unknown placeholders are left as they are. */

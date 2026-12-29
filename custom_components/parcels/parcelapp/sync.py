@@ -2041,7 +2041,9 @@ class ParcelAppSync:
                 or _compared(key) in listed
                 or any(
                     _compared(order) in listed
-                    for order in map(delivery_key, state.order_numbers)
+                    for order in map(
+                        delivery_key, (*state.order_numbers, *state.order_references)
+                    )
                     if order is not None
                 )
                 or is_quiet(parcel, now)

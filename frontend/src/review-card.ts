@@ -17,11 +17,14 @@ import { callParcelsCommand } from "./api.ts";
 import { ParcelsCardBase, focusIsLost } from "./base-card.ts";
 import { CARRIER_NAMES, carrierOptions } from "./carriers.ts";
 import { cardTitle, reviewCardConfig, type ReviewCardConfig } from "./config.ts";
-import { parseInstant } from "./dates.ts";
+import { localDateOf, parseInstant } from "./dates.ts";
 import {
   amazonTrackingLine,
   candidateLabel,
   candidateLines,
+  namesPackage,
+  orderName,
+  packageName,
   splitOrdersName,
 } from "./describe.ts";
 import { errorMessage } from "./errors.ts";
@@ -35,7 +38,7 @@ import {
 } from "./forms.ts";
 import { boxReasonLabel, carrierLabel, checkMeaning, kindLabel, noteMeaning, reasonLabel } from "./labels.ts";
 import { normalizeRetryResult, normalizeUnignoreResult } from "./normalize.ts";
-import { boxQuestion, compareLikelihood, etaRange, makesPrivate } from "./parcels.ts";
+import { boxQuestion, compareLikelihood, etaRange, isActiveParcel, makesPrivate } from "./parcels.ts";
 import { defineElement, registerCard } from "./register.ts";
 import {
   SHOW_REVIEW_EVENT,
@@ -146,11 +149,27 @@ function newestFirst<T extends { id: string; received: string | null; created: s
   );
 }
 
-/** Suggestions for the latest delivery days first. */
-function latestDayFirst(items: readonly MergeSuggestion[]): MergeSuggestion[] {
+/**
+ * A question's day: its box's, else the day its package came, or is due
+ * (#54). Null without one.
+ */
+function questionDay(suggestion: MergeSuggestion, timeZone: string): string | null {
+  if (suggestion.day) {
+    return suggestion.day;
+  }
+  const parcel = suggestion.parcel;
+  if (parcel.status === "delivered") {
+    return parcel.delivered_undated ? null : localDateOf(parcel.delivered_at, timeZone);
+  }
+  return isActiveParcel(parcel) ? (etaRange(parcel)?.start ?? null) : null;
+}
+
+/** Suggestions for the latest days first (see questionDay), then those without one. */
+function latestDayFirst(items: readonly MergeSuggestion[], timeZone: string): MergeSuggestion[] {
+  const days = new Map(items.map((item) => [item.id, questionDay(item, timeZone) ?? ""]));
+  const day = (item: MergeSuggestion): string => days.get(item.id) ?? "";
   return [...items].sort(
-    (a, b) =>
-      (b.day ?? "").localeCompare(a.day ?? "") || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    (a, b) => day(b).localeCompare(day(a)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
 }
 
@@ -604,7 +623,10 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       this._listCache = {
         snapshot,
         review: newestFirst(snapshot.review),
-        suggestions: latestDayFirst(snapshot.merge_suggestions),
+        suggestions: latestDayFirst(
+          snapshot.merge_suggestions,
+          snapshot.settings?.time_zone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ),
         filtered: newestFirst(snapshot.filtered),
       };
     }
@@ -977,6 +999,9 @@ export class ParcelsReviewCard extends ParcelsCardBase {
     const disabled = busy ? "true" : "false";
     const subjectId = `suggestion-subject-${index}`;
     const title = candidateLabel(suggestion.parcel, locale);
+    // A package that goes by its shop's name, as its orders do, by its
+    // carrier and number instead (#54).
+    const box = namesPackage(suggestion.reason) ? packageName(suggestion.parcel) : null;
     const reason = boxReasonLabel(suggestion.reason, suggestion.parcel);
     // One order was merged into the box: the others may have come in it too (#45).
     const more = suggestion.reason === "box_more";
@@ -1003,7 +1028,9 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       <h3 class="subject" id=${subjectId}>
         ${more
           ? STRINGS.boxMoreTitle
-          : fmt(STRINGS.suggestionTitle, { parcel: candidateLines(suggestion.parcel, locale).title })}
+          : fmt(STRINGS.suggestionTitle, {
+              parcel: box ?? candidateLines(suggestion.parcel, locale).title,
+            })}
       </h3>
       <p class="subject-lines">${this._renderLines(suggestion.parcel)}</p>
       ${reason ? html`<p class="meta">${fmt(STRINGS.reasonIs, { reason })}</p>` : nothing}
@@ -1020,7 +1047,9 @@ export class ParcelsReviewCard extends ParcelsCardBase {
             <button
               type="button"
               class="btn"
-              aria-label=${fmt(STRINGS.mergeSuggestedLabel, { candidate: label, title })}
+              aria-label=${box
+                ? fmt(STRINGS.mergeIntoBoxLabel, { order: orderName(candidate), box })
+                : fmt(STRINGS.mergeSuggestedLabel, { candidate: label, title })}
               aria-disabled=${disabled}
               @click=${() =>
                 this._decide(
@@ -1044,7 +1073,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
         <button
           type="button"
           class="btn"
-          aria-label=${fmt(more ? STRINGS.boxDoneLabel : STRINGS.keepApartLabel, { title })}
+          aria-label=${fmt(more ? STRINGS.boxDoneLabel : STRINGS.keepApartLabel, { title: box ?? title })}
           aria-disabled=${disabled}
           @click=${() =>
             this._decide(

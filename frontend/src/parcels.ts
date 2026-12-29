@@ -405,6 +405,13 @@ export function possibleHint(matches: readonly PossibleMatch[]): string {
   if (matches.length && matches.every((match) => match.reason === "same_order")) {
     return many ? STRINGS.possibleHintSameOrderMany : STRINGS.possibleHintSameOrderOne;
   }
+  // The carrier's e-mails name the shop, not one of its orders (#54).
+  if (matches.length && matches.every((match) => match.reason === "same_merchant")) {
+    if (delivery) {
+      return many ? STRINGS.possibleHintShopPackageMany : STRINGS.possibleHintShopPackageOne;
+    }
+    return many ? STRINGS.possibleHintShopMany : STRINGS.possibleHintShopOne;
+  }
   // An order was merged into the box: others may have come in it too.
   if (matches.length && matches.every((match) => match.reason === "box_more")) {
     return delivery ? STRINGS.possibleHintBoxMore : STRINGS.possibleHintBoxMoreOrder;
@@ -432,7 +439,7 @@ export function boxDone(matches: readonly PossibleMatch[]): boolean {
 }
 
 /** The reasons with a hint of their own; the others share the carrier's hint. */
-const OWN_HINT = new Set(["same_reference", "amazon_tracking", "same_order", "box_more"]);
+const OWN_HINT = new Set(["same_reference", "amazon_tracking", "same_order", "box_more", "same_merchant"]);
 
 export interface PossibleGroup {
   /** Tells the group from the others, for a list kept by key. */
@@ -458,4 +465,29 @@ export function possibleGroups(matches: readonly PossibleMatch[]): PossibleGroup
     }
   }
   return [...groups].map(([key, group]) => ({ key, hint: possibleHint(group), matches: group }));
+}
+
+/**
+ * The parcel that now holds the e-mails of one gone from the snapshot, as
+ * when it joined another (#54): the one holding most of them; null when none
+ * does. Someone else's private parcel lists no e-mails, so it's never found,
+ * nor followed into.
+ */
+export function holderOf(
+  before: readonly Parcel[],
+  after: readonly Parcel[],
+  parcelId: string,
+): Parcel | null {
+  const gone = before.find((parcel) => parcel.id === parcelId);
+  const origins = new Set(gone && !gone.restricted ? gone.origins : []);
+  let best: Parcel | null = null;
+  let most = 0;
+  for (const parcel of after) {
+    const held = parcel.restricted ? 0 : parcel.origins.filter((id) => origins.has(id)).length;
+    if (held > most) {
+      best = parcel;
+      most = held;
+    }
+  }
+  return best;
 }

@@ -20,6 +20,8 @@ import {
   candidateLabel,
   candidateLines,
   couldAlsoBe,
+  namesPackage,
+  orderAndPackage,
   packageLine,
   packageName,
 } from "./describe.ts";
@@ -91,6 +93,7 @@ import {
   amazonMark,
   boxDone,
   etaRange,
+  holderOf,
   makesPrivate,
   packagesConflict,
   possibleGroups,
@@ -734,6 +737,23 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     if (this._busy || parcelId === this._parcelId) {
       return;
     }
+    this._show(parcelId);
+    void this.focusAfterRender(focus, "[data-autofocus]");
+  }
+
+  /**
+   * Follows the parcel shown when it joined another, as after a Merge (#54):
+   * the one holding its e-mails shows, with its notice, in the view, and
+   * focus that this loses goes to Status, never to ✕. A form's input was for
+   * a parcel that's gone, so it goes with it.
+   */
+  private _follow(parcelId: string): void {
+    this._show(parcelId);
+    this.planFocus([`#${STATUS_HEADING}`]);
+  }
+
+  /** Shows another parcel in the open dialog, in the view. */
+  private _show(parcelId: string): void {
     this._parcelId = parcelId;
     this._details = null;
     this._loadError = null;
@@ -748,7 +768,6 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._checkStatus = null;
     this._resetOrigins();
     void this._load();
-    void this.focusAfterRender(focus, "[data-autofocus]");
   }
 
   private _resetNumber(): void {
@@ -795,7 +814,16 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._pendingPrivate = null;
     this._pendingReminder = null;
     const parcel = this.snapshot.parcels.find((item) => item.id === this._parcelId);
-    // Reload the timeline when the parcel changed; a parcel that's gone shows "not found".
+    if (!parcel && this._parcelId !== null) {
+      // It joined another: follow it (#54). Else it's gone, and shows "not found".
+      const before = (changed.get("snapshot") as Snapshot | null | undefined)?.parcels ?? [];
+      const holder = holderOf(before, this.snapshot.parcels, this._parcelId);
+      if (holder) {
+        this._follow(holder.id);
+      }
+      return;
+    }
+    // Reload the timeline when the parcel changed.
     if (parcel && JSON.stringify(parcel) !== this._loadedKey) {
       void this._load();
     }
@@ -1307,6 +1335,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           <ul class="possible-list" aria-labelledby=${hintId}>
             ${repeat(group.matches, matchKey, (match) => {
               const candidate = candidateLabel(match.parcel, locale);
+              // A package that goes by its shop's name, as its orders do, by
+              // its carrier and number instead (#54).
+              const named = namesPackage(match.reason) ? orderAndPackage(parcel, match.parcel) : null;
               return html`<li class="possible-item" data-possible=${match.parcel.id}>
                 ${this._renderCandidateLines(match.parcel, parcel.id)}
                 ${makesPrivate(parcel, match.parcel)
@@ -1317,7 +1348,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                     type="button"
                     class="btn"
                     data-accept
-                    aria-label=${fmt(STRINGS.mergeSuggestedLabel, { candidate, title })}
+                    aria-label=${named
+                      ? fmt(STRINGS.mergeIntoBoxLabel, named)
+                      : fmt(STRINGS.mergeSuggestedLabel, { candidate, title })}
                     aria-describedby=${hintId}
                     aria-disabled=${busy}
                     @click=${() => this._acceptPossible(match, after(match))}
@@ -1328,7 +1361,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                     type="button"
                     class="btn"
                     data-dismiss
-                    aria-label=${fmt(STRINGS.notThisOneLabel, { candidate, title })}
+                    aria-label=${named
+                      ? fmt(STRINGS.notInBoxLabel, named)
+                      : fmt(STRINGS.notThisOneLabel, { candidate, title })}
                     aria-describedby=${hintId}
                     aria-disabled=${busy}
                     @click=${() => this._dismissPossible(match, after(match))}

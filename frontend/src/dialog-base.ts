@@ -148,6 +148,14 @@ export class ParcelsDialogBase extends LitElement {
     }
   }
 
+  /**
+   * Where focus goes when a later render removes the focused element, before
+   * ✕: the first match of the selectors. Focus that stays isn't moved.
+   */
+  protected planFocus(selectors: readonly string[]): void {
+    this._focusPlan = selectors;
+  }
+
   /** Once rendered, focuses the first match of the selector, else of the fallback. */
   protected async focusAfterRender(selector: string, fallback?: string): Promise<void> {
     await this.updateComplete;

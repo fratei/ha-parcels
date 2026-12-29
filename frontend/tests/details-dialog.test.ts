@@ -62,6 +62,7 @@ interface DetailsHost {
   _mergeAsk: boolean;
   _mergeAskedAt: number;
   _hadFocus: boolean;
+  willUpdate(changed: Map<string, unknown>): void;
   updated(changed: Map<string, unknown>): void;
 }
 
@@ -927,10 +928,10 @@ describe("a package the shop shipped without a tracking number", () => {
     );
     assert.match(
       html,
-      /data-mode="number" aria-label="Add a tracking number to Example Shop"> Add tracking number <\/button>/,
+      /data-mode="number" aria-label="Add tracking number to Example Shop"> Add tracking number <\/button>/,
     );
     assert.equal(
-      listener(view, "Add a tracking number to Example Shop"),
+      listener(view, "Add tracking number to Example Shop"),
       host._addNumber,
     );
   });
@@ -2227,3 +2228,150 @@ function withCss(body: () => void): void {
     }
   }
 }
+
+describe("a package whose carrier's e-mails name the shop, asked about (#54)", () => {
+  const PACKAGE = makeParcel({
+    id: "pkg",
+    merchant: "Loja Dupla Exemplo",
+    carrier: "ctt",
+    carrier_name: "CTT",
+    tracking_number: "RR000000727PT",
+    status: "in_transit",
+  });
+  const order = (id: string, number: string, items: string[]): Parcel =>
+    makeParcel({ id, merchant: "Loja Dupla Exemplo", order_numbers: [number], items, status: "shipped" });
+  const BARE = order("bare", "#7504", []);
+  const NOTEBOOK = order("notebook", "#7502", ["Caderno Exemplo A5"]);
+
+  function asked(shown: Parcel): DetailsHost {
+    const host = dialog(shown);
+    host._parcelId = shown.id;
+    host.snapshot = {
+      ...host.snapshot!,
+      parcels: [PACKAGE, BARE, NOTEBOOK],
+      merge_suggestions: [
+        {
+          id: "m1",
+          reason: "same_merchant",
+          merchant: "Loja Dupla Exemplo",
+          day: null,
+          parcel: PACKAGE,
+          candidates: [BARE, NOTEBOOK],
+        },
+      ] as Snapshot["merge_suggestions"],
+    };
+    return host;
+  }
+
+  test("its buttons name each order, and the package by its carrier and number", () => {
+    const html = renderText(asked(PACKAGE)._renderView(PACKAGE));
+    assert.match(html, /aria-label="Merge Order #7504 into CTT …727PT"/);
+    assert.match(html, /aria-label="Not this one: Order #7504 isn't in CTT …727PT"/);
+    assert.match(html, /aria-label="Merge Caderno Exemplo A5 · Order #7502 into CTT …727PT"/);
+    assert.doesNotMatch(html, /isn't Loja Dupla Exemplo"/);
+    // The order's details name them alike.
+    const shown = renderText(asked(BARE)._renderView(BARE));
+    assert.match(shown, /aria-label="Merge Order #7504 into CTT …727PT"/);
+    assert.match(shown, /aria-label="Not this one: Order #7504 isn't in CTT …727PT"/);
+  });
+});
+
+describe("the details follow a parcel that joined another (#54)", () => {
+  const SHOP = "Loja Sem Dia Exemplo";
+  const ORDER = makeParcel({
+    id: "order",
+    merchant: SHOP,
+    order_numbers: ["#7505"],
+    status: "shipped",
+    origins: ["msg:s1#0"],
+  });
+  const box = (id: string, number: string, origins: string[]): Parcel =>
+    makeParcel({
+      id,
+      merchant: SHOP,
+      carrier: "ctt",
+      carrier_name: "CTT",
+      tracking_number: number,
+      status: "in_transit",
+      origins,
+    });
+  const FIRST = box("first", "RR000000721PT", ["msg:c1#0"]);
+  const SECOND = box("second", "RR000000723PT", ["msg:c2#0"]);
+  // The order joined the second package by itself.
+  const JOINED: Parcel = {
+    ...SECOND,
+    origins: ["msg:c2#0", "msg:s1#0"],
+    auto_merged: {
+      origin: "msg:s1#0",
+      at: "2030-03-04T10:00:00+00:00",
+      reason: "same_merchant",
+      parts: [["msg:s1#0"]],
+    },
+  };
+
+  function shown(parcel: Parcel): DetailsHost {
+    const host = dialog(parcel);
+    host.snapshot = {
+      ...host.snapshot!,
+      parcels: [ORDER, FIRST, SECOND],
+      merge_suggestions: [FIRST, SECOND].map((box, index) => ({
+        id: `m${index}`,
+        reason: "same_merchant",
+        merchant: SHOP,
+        day: null,
+        parcel: box,
+        candidates: [ORDER],
+      })) as Snapshot["merge_suggestions"],
+    };
+    host._open = true;
+    host.hass = { callWS: async () => null };
+    return host;
+  }
+
+  /** A new snapshot comes, with these parcels. */
+  function update(host: DetailsHost, parcels: Parcel[]): void {
+    const before = host.snapshot;
+    host.snapshot = { ...before!, parcels, merge_suggestions: [] };
+    host.willUpdate(new Map([["snapshot", before]]));
+  }
+
+  test("after Not this one, to the package the order joined, with its notice", async () => {
+    const host = shown(ORDER);
+    const focused = watchFocus(host);
+    withCss(() => (listener(host._renderView(ORDER), "#7505 isn't in CTT …721PT") as () => void)());
+    await flush();
+    focused.length = 0;
+
+    update(host, [FIRST, JOINED]);
+
+    assert.equal(host._parcelId, "second");
+    const html = renderText(host._renderView(JOINED));
+    assert.match(html, /Merged automatically \(the carrier's e-mails name the shop\)/);
+    assert.match(html, /data-undo-merge/);
+    // The render that took the order's buttons away: focus goes to Status, not ✕.
+    host._hadFocus = true;
+    host.updated(new Map());
+    assert.deepEqual(focused, ["dialog #status-title"]);
+  });
+
+  test("with a new snapshot alone, from a form back to the view", () => {
+    const host = shown(ORDER);
+    host._mode = "date";
+    update(host, [FIRST, JOINED]);
+    assert.equal(host._parcelId, "second");
+    assert.equal(host._mode, "view");
+  });
+
+  test("never to someone else's private parcel, nor when nothing holds its e-mails", () => {
+    const hidden: Parcel = { ...JOINED, restricted: true, origins: [] };
+    for (const parcels of [
+      [FIRST, hidden],
+      [FIRST, SECOND],
+    ]) {
+      const host = shown(ORDER);
+      update(host, parcels);
+      assert.equal(host._parcelId, "order");
+      assert.match(renderText(host._renderBody(null)), /This parcel no longer exists\./);
+    }
+  });
+});

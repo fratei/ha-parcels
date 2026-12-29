@@ -157,6 +157,7 @@ from .models import (
     one_day,
     order_key,
     order_news_held,
+    order_shape,
     plain_number,
     time_from_str,
 )
@@ -197,6 +198,8 @@ from .parsers.tracking import (
 )
 
 REASON_SAME_MERCHANT_ETA = "same_merchant_eta"
+# A shop's order and the package whose carrier names the shop (#54).
+REASON_SAME_MERCHANT = "same_merchant"
 REASON_SAME_NUMBER = "same_number"
 REASON_SAME_MERCHANT_DAY = "same_merchant_day"
 REASON_SAME_MERCHANT_DOMAIN = "same_merchant_domain"
@@ -244,6 +247,17 @@ RIDE_CAME_GAP = timedelta(minutes=10)
 # the shorter one: a wrong name is a mix-up (#46 review 3).
 SHIPPED_AFTER_SCAN = timedelta(hours=24)
 RIDE_SHIPPED_AFTER_SCAN = timedelta(hours=6)
+# A shop's order without a tracking number and the package whose carrier
+# names the shop (#54): the package may be the order's when it was first seen
+# moving up to SHOP_PAIR_DAYS after the shop said the order shipped, or else
+# after the order's first news. They join by a guess when the shop said it
+# shipped no later than SHIPPED_AFTER_SCAN after the package was first seen
+# moving, and that was no later than SHOP_JOIN_DAYS after the shop said so.
+# Otherwise the package is asked about once Parcels has known it for
+# SHOP_ASK_AFTER.
+SHOP_PAIR_DAYS = timedelta(days=14)
+SHOP_JOIN_DAYS = timedelta(days=3)
+SHOP_ASK_AFTER = timedelta(hours=24)
 # Amazon sends the "Shipped" e-mails of everything in one package within this
 # long of each other, and those of different packages further apart (#46
 # review 4).
@@ -2246,8 +2260,48 @@ def _out_for(parcel: Parcel, keys: Collection[str]) -> bool:
     return False
 
 
+def _order_shape(key: str) -> str:
+    """Return how the number of an order key is written (see order_shape)."""
+    return order_shape(key.rpartition(":")[2])
+
+
+def _carrier_orders(origins: Iterable[Origin], merchant: str | None) -> set[str]:
+    """Return the keys of the orders only a carrier's own e-mails give."""
+    shop: set[str] = set()
+    carrier: set[str] = set()
+    for origin in origins:
+        keys = origin_order_keys(origin, merchant)
+        (carrier if is_carrier_mail(origin) else shop).update(keys)
+    return carrier - shop
+
+
+def _orders_differ(
+    one: set[str], loose_one: set[str], two: set[str], loose_two: set[str]
+) -> bool:
+    """Return True when two sides name different orders.
+
+    ``one`` and ``two`` are each side's order keys, and ``loose_one`` and
+    ``loose_two`` those only a carrier's own e-mails give (see
+    :func:`_carrier_orders`). Such a number may be the shop's reference for
+    the carrier, as GLS's "pedido": it confirms a match and never rules one
+    out, unless it's written like the other side's order numbers, the same
+    letters and digits in the same places (#54).
+    """
+    if not one or not two or one & two:
+        return False
+    shapes_one = {_order_shape(key) for key in one}
+    shapes_two = {_order_shape(key) for key in two}
+    firm_one = any(k not in loose_one or _order_shape(k) in shapes_two for k in one)
+    firm_two = any(k not in loose_two or _order_shape(k) in shapes_one for k in two)
+    return firm_one and firm_two
+
+
 def _conflicts(parcel: Parcel, origin: Origin) -> bool:
-    """Return True when a parcel and an origin can't be the same parcel."""
+    """Return True when a parcel and an origin can't be the same parcel.
+
+    Different orders tell them apart, though not an order number only a
+    carrier's own e-mail gives (see :func:`_orders_differ`, #54).
+    """
     state = parcel.state
     if origin.tracking_number and state.tracking_number:
         return True
@@ -2259,7 +2313,12 @@ def _conflicts(parcel: Parcel, origin: Origin) -> bool:
         return True
     origin_orders = origin_order_keys(origin)
     parcel_orders = parcel_order_keys(parcel)
-    if origin_orders and parcel_orders and not origin_orders & parcel_orders:
+    if _orders_differ(
+        origin_orders,
+        _carrier_orders([origin], None),
+        parcel_orders,
+        _carrier_orders(parcel.origins.values(), state.merchant),
+    ):
         return True
     references = origin_reference_keys(origin)
     return bool(references) and _references_differ(
@@ -2501,7 +2560,9 @@ def _heuristic_target(data: ParcelsData, contribution: Contribution) -> str | No
     see :func:`_points_away`. News that an order was delivered, naming no
     package, isn't weighed here: every candidate is still to come (see
     :func:`_delivered_unnamed`). Nor is a package first scanned over a day
-    before the order shipped (see :func:`_shipped_too_late`).
+    before the order shipped (see :func:`_shipped_too_late`). An open order
+    of the shop without a day that could be in the package leaves the choice
+    to the user (see :func:`_undated_rival`, #54).
     """
     origin = contribution.origin
     eta = _contribution_eta(contribution.events)
@@ -2533,6 +2594,9 @@ def _heuristic_target(data: ParcelsData, contribution: Contribution) -> str | No
         return None
     only = candidates[0]
     if not (only.state.eta and _overlap(only.state.eta, eta)):
+        return None
+    package = incoming if origin.tracking_number else only
+    if _undated_rival(data, package, {only.id}):
         return None
     return None if _points_away(data, only, contribution) else only.id
 
@@ -4531,6 +4595,7 @@ def update_parcel(
                 event.inferred = False
                 event.source = Source.MANUAL
                 event.origin = origin.id
+                event.noted = now
                 # The reason's word isn't a label the details should show.
                 event.label = None
     parcel.touch(now)
@@ -4625,6 +4690,7 @@ def mark_delivered(
             status=ParcelStatus.DELIVERED,
             kind=MailKind.DELIVERED,
             force=True,
+            noted=now,
         )
     )
     parcel.touch(now)
@@ -5172,6 +5238,14 @@ class Reconciled:
     # The packages Amazon's tracking ties to a shipment without joining them,
     # asked about or not, as when either is put away (#38 round 3).
     tied: set[str] = field(default_factory=set)
+    # A shop's order the shop's rule joined with a package, and the package
+    # it went into (see :func:`_pair_by_shop`). A package automations weren't
+    # told of goes on as the order they were: it isn't a new parcel (#54).
+    joined: dict[str, str] = field(default_factory=dict)
+    # What left a parcel when Parcels took back its guess of a shop's order,
+    # and the parcel it left (see :func:`_contest_shop_guesses`): a parcel
+    # automations were told of, so it isn't a new one (#54).
+    taken_apart: dict[str, str] = field(default_factory=dict)
 
 
 def _news_times(parcel: Parcel) -> list[datetime]:
@@ -5314,7 +5388,9 @@ def _parcels_conflict(
 ) -> bool:
     """Return True when two parcels can't be the same parcel.
 
-    With ``carried``, a carrier's package that carries Amazon shipments may
+    Different orders tell them apart, though not an order number only a
+    carrier's own e-mail gives (see :func:`_orders_differ`, #54). With
+    ``carried``, a carrier's package that carries Amazon shipments may
     take one more, of another order, or hold another order of the day; with
     ``box``, any package may, as the user merges the orders that came in it
     (see :func:`accept_suggestion`). With
@@ -5365,7 +5441,12 @@ def _parcels_conflict(
         if shared is not None:
             orders_one = _without_number(orders_one, shared)
             orders_two = _without_number(orders_two, shared)
-        if orders_one and orders_two and not orders_one & orders_two:
+        if _orders_differ(
+            orders_one,
+            _carrier_orders(first.origins.values(), one.merchant),
+            orders_two,
+            _carrier_orders(second.origins.values(), two.merchant),
+        ):
             return True
     references = parcel_reference_keys(first), parcel_reference_keys(second)
     if shared is not None:
@@ -6535,6 +6616,23 @@ def _hand_marks(parcel: Parcel) -> list[datetime]:
     ]
 
 
+def _said_came_since(parcel: Parcel, since: datetime) -> bool:
+    """Return whether the user said a parcel came since a time: marked it
+    delivered by hand, or kept a delivery Parcels inferred (#54).
+
+    When the user did so counts, not when it came. A mark saved before
+    0.7.5 doesn't say when the user acted: it counts only when it came since
+    then, as the user can only have acted later.
+    """
+    return any(
+        event.source is Source.MANUAL
+        and event.status is ParcelStatus.DELIVERED
+        and not event.inferred
+        and (event.noted or event.time) >= since
+        for event in parcel.events
+    )
+
+
 def _by_hand(parcel: Parcel) -> bool:
     """Return whether a parcel's delivery time is when the user marked it.
 
@@ -7561,17 +7659,18 @@ def _pair_by_day(
     from the shop and once from the carrier, with the shop's name. When the
     carrier delivers (or is delivering) on the shop's date and they're the
     only two that could be the same package, they merge. An open parcel of
-    the shop that is late, or due in the next days, could be it too, and two
-    carriers known to differ never pair, nor does a delivery made before the
-    day the shop's package left. Otherwise the user gets a question about
-    the carrier's box, which lists only the orders that have shipped and
-    were expected on its day or before (#45). The Amazon shipments in
-    ``skip`` were already linked by Amazon's tracking, and a package it
-    rules out is never paired. A package it ties to a shipment without
-    joining them (``tied``, see :attr:`Reconciled.tied`), asked about or
-    put away, takes no other parcel by the day, nor is it asked about for
-    one: it still counts as one that could be the parcel, so no guess picks
-    another (#38 round 3).
+    the shop that is late, or due in the next days, could be it too, and so
+    could an open order of the shop without a day (see :func:`_undated_rival`,
+    #54); two carriers known to differ never pair, nor does a delivery made
+    before the day the shop's package left. Otherwise the user gets a
+    question about the carrier's box, which lists only the orders that have
+    shipped and were expected on its day or before (#45). The Amazon
+    shipments in ``skip`` were already linked by Amazon's tracking, and a
+    package it rules out is never paired. A package it ties to a shipment
+    without joining them (``tied``, see :attr:`Reconciled.tied`), asked
+    about or put away, takes no other parcel by the day, nor is it asked
+    about for one: it still counts as one that could be the parcel, so no
+    guess picks another (#38 round 3).
 
     When a shipment's tracking repeats times of some packages, see
     :func:`_pointed`, it pairs only with those. Leaving the others out
@@ -7704,7 +7803,11 @@ def _pair_by_day(
         ):
             target = data.parcels[targets[0]]
             other = data.parcels[sources[0]]
-            if _may_auto_merge(target, other) and _may_share_parcels(target, other):
+            if (
+                _may_auto_merge(target, other)
+                and _may_share_parcels(target, other)
+                and not _undated_rival(data, target, {other.id})
+            ):
                 _auto_merge(data, target, other, REASON_SAME_MERCHANT_DAY, now, result)
                 continue
         for target_id in targets:
@@ -7723,6 +7826,337 @@ def _pair_by_day(
                     _suggestion(
                         target, candidates, days[target_id], REASON_SAME_MERCHANT_DAY
                     )
+                )
+
+
+def _undated_rival(data: ParcelsData, package: Parcel, mine: Collection[str]) -> bool:
+    """Return whether another open order of the shop, without a day of its
+    own, could be in a package: then no guess picks one of its orders (#54).
+
+    The guesses by the expected day and by the delivery day see only the
+    shop's orders with a day. Orders in ``mine`` are the guess's own. An
+    order placed after the package was first seen moving, or whose first
+    news came over SHIPPED_AFTER_SCAN after that when its placing isn't
+    known (see :func:`_known_by`), or whose shop said it shipped that much
+    later (see :func:`_shipped_too_late`), isn't in it. Not Amazon's.
+    """
+    if not (keys := _shop_keys(package) - {"amazon"}):
+        return False
+    moved = _first_move(package) or first_news(package)
+    return any(
+        other.id != package.id
+        and other.id not in mine
+        and other.archived is None
+        and not other.not_mine
+        and not _finished(other)
+        and not other.state.tracking_number
+        and not other.state.amazon_shipment_ids
+        and other.state.eta is None
+        and keys & _shop_keys(other)
+        and (first := first_news(other)) is not None
+        and (moved is None or _known_by(other, first) <= moved)
+        and _same_carrier(other.state.carrier, package.state.carrier)
+        and not _shipped_too_late(other, package)
+        and not _parcels_conflict(other, package)
+        for other in data.parcels.values()
+    )
+
+
+def _known_by(order: Parcel, first: datetime) -> datetime:
+    """Return the earliest a package may have been first seen moving to hold
+    an order: when the order was placed, or SHIPPED_AFTER_SCAN before its
+    first news when that isn't known (#54). The margin is only for an order
+    whose placing isn't known: one placed after the package moved isn't in
+    it."""
+    placed = ordered_at(order)
+    if placed is not None and placed <= first:
+        return placed
+    return first - SHIPPED_AFTER_SCAN
+
+
+def _open_shop_order(parcel: Parcel) -> bool:
+    """Return whether a parcel is a shop's open order that may be in a
+    package whose carrier names the shop (#54): without a tracking number or
+    an Amazon shipment, not put away and not closed."""
+    return (
+        parcel.archived is None
+        and not parcel.not_mine
+        and not parcel.state.tracking_number
+        and not parcel.state.amazon_shipment_ids
+        and not _finished(parcel)
+        and first_news(parcel) is not None
+    )
+
+
+def _shop_order_fits(
+    order: Parcel,
+    package: Parcel,
+    moved: datetime,
+    apart: Callable[[Parcel, Parcel], bool],
+    *,
+    day: date | None = None,
+) -> bool:
+    """Return whether a shop's open order may be in a package whose carrier
+    names the shop, first seen moving at ``moved`` (#54).
+
+    The package moved after the order was placed (see :func:`_known_by`),
+    no more than SHOP_PAIR_DAYS after the shop said it shipped (else after
+    its first news), and no more than twice SHIPPED_AFTER_SCAN before the
+    shop said so; their days and carriers may be the same, and nothing tells
+    them apart (see :func:`_parcels_conflict`, :func:`_shipped_too_late`).
+
+    With ``day``, the day the package came or is out for delivery, the order
+    is also one the day's rule pairs with it (see :func:`_pair_by_day`): its
+    days may reach that day, its first news came before the package did, and
+    its shop didn't say it shipped after that day.
+    """
+    if (first := first_news(order)) is None:
+        return False
+    sent = shipped_at(order)
+    days, eta = order.state.eta, package.state.eta
+    if day is not None:
+        came = _real_delivery(package)
+        if (
+            (days is not None and not _could_arrive(days, day, day))
+            or (came is not None and first >= came)
+            or (sent is not None and local_date(sent) > day)
+        ):
+            return False
+    return (
+        _known_by(order, first) <= moved <= (sent or first) + SHOP_PAIR_DAYS
+        and (sent is None or sent <= moved + 2 * SHIPPED_AFTER_SCAN)
+        and (days is None or eta is None or _could_arrive(days, eta.start, eta.end))
+        and _same_carrier(order.state.carrier, package.state.carrier)
+        and not _shipped_too_late(order, package)
+        and not _parcels_conflict(order, package)
+        and not apart(order, package)
+    )
+
+
+def _shop_rival(
+    pool: Iterable[Parcel],
+    package: Parcel,
+    mine: Collection[str],
+    apart: Callable[[Parcel, Parcel], bool],
+    *,
+    day: date | None = None,
+) -> bool:
+    """Return whether another open order of the shop in the pool, with a day
+    or without, could be in a package whose carrier names the shop (see
+    :func:`_shop_order_fits`, #54). Orders in ``mine`` are the guess's own."""
+    keys = _shop_keys(package) - {"amazon"}
+    moved = _first_move(package) or first_news(package)
+    return (
+        bool(keys)
+        and moved is not None
+        and any(
+            other.id not in mine
+            and _open_shop_order(other)
+            and keys & _shop_keys(other)
+            and _shop_order_fits(other, package, moved, apart, day=day)
+            for other in pool
+        )
+    )
+
+
+def _shop_says_together(order: Parcel, package: Parcel) -> bool:
+    """Return whether the shop's own news says an order came together with a
+    package: within BOX_DELIVERY_SLACK of its delivery (#54)."""
+    told = reported_delivery_event(order)
+    came = _real_delivery(package)
+    origin = order.origins.get(told.origin or "") if told is not None else None
+    return (
+        told is not None
+        and came is not None
+        and origin is not None
+        and not is_carrier_mail(origin)
+        and _came_together(told.time, False, came, _by_hand(package))
+    )
+
+
+# The guesses that put a shop's order in a package by the shop's name.
+_SHOP_GUESSES = frozenset(
+    {REASON_SAME_MERCHANT, REASON_SAME_MERCHANT_ETA, REASON_SAME_MERCHANT_DAY}
+)
+
+
+def _contest_shop_guesses(
+    data: ParcelsData,
+    pool: list[Parcel],
+    apart: Callable[[Parcel, Parcel], bool],
+    now: datetime,
+    result: Reconciled,
+) -> None:
+    """Take back a guess that put a shop's order in a package, once another
+    open order of the shop could be in it (see :func:`_shop_rival`, #54).
+
+    The order leaves, with the e-mails that name only it (see
+    :func:`_later_order_mail`), and the package keeps the parcel, as when
+    Parcels takes its own guess apart (see :func:`_leaving`, #51). They
+    aren't kept apart, so the rules after this one ask which order the
+    package holds. Not Amazon's. The guess stays when something confirms
+    it: the package's own e-mails name the order, the shop's own news says
+    the order came together with the package, the user said the parcel came
+    since the guess (see :func:`_said_came_since`), or kept the other orders
+    apart from it, as **Done** does. Each order taken back goes in
+    :attr:`Reconciled.taken_apart`, with the parcel it left.
+
+    The other order is one both rules that could join the order again would
+    see: the shop's (see :func:`_pair_by_shop`), and, when the package came
+    or is out for delivery and the order has days, the day's (see
+    :func:`_pair_by_day`). So they ask, and never join it again.
+    """
+    for parcel in pool:
+        flag = parcel.auto_merged
+        if (
+            flag is None
+            or flag.reason not in _SHOP_GUESSES
+            or parcel.archived is not None
+            or "amazon" in _shop_keys(parcel)
+            or _said_came_since(parcel, flag.at)
+        ):
+            continue
+        parts = _undo_parts(flag, parcel)
+        if len(parts) != 1:
+            continue
+        [part] = parts
+        guessed = _side(parcel, part)
+        if guessed.state.tracking_number:
+            # The guess put the package into the order: the order leaves.
+            leaving = set(_leaving(parcel, part))
+        else:
+            # The guess moved the order: its later e-mails stayed behind.
+            rest = _side(parcel, parcel.origins.keys() - part)
+            leaving = part | _later_order_mail(guessed, rest)
+        leaving.discard(manual_origin_id(parcel.id))
+        sides = _side(parcel, leaving), _side(parcel, parcel.origins.keys() - leaving)
+        numbered = [side for side in sides if side.state.tracking_number]
+        if len(numbered) != 1:
+            continue
+        [package] = numbered
+        [order] = [side for side in sides if side is not package]
+        day = _delivery_day(package) if _expected_days(order) is not None else None
+        if (
+            not _told_by_carrier(package)
+            or parcel_order_keys(order) & parcel_order_keys(package)
+            or _shop_says_together(order, package)
+            or not _shop_rival(pool, package, {parcel.id}, apart, day=day)
+            or split_problem(parcel, leaving) is not None
+        ):
+            continue
+        new = _split(data, parcel, leaving, now)
+        parcel.auto_merged = None
+        result.changed.update((parcel.id, new.id))
+        result.taken_apart[new.id] = parcel.id
+
+
+def _pair_by_shop(
+    data: ParcelsData,
+    pool: list[Parcel],
+    apart: Callable[[Parcel, Parcel], bool],
+    now: datetime,
+    result: Reconciled,
+    *,
+    skip: Collection[str] = frozenset(),
+) -> None:
+    """Pair a shop's order without a tracking number with the package whose
+    carrier names the shop (#54).
+
+    The day's rule (see :func:`_pair_by_day`) pairs them only when the
+    shop's e-mails gave days. Here a package is one only its carrier, the
+    trackers or the user told about, and an order is one of the shop's, open,
+    without a tracking number or an Amazon shipment; neither goes by Amazon's
+    name. They may be one when the package was first seen moving after the
+    order was placed, or SHIPPED_AFTER_SCAN before its first news when that
+    isn't known, and no more than SHOP_PAIR_DAYS after the shop said it
+    shipped (see :func:`_shop_order_fits`).
+
+    The package takes the order by a guess, with Undo, when each is the only
+    one the other may be, and the times fit closely: the shop said the order
+    shipped no later than SHIPPED_AFTER_SCAN after the package was first
+    seen moving, and that was no later than SHOP_JOIN_DAYS after the shop
+    said so. The guess records the order in :attr:`Reconciled.joined`.
+    Otherwise the package is asked about, once Parcels has known it for
+    SHOP_ASK_AFTER or it's out for delivery or came: with the orders that
+    shipped, else with those only placed. An order only placed is never
+    joined. A parcel an earlier rule asked about in this pass, or offered in
+    a question, still counts as one that may be either, but joins nothing,
+    and a package asked about already isn't asked about again. The Amazon
+    shipments in ``skip`` were linked by Amazon's tracking.
+    """
+    asked = {suggestion.parcel_id for suggestion in result.suggestions}
+    named = asked | {
+        candidate
+        for suggestion in result.suggestions
+        for candidate in suggestion.candidates
+    }
+    orders: list[tuple[Parcel, set[str], datetime | None]] = []
+    packages: list[tuple[Parcel, set[str], datetime]] = []
+    for parcel in pool:
+        if (
+            parcel.id in skip
+            or parcel.archived is not None
+            or parcel.not_mine
+            or not (keys := _shop_keys(parcel) - {"amazon"})
+            or (first := first_news(parcel)) is None
+        ):
+            continue
+        if parcel.state.tracking_number:
+            if _told_by_carrier(parcel):
+                packages.append((parcel, keys, _first_move(parcel) or first))
+        elif _open_shop_order(parcel):
+            orders.append((parcel, keys, shipped_at(parcel)))
+    edges: dict[str, set[str]] = defaultdict(set)
+    shipped: set[str] = set()
+    close: set[tuple[str, str]] = set()
+    for order, keys, sent in orders:
+        if sent is not None:
+            shipped.add(order.id)
+        for package, names, moved in packages:
+            if keys & names and _shop_order_fits(order, package, moved, apart):
+                edges[order.id].add(package.id)
+                edges[package.id].add(order.id)
+                if (
+                    sent is not None
+                    and sent <= moved + SHIPPED_AFTER_SCAN
+                    and moved <= sent + SHOP_JOIN_DAYS
+                ):
+                    close.add((order.id, package.id))
+    package_ids = {package.id for package, _keys, _moved in packages}
+    for component in _components(edges):
+        targets = sorted(component & package_ids)
+        sources = sorted(component - package_ids)
+        if len(targets) == 1 and len(sources) == 1 and not component & named:
+            target, other = data.parcels[targets[0]], data.parcels[sources[0]]
+            if (
+                (other.id, target.id) in close
+                and _may_auto_merge(target, other)
+                and _may_share_parcels(target, other)
+            ):
+                _auto_merge(data, target, other, REASON_SAME_MERCHANT, now, result)
+                result.joined[other.id] = target.id
+                continue
+        for target_id in targets:
+            target = data.parcels[target_id]
+            known = first_news(target)
+            if (
+                target_id in asked
+                or known is None
+                or (
+                    now < known + SHOP_ASK_AFTER
+                    and target.state.status is not ParcelStatus.OUT_FOR_DELIVERY
+                    and not _finished(target)
+                )
+            ):
+                continue
+            candidates = [
+                data.parcels[pid]
+                for pid in sorted(edges[target_id])
+                if pid in shipped or not edges[target_id] & shipped
+            ]
+            if candidates:
+                result.suggestions.append(
+                    _suggestion(target, candidates, None, REASON_SAME_MERCHANT)
                 )
 
 
@@ -9509,7 +9943,9 @@ def reconcile(
     looked at. Merges are flagged "auto-merged" so the user can undo them;
     pairs the user kept apart are left alone. Guesses that put an order's
     news on a package it isn't about, by later e-mails or by an earlier
-    release's rules, are taken back first (see :func:`_unguess_order_news`).
+    release's rules, are taken back first (see :func:`_unguess_order_news`),
+    and so is a guess of a shop's order once another of its orders could be
+    in the package (see :func:`_contest_shop_guesses`).
     """
     result = Reconciled()
     prune_kept_apart(data)
@@ -9543,6 +9979,7 @@ def reconcile(
     handled = _link_amazon_shipments(
         data, _reconcile_pool(data, start), apart, now, result, undone=undone
     )
+    _contest_shop_guesses(data, _reconcile_pool(data, start), apart, now, result)
     _pair_by_day(
         data,
         _reconcile_pool(data, start),
@@ -9551,6 +9988,14 @@ def reconcile(
         result,
         skip=handled,
         tied=result.tied,
+    )
+    _pair_by_shop(
+        data,
+        _reconcile_pool(data, start),
+        apart,
+        now,
+        result,
+        skip=handled,
     )
     _pair_by_relay(
         data,
@@ -9569,6 +10014,13 @@ def reconcile(
     _suggest_held(data, result)
     _box_questions(data, apart, result)
     result.changed -= result.removed
+    # A question never names a parcel a later step merged (#54).
+    result.suggestions = [
+        suggestion
+        for suggestion in result.suggestions
+        if suggestion.parcel_id in data.parcels
+        and all(candidate in data.parcels for candidate in suggestion.candidates)
+    ]
     return result
 
 
@@ -9636,11 +10088,13 @@ def _may_hold(
 ) -> bool:
     """Return True when a delivery may have held a parcel it doesn't name.
 
-    Not when the delivery belongs to other orders or came with another
-    carrier, or when another open parcel of the shop that was late, or due
-    days later, could have been the package instead. Never when both name
-    Amazon shipments and share none, nor when both have tracking numbers
-    and they differ: one order's other box isn't in the box that came (#44).
+    Not when the delivery belongs to other orders (an order number only a
+    carrier's own e-mail gives doesn't say so, see :func:`_orders_differ`)
+    or came with another carrier, or when another open parcel of the shop
+    that was late, or due days later, could have been the package instead.
+    Never when both name Amazon shipments and share none, nor when both have
+    tracking numbers and they differ: one order's other box isn't in the box
+    that came (#44).
     """
     shipments = {shipment_base(key) for key in parcel.state.amazon_shipment_ids}
     delivered = {shipment_base(key) for key in delivery.state.amazon_shipment_ids}
@@ -9654,7 +10108,12 @@ def _may_hold(
     ):
         return False
     orders = parcel_order_keys(parcel)
-    if (theirs := parcel_order_keys(delivery)) and orders and theirs.isdisjoint(orders):
+    if _orders_differ(
+        orders,
+        _carrier_orders(parcel.origins.values(), parcel.state.merchant),
+        parcel_order_keys(delivery),
+        _carrier_orders(delivery.origins.values(), delivery.state.merchant),
+    ):
         return False
     if not _same_carrier(parcel.state.carrier, delivery.state.carrier):
         return False

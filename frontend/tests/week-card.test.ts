@@ -716,7 +716,7 @@ describe("Add tracking number on a card", () => {
     card.renderRoot = {
       querySelector: (selector: string) => (selector === "parcels-details-dialog" ? details : null),
     };
-    const add = listener(card.render(), "Add a tracking number to Example Shop");
+    const add = listener(card.render(), "Add tracking number to Example Shop");
     assert.equal(typeof add, "function");
     (add as (event: unknown) => void)({ currentTarget: { isConnected: true, focus: () => {} } });
     return opened;
