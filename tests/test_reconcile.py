@@ -69,6 +69,7 @@ from custom_components.parcels.dedup import (
     kept_apart_from,
     manual_origin_id,
     mark_delivered,
+    mark_not_mine,
     merge_by_hand,
     merge_parcels,
     order_parcels,
@@ -923,6 +924,66 @@ def test_splitting_what_a_merge_by_hand_brought_is_its_undo(later: bool) -> None
     merge_by_hand(data, t, [o], _nov(9, 10))
     new = split_parcel(data, t, ["msg:g#0"], _nov(9, 12))
     assert (new.private, data.parcels[t].private) == (True, True)
+
+
+def test_not_mine_said_after_a_merge_by_hand_counts_for_both_sides() -> None:
+    """Not mine, said of the merged parcel, is said of each parcel its Undo
+    takes out too, as a privacy choice made after the merge is; through the
+    store as well (#53)."""
+    data = ParcelsData()
+    t = _apply(
+        data,
+        contribution("msg:g#0", carrier="gls", number="12345678901", owner=SAM_ID),
+        _nov(9, 8),
+    )
+    o = _apply(
+        data,
+        contribution("msg:d#0", carrier="dpd", number="05342222222222", owner=ALEX_ID),
+        _nov(9, 9),
+    )
+    merge_by_hand(data, t, [o], _nov(9, 10))
+    mark_not_mine(data, t, _nov(9, 11))
+    data = ParcelsData.from_dict(json.loads(json.dumps(data.as_dict())))
+
+    back = undo_hand_merge(data, t, _nov(9, 12))
+
+    assert back is not None
+    for parcel in (data.parcels[t], back):
+        assert parcel.not_mine
+        assert parcel.archived is not None
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["open", "archived"])
+def test_not_mine_said_before_a_merge_by_hand_goes_back_with_its_parcel(
+    archived: bool,
+) -> None:
+    """Alex's parcel, Not mine, merged into Sam's: Undo gives it back Not
+    mine and archived, and Sam's parcel as it was, archived only when it was;
+    through the store as well (#53)."""
+    data = ParcelsData()
+    t = _apply(
+        data,
+        contribution("msg:g#0", carrier="gls", number="12345678901", owner=SAM_ID),
+        _nov(9, 8),
+    )
+    o = _apply(
+        data,
+        contribution("msg:d#0", carrier="dpd", number="05342222222222", owner=ALEX_ID),
+        _nov(9, 9),
+    )
+    mark_not_mine(data, o, _nov(9, 10))
+    if archived:
+        archive_parcel(data, t, _nov(9, 10))
+    merge_by_hand(data, t, [o], _nov(9, 11))
+    assert data.parcels[t].not_mine
+    data = ParcelsData.from_dict(json.loads(json.dumps(data.as_dict())))
+
+    back = undo_hand_merge(data, t, _nov(9, 12))
+
+    assert back is not None
+    assert (back.not_mine, back.archived is not None) == (True, True)
+    stayed = data.parcels[t]
+    assert (stayed.not_mine, stayed.archived is not None) == (False, archived)
 
 
 def test_undo_of_one_parcel_gives_back_its_privacy_and_keeps_the_rest() -> None:

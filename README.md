@@ -458,9 +458,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
   marked as probably delivered, at the same time, when they had no news of
   their own since they shipped. One whose carrier told more, on any day, by
   e-mail or in its tracking, isn't until the day after its last expected
-  day has passed: its carrier will tell its delivery too. Only a delivery that
-  everyone who can see a package can also see counts. You can undo that, and
-  later news about a package takes it back.
+  day, or the shop's when that's later, has passed: its carrier will tell
+  its delivery too. Only a delivery that everyone who can see a package can
+  also see counts. You can undo that, and later news about a package takes
+  it back.
 - **Shop and carrier apart**: shops such as Amazon often hand their parcels to
   a local carrier. A carrier's e-mail joins the shop's parcel when they share a
   tracking number or an order number, and the details then show the shop and
@@ -1114,10 +1115,13 @@ add a resource.
   none, stays, and so does a delivery you marked by hand. Each gets back
   whether it was private, whose it was, and who you said it is for, and so
   does the parcel that stays; when you changed the merged parcel's privacy
-  after the merge, your choice counts for both. A merge that put in several
-  orders or parcels, yours or a guess, lists each under the notice, by its
-  first item and order, as "Cabo USB-C 2 m · Order …12345", with its own
-  **Undo**, next to **Undo all**; the others stay to check. **Split…**
+  after the merge, your choice counts for both, as **Not mine** said after
+  it does. Said before, **Not mine** goes back only with its own parcel,
+  which stays archived, and the other is back as it was. A merge that put
+  in several orders or parcels, yours or a guess, lists each under the
+  notice, by its first item and order, as "Cabo USB-C
+  2 m · Order …12345", with its own **Undo**, next to **Undo all**; the
+  others stay to check. **Split…**
   still moves single e-mails, and splitting exactly what one merge brought
   is its **Undo**. Merges made before 0.7.3 have no **Undo**: use
   **Split…**. A merge you make, or its Undo, isn't news: it fires no event or
@@ -3299,7 +3303,9 @@ own tracking in between.
   carrier's not at all in winter and an hour in summer, a Spanish
   carrier's an hour in winter and two in summer. Parcels knows such news
   again by the time 17TRACK gave, so reading it again, also once that time
-  has passed, isn't new news.
+  has passed, isn't new news. When the carrier's own e-mail states the time
+  of a delivery 17TRACK or the Parcel app told, within two hours of theirs,
+  the e-mail's time is the parcel's. That correction isn't news.
 - **What it doesn't add**: delivery dates. Home Assistant's 17TRACK integration
   gives no expected date, so a parcel without one stays under **No date yet**.
 - **What it leaves out**, so they don't take up places in your account:
@@ -3709,18 +3715,25 @@ their news in Parcels' own words.
   characters, isn't translated.
 - Parcels checks every answer, as Home Assistant doesn't: one translation
   per text, plain text without markup or links, of a sane length, with each
-  placeholder kept. Otherwise the original stays, and the text is tried
-  again after 6 hours.
+  placeholder kept. Otherwise the original stays.
+- After a batch fails, its texts are asked one at a time, so that one the
+  model never finishes doesn't hold back the others. A text that fails on
+  its own, taking longer than 2 minutes or with an answer that fails the
+  checks, waits 6 hours, then a day, then a week, and after that isn't
+  asked again until a new release changes the translation's instructions;
+  the diagnostics count those, without their words. When the AI task isn't
+  available, a text only waits 6 hours.
 - Text already in Home Assistant's language isn't sent, when an exact
   carrier phrase or words that only one language uses say so. When they
   don't, the AI gets the text and returns it unchanged if it's already in
   that language.
 - Translations are kept in Home Assistant's storage, up to 2,000, the least
   recently used going first, and never logged; the diagnostics count them.
-  One no page showed for longer than **Delete delivered parcels after**
-  (90 days by default) is forgotten, as a carrier's text may name someone
-  ("Entregue a Maria Silva"), and turning **Translate tracking events** off
-  forgets them all.
+  So are the texts that failed, with when to ask them again. A translation
+  no page showed, or a text that last failed, longer ago than **Delete
+  delivered parcels after** (90 days by default) is forgotten, as a
+  carrier's text may name someone ("Entregue a Maria Silva"), and turning
+  **Translate tracking events** off forgets them all.
 
 As with e-mails, the texts stay in Home Assistant's memory in the AI task's
 conversation for up to 10 minutes, where administrators can watch it, and

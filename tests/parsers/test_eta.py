@@ -945,6 +945,109 @@ def test_receive_label_takes_only_its_next_line(text: str, tz: ZoneInfo) -> None
 
 
 @pytest.mark.parametrize(
+    ("label", "days", "lang"),
+    [
+        (
+            "Receberás a tua entrega:",
+            "Quarta-feira 30, Dezembro - Segunda-feira 04, Janeiro",
+            "pt",
+        ),
+        (
+            "Receberás a tua entrega:",
+            "Quarta-feira 30, Dezembro a Segunda-feira 04, Janeiro",
+            "pt",
+        ),
+        ("Receberás a tua entrega:", "30, Dezembro - 04, Janeiro", "pt"),
+        ("Recibirás tu entrega:", "Miércoles 30, Diciembre - Lunes 04, Enero", "es"),
+        (
+            "You will receive your delivery:",
+            "Wednesday 30, December - Monday 04, January",
+            "en",
+        ),
+        (
+            "Tu recevras ta livraison :",
+            "Mercredi 30, Décembre - Lundi 04, Janvier",
+            "fr",
+        ),
+        (
+            "Riceverai la tua consegna:",
+            "Mercoledì 30, Dicembre - Lunedì 04, Gennaio",
+            "it",
+        ),
+        (
+            "Du erhältst deine Lieferung:",
+            "Mittwoch 30, Dezember - Montag 04, Januar",
+            "de",
+        ),
+        (
+            "Je ontvangt je levering:",
+            "Woensdag 30, December - Maandag 04, Januari",
+            "nl",
+        ),
+    ],
+)
+def test_days_with_a_comma_before_the_month(
+    label: str, days: str, lang: str, tz: ZoneInfo
+) -> None:
+    """Zara's "sent" e-mail writes a comma between the day and the month:
+    after a weekday, or alone on the line under the label, the whole range
+    counts, not only its first day (#53)."""
+    sent = datetime(2026, 12, 29, 10, 4, tzinfo=UTC)
+    assert _dates(find_delivery_eta(f"{label}\n{days}", sent, tz, lang)) == (
+        _day(30, 12),
+        _day(4, 1, 2027),
+    )
+
+
+def test_a_day_with_a_comma_alone_is_that_day(tz: ZoneInfo) -> None:
+    """One day with a comma before its month reads as that day (#53)."""
+    sent = datetime(2026, 12, 29, 10, 4, tzinfo=UTC)
+    text = "Receberás a tua entrega:\nQuarta-feira 30, Dezembro"
+    assert _dates(find_delivery_eta(text, sent, tz, "pt")) == (_day(30, 12),) * 2
+
+
+@pytest.mark.parametrize(
+    ("text", "day"),
+    [
+        # 30 January is a Saturday: the comma ends the date, as before.
+        (
+            "Entrega prevista: quarta-feira 30, janeiro começa com saldos!",
+            _day(30, 12),
+        ),
+        ("Entrega prevista: sábado 30, janeiro", _day(30, 1, 2027)),
+    ],
+)
+def test_a_day_with_a_comma_falls_on_its_weekday(
+    text: str, day: date, tz: ZoneInfo
+) -> None:
+    """A day with a comma before its month counts only on the weekday
+    before it (#53)."""
+    sent = datetime(2026, 12, 29, 10, 4, tzinfo=UTC)
+    assert _dates(find_delivery_eta(text, sent, tz, "pt")) == (day, day)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A list or a count before a month's name isn't a date.
+        "Encomendas 3, Dezembro 2026",
+        "Receberás a tua entrega:\nEncomendas 3, Dezembro 2026",
+        "Lote 1, 2, 3, Dezembro",
+        # Alone on its line, but under no label.
+        "30, Dezembro - 04, Janeiro",
+        "Obrigado pela compra.\n30, Dezembro",
+    ],
+)
+def test_a_comma_before_a_month_needs_a_weekday_or_a_line_of_its_own(
+    text: str, tz: ZoneInfo
+) -> None:
+    """Without a weekday before it, a day with a comma before a month's name
+    is a date only alone on its line under a label (#53)."""
+    sent = datetime(2026, 12, 29, 10, 4, tzinfo=UTC)
+    assert parse_eta(text, sent, tz, "pt") is None
+
+
+@pytest.mark.parametrize(
     ("text", "lang"),
     [
         # The order verb before the date.

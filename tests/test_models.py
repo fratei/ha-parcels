@@ -97,6 +97,60 @@ def test_event_time_decides_not_arrival_order() -> None:
     ]
 
 
+def _tracked_delivery(
+    sent: datetime, stated: datetime | None, *, label: str = "ctt.pt"
+) -> Parcel:
+    """Return a parcel 17TRACK says was delivered at T0, and that a carrier's
+    e-mail sent at ``sent`` says was delivered at ``stated``, or without a
+    time."""
+    tracker = _origin("o2", source=Source.SEVENTEENTRACK, time=T0)
+    mail = _origin("o1", label=label, time=sent)
+    return _parcel(
+        _event(S.SHIPPED, at(days=-1)),
+        _event(S.DELIVERED, T0, source=Source.SEVENTEENTRACK, origin="o2"),
+        _event(S.DELIVERED, stated or sent),
+        origins=(mail, tracker),
+    )
+
+
+@pytest.mark.parametrize(
+    ("sent", "stated", "delivered"),
+    [
+        # CTT says 14:10 where 17TRACK says 13:10 (T0 + 1 h).
+        (at(hours=1 + 4 / 60), at(hours=1), at(hours=1)),
+        # Within two hours, earlier too.
+        (at(hours=2), at(hours=-2), at(hours=-2)),
+        # Further apart: another delivery's, the tracker's stays.
+        (at(hours=3), at(hours=2 + 30 / 60), T0),
+        # To the minute, as CTT's and Correos Express's own numbers.
+        (at(hours=3 / 60), T0, T0),
+        # No time stated: the e-mail never moves it, also when it came an
+        # hour after the tracker's time.
+        (at(hours=1 + 4 / 3600), None, T0),
+        (at(hours=55 / 60), None, T0),
+        (at(hours=20 / 60), None, T0),
+    ],
+)
+def test_the_carriers_email_times_a_tracked_delivery(
+    sent: datetime, stated: datetime | None, delivered: datetime
+) -> None:
+    """The time the carrier's own e-mail states wins over a tracker's for
+    the same delivery, and the status time follows (#53)."""
+    state = _tracked_delivery(sent, stated).state
+    assert (state.status, state.delivered_at, state.status_time) == (
+        S.DELIVERED,
+        delivered,
+        delivered,
+    )
+
+
+def test_a_shops_email_doesnt_time_a_tracked_delivery() -> None:
+    """A shop's e-mail passes the news on when it gets round to it: the
+    tracker's time stays (#53)."""
+    state = _tracked_delivery(at(hours=1 + 4 / 60), at(hours=1), label="zara.com").state
+    assert (state.delivered_at, state.status_time) == (T0, T0)
+
+
 def test_backward_status_is_ignored() -> None:
     """A reminder that the parcel shipped doesn't undo "in transit"."""
     parcel = _parcel(_event(S.IN_TRANSIT, at()), _event(S.SHIPPED, at(days=1)))

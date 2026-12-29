@@ -50,6 +50,7 @@ from custom_components.parcels.const import (
 from custom_components.parcels.dedup import (
     REASON_SAME_MERCHANT_DAY,
     REASON_SAME_MERCHANT_ETA,
+    Contribution,
     apply_contribution,
     kept_apart_from,
     manual_origin_id,
@@ -61,7 +62,9 @@ from custom_components.parcels.models import (
     AutoMerge,
     Eta,
     MessageState,
+    Origin,
     Parcel,
+    ParcelEvent,
     PickupRule,
     ReturnEntry,
     ReturnOrigin,
@@ -1458,6 +1461,74 @@ async def test_a_merge_by_hand_is_not_news(
     await hass.async_block_till_done()
     assert [event.data["parcel_id"] for event in events[EVENT_STATUS_CHANGED]] == [shop]
     assert [event.data["parcel_id"] for event in events[EVENT_DELIVERED]] == [shop]
+
+
+async def test_a_delivery_time_the_carriers_email_corrects_is_not_news(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """17TRACK dates a delivery an hour early; the carrier's own e-mail,
+    read later, states the time: the parcel takes it, and that isn't news
+    (#53)."""
+    now = dt_util.utcnow()
+    tracked, stated = now - timedelta(minutes=80), now - timedelta(minutes=20)
+    parcel_id = apply_contribution(
+        engine.data,
+        contribution(
+            "msg:shipped#0",
+            carrier="dhl",
+            number=DHL_NUMBER,
+            time=now - timedelta(days=1),
+            label="dhl.com",
+        ),
+        now,
+    ).parcel_id
+    assert parcel_id is not None
+    tracker = Contribution(
+        origin=Origin(
+            id="17t:dhl",
+            source=Source.SEVENTEENTRACK,
+            time=tracked,
+            carrier="dhl",
+            tracking_number=DHL_NUMBER,
+        ),
+        events=[
+            ParcelEvent(
+                time=tracked,
+                source=Source.SEVENTEENTRACK,
+                status=ParcelStatus.DELIVERED,
+                kind=MailKind.DELIVERED,
+            )
+        ],
+    )
+    assert apply_contribution(engine.data, tracker, now).parcel_id == parcel_id
+    engine.async_changed()
+    await hass.async_block_till_done()
+    assert engine.data.parcels[parcel_id].state.delivered_at == tracked
+    events = {
+        name: async_capture_events(hass, name)
+        for name in (EVENT_STATUS_CHANGED, EVENT_DELIVERED, EVENT_ETA_CHANGED)
+    }
+
+    mail = contribution(
+        "msg:delivered#0",
+        kind=MailKind.DELIVERED,
+        carrier="dhl",
+        number=DHL_NUMBER,
+        time=now - timedelta(minutes=15),
+        label="dhl.com",
+    )
+    mail.events[0].time = stated
+    assert apply_contribution(engine.data, mail, now).parcel_id == parcel_id
+    engine.async_changed()
+    await hass.async_block_till_done()
+
+    state = engine.data.parcels[parcel_id].state
+    assert (state.delivered_at, state.status_time) == (stated, stated)
+    assert {name: len(fired) for name, fired in events.items()} == {
+        EVENT_STATUS_CHANGED: 0,
+        EVENT_DELIVERED: 0,
+        EVENT_ETA_CHANGED: 0,
+    }
 
 
 async def test_splitting_what_a_merge_by_hand_brought_is_not_news(

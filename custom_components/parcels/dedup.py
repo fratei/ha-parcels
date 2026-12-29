@@ -3519,7 +3519,9 @@ def undo_hand_merge(
     is kept apart from the rest, as an automatic merge's Undo does (see
     :func:`undo_auto_merge`). Each gets back its privacy and people, and so
     does the parcel that stays, unless the user changed them after the
-    merge: that choice counts for both (#49 review 5). With ``origins``,
+    merge: that choice counts for both (#49 review 5), as Not mine said or
+    taken back after it does. Else each gets back its own Not mine, with
+    the archiving that came with it (#53). With ``origins``,
     only the parcels merged in that hold them leave, and the others can
     still be undone (#51). Returns the first parcel split off; None when
     nothing could leave.
@@ -3541,6 +3543,7 @@ def undo_hand_merge(
     after = record.after
     privacy = after is not None and now_side.privacy == after.privacy
     people = after is not None and now_side.people == after.people
+    mine = after is not None and now_side.not_mine == after.not_mine
     parcel.hand_merged = remaining
     parcel.touch(now)
     sides = [side for _part, side in pairs]
@@ -3549,7 +3552,13 @@ def undo_hand_merge(
     def give_back(index: int, new: Parcel) -> None:
         left.add(index)
         if after is not None:
-            _give_side(new, sides[index], now_side, privacy=privacy, people=people)
+            side = sides[index]
+            _give_side(new, side, now_side, privacy=privacy, people=people)
+            own = side is not None and side.not_mine
+            not_mine = own if mine else now_side.not_mine
+            if not_mine:
+                new.not_mine = True
+                new.archived = new.archived or parcel.archived or now
             new.touch(now)
 
     first = _undo_split(data, parcel, parts, now, give_back)
@@ -3558,13 +3567,14 @@ def undo_hand_merge(
         staying.extend(remaining.side(index) for index in range(len(remaining.groups)))
     # A part that couldn't leave, or a side not known, keeps what it has.
     if after is not None and len(left) == len(parts) and None not in staying:
-        _give_side(
-            parcel,
-            MergeSide.joined(side for side in staying if side is not None),
-            now_side,
-            privacy=privacy,
-            people=people,
-        )
+        stays = MergeSide.joined(side for side in staying if side is not None)
+        _give_side(parcel, stays, now_side, privacy=privacy, people=people)
+        if mine and parcel.not_mine and not stays.not_mine:
+            # Only a parcel that left wasn't for the home: this one is back
+            # as it was.
+            parcel.not_mine = False
+            if not stays.archived:
+                parcel.archived = None
         parcel.touch(now)
         if parcel.hand_merged is not None:
             parcel.hand_merged = replace(parcel.hand_merged, after=MergeSide.of(parcel))
@@ -6254,6 +6264,8 @@ _LABEL_MADE_PHRASES = (
     "a informacao sobre o envio foi recebida",
     "aguarda entrada",
     "foram introduzidos no sistema",
+    # GLS: "The parcel data was entered into the GLS IT system" (#53).
+    "data was entered into the gls",
     "hemos recibido la informacion",
     "hemos recibido los datos",
     "instruction data for this shipment",

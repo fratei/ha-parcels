@@ -433,6 +433,105 @@ def test_shop_says_when_the_customer_receives_it(tz: ZoneInfo) -> None:
     ]
 
 
+def test_zaras_sent_email_gives_its_whole_range(tz: ZoneInfo) -> None:
+    """Zara's "sent" e-mail writes a comma between each day and its month:
+    the whole range counts, not only its first day (#53)."""
+    message = _message(
+        "O seu pedido foi enviado",
+        "O seu pedido foi enviado.\nPedido Nº 51234567890\nReceberás a tua entrega:\n"
+        "Quarta-feira 30, Dezembro - Segunda-feira 04, Janeiro\n"
+        "Faça o seguimento aqui",
+        sender="noreply@zara.example",
+        name="ZARA",
+        sent=datetime(2026, 12, 29, 10, 4, tzinfo=UTC),
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert [shipment.eta for shipment in result.shipments] == [
+        Eta(date(2026, 12, 30), date(2027, 1, 4))
+    ]
+
+
+def test_an_order_sent_in_two_packages_names_its_order_on_both(tz: ZoneInfo) -> None:
+    """ "A encomenda 4521 foi enviada em 2 volumes: …" gives the order to both
+    packages, without a marker before its number (#53)."""
+    message = _message(
+        "A sua encomenda foi enviada",
+        "Olá Ana,\nA encomenda 4521 foi enviada em 2 volumes: RR123456785PT e "
+        "RR111111115PT.\nObrigado,\nLoja Exemplo",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert [
+        (shipment.tracking_number, shipment.order_numbers)
+        for shipment in result.shipments
+    ] == [("RR123456785PT", ("4521",)), ("RR111111115PT", ("4521",))]
+
+
+def test_an_order_being_prepared_is_ordered(tz: ZoneInfo) -> None:
+    """A Portuguese shop's "em preparação" is an order, with its number (#53)."""
+    message = _message(
+        "A sua encomenda",
+        "Olá Ana,\nA sua encomenda #4521 está em preparação.\nObrigado,\nLoja Exemplo",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert (result.kind, result.order_numbers) == (MailKind.ORDER, ("#4521",))
+
+
+@pytest.mark.parametrize(
+    ("sender", "text"),
+    [
+        (
+            "geral@desconhecido.example",
+            "A sua encomenda 61000012310 foi entregue hoje às 10:12.",
+        ),
+        ("orders@loja-exemplo.example", "A sua encomenda 4521 foi enviada."),
+        ("orders@loja-exemplo.example", "A sua encomenda 4521 está a ser preparada."),
+    ],
+)
+def test_a_bare_order_needs_a_tracking_number(
+    sender: str, text: str, tz: ZoneInfo
+) -> None:
+    """Without a tracking number, a number written bare after "encomenda",
+    a stranger's or a carrier's as well, is no order, so its verb gives no
+    status (#53)."""
+    message = _message("A sua encomenda", f"Olá,\n{text}", sender=sender)
+    assert _parse(message, tz) is None
+
+
+def test_a_tracking_number_after_encomenda_stays_one(tz: ZoneInfo) -> None:
+    """A tracking number the e-mail also writes bare after "a sua encomenda"
+    is no order (#53)."""
+    message = _message(
+        "A sua encomenda foi enviada",
+        "Olá,\nA sua encomenda 12345678901 foi enviada.\n"
+        "Siga-a com o número de seguimento GLS 12345678901.",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert [
+        (shipment.tracking_number, shipment.order_numbers)
+        for shipment in result.shipments
+    ] == [("12345678901", ())]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A number of volumes, a year or a sentence without a verb after it.
+        "A encomenda 2 volumes foi enviada.",
+        "Recebeu a encomenda 2026 dias depois.",
+        "Veja a encomenda 4521 no site.",
+    ],
+)
+def test_a_bare_number_after_encomenda_needs_its_verb(text: str) -> None:
+    """Without a marker, only "a (sua) encomenda N" before a verb names the
+    order (#53)."""
+    assert find_order_numbers(text, bare=True) == []
+
+
 @pytest.mark.parametrize(
     ("header", "first", "second"),
     [
@@ -487,8 +586,20 @@ def test_shop_s_items_table_without_its_codes_or_recommendations(tz: ZoneInfo) -
         "Montante 1 53,79 \u20ac",
         "Também lhe pode interessar\nProduto Quantidade Preço\nCalças Exemplo 1 29,90 \u20ac\n"
         "Sapatos Exemplo \u00d7 1",
+        # Dutch (#53).
+        "Product Aantal Prijs\nKortingscode WELKOM10 1 -5,00 \u20ac",
+        "Misschien vind je dit ook leuk\nProduct Aantal Prijs\nBroek Voorbeeld 1 29,90 \u20ac",
     ],
-    ids=["size", "fees-written", "fees-table", "address", "payment", "recommended"],
+    ids=[
+        "size",
+        "fees-written",
+        "fees-table",
+        "address",
+        "payment",
+        "recommended",
+        "discount-code-nl",
+        "recommended-nl",
+    ],
 )
 def test_no_items_from_sizes_fees_payments_or_recommendations(
     lines: str, tz: ZoneInfo

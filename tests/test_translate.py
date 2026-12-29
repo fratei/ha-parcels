@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
 import types
 from unittest.mock import patch
@@ -12,8 +12,14 @@ import pytest
 
 from custom_components.parcels import translate
 from custom_components.parcels.ai.client import _RedactFilter
-from custom_components.parcels.const import CONF_TRANSLATE_EVENTS
-from custom_components.parcels.models import ParcelsData
+from custom_components.parcels.const import CONF_TRANSLATE_EVENTS, ParcelStatus
+from custom_components.parcels.models import (
+    Origin,
+    Parcel,
+    ParcelEvent,
+    ParcelsData,
+    Source,
+)
 from custom_components.parcels.translate import (
     BEGIN_MARKER,
     END_MARKER,
@@ -253,3 +259,120 @@ def test_a_new_glossary_or_the_option_off_shows_no_translation() -> None:
     translator.engine.entry.options[CONF_TRANSLATE_EVENTS] = False
     assert translator.translation("Entregue") is None
     assert not translator.diagnostics()["enabled"]
+
+
+def _tracked(translator: Translator, *texts: str) -> None:
+    """Give the stand-in engine a parcel whose tracker says ``texts``."""
+    statuses = (
+        ParcelStatus.SHIPPED,
+        ParcelStatus.IN_TRANSIT,
+        ParcelStatus.OUT_FOR_DELIVERY,
+        ParcelStatus.DELIVERED,
+    )
+    parcel = Parcel(id="p1", created=NOW, updated=NOW)
+    parcel.origins["t1"] = Origin(id="t1", source=Source.SEVENTEENTRACK, time=NOW)
+    parcel.events = [
+        ParcelEvent(
+            time=NOW + timedelta(minutes=index),
+            source=Source.SEVENTEENTRACK,
+            origin="t1",
+            status=statuses[index],
+            label=text,
+        )
+        for index, text in enumerate(texts)
+    ]
+    translator.engine.data.parcels[parcel.id] = parcel
+
+
+TEXTS = ("Objeto expedido", "Objeto em trânsito", "Objeto em distribuição")
+
+
+def _asked(translator: Translator, now: datetime) -> tuple[str, ...] | None:
+    batch = translator.next_batch(now)
+    return None if batch is None else batch.templates
+
+
+def test_a_failed_batch_is_asked_one_text_at_a_time() -> None:
+    """After a batch fails, its texts are asked alone, so that one the model
+    never finishes doesn't hold back the others; a text that never failed
+    isn't asked with them (#53)."""
+    translator = _translator()
+    _tracked(translator, *TEXTS)
+    batch = translator.next_batch(NOW)
+    assert batch is not None
+    assert batch.templates == TEXTS
+    translator.failed(batch, NOW)
+    for text, output in zip(TEXTS, ("Shipped", "In transit", "Out"), strict=True):
+        assert _asked(translator, NOW) == (text,)
+        translator.store(Batch("p1", "en", (text,)), [output], NOW)
+    assert _asked(translator, NOW) is None
+    assert translator.failures == {}
+
+
+def test_a_text_that_fails_alone_waits_longer_each_time_then_is_given_up() -> None:
+    """Six hours, a day, a week, then never again until the glossary
+    changes; kept in storage, so a restart doesn't start over (#53)."""
+    translator = _translator()
+    _tracked(translator, TEXTS[0])
+    now = NOW
+    for wait in (timedelta(hours=6), timedelta(days=1), timedelta(weeks=1)):
+        batch = translator.next_batch(now)
+        assert batch is not None
+        translator.failed(batch, now, timed_out=True)
+        # A restart keeps the wait.
+        translator = Translator(translator.engine)
+        assert _asked(translator, now + wait - timedelta(minutes=1)) is None
+        now += wait
+    batch = translator.next_batch(now)
+    assert batch is not None
+    # A rejected answer alone is a failure alone too.
+    translator.store(batch, [None], now)
+    assert _asked(translator, now + timedelta(days=400)) is None
+    diagnostics = translator.diagnostics()
+    assert (diagnostics["given_up"], diagnostics["asked_alone"]) == (1, 0)
+    assert TEXTS[0] not in str(diagnostics)
+    translator.engine.data.translations["version"] = GLOSSARY_VERSION - 1
+    assert _asked(translator, now) == (TEXTS[0],)
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["unavailable", "refused"])
+def test_a_failure_that_isnt_the_texts_doesnt_count_against_them(
+    refused: bool,
+) -> None:
+    """When the AI task refuses, or is unavailable for a text asked alone,
+    the text only waits six hours, as before, and doesn't move on to longer
+    waits (#53)."""
+    translator = _translator()
+    _tracked(translator, TEXTS[0])
+    for day in range(5):
+        now = NOW + timedelta(days=day)
+        batch = translator.next_batch(now)
+        assert batch is not None
+        translator.failed(batch, now, refused=refused)
+        assert _asked(translator, now + timedelta(hours=5)) is None
+    assert translator.diagnostics()["given_up"] == 0
+
+
+def test_a_rejected_answer_in_a_batch_is_asked_alone() -> None:
+    """An answer that fails the checks in a batch is asked alone next (#53)."""
+    translator = _translator()
+    _tracked(translator, *TEXTS)
+    batch = translator.next_batch(NOW)
+    assert batch is not None
+    assert translator.store(batch, ["Shipped", None, "Out"], NOW) == {
+        "translated": 2,
+        "rejected": 1,
+    }
+    assert _asked(translator, NOW) == (TEXTS[1],)
+
+
+def test_failures_are_forgotten_with_the_cache() -> None:
+    """What no page needed for as long as parcels are kept goes (#53)."""
+    translator = _translator()
+    _tracked(translator, TEXTS[0])
+    batch = translator.next_batch(NOW)
+    assert batch is not None
+    translator.failed(batch, NOW, timed_out=True)
+    assert not translator.prune(NOW + timedelta(days=30), 90)
+    assert translator.prune(NOW + timedelta(days=91), 90)
+    assert translator.failures == {}

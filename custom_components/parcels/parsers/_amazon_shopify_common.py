@@ -878,6 +878,8 @@ _NOT_ITEM_WORDS = frozenset(
         *("taxes", "iva", "vat", "mwst", "tva", "btw", "imposto", "impuesto"),
         *("embalagem", "embalaje", "fee", "fees", "desconto", "descuento"),
         *("discount", "rabatt", "remise", "sconto", "korting", "cupao", "cupon"),
+        # One word with its code (#53).
+        *("kortingscode", "kortingsbon", "actiecode", "rabattcode", "gutscheincode"),
         *("coupon", "gutschein", "voucher", "vale", "promocao", "promocion"),
         *("total", "subtotal", "totale", "subtotale", "totaal", "subtotaal"),
         *("gesamt", "zwischensumme", "summe", "importe", "montante", "valor"),

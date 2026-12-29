@@ -4071,7 +4071,15 @@ def _kind_matches(
         found += [
             _KindMatch(MailKind.READY_FOR_PICKUP, match.start(), match.end())
             for match in phrase_regex(spec.pickup_phrases).finditer(s)
-            if _pickup_named(s, text, match.start(), match.end(), lang)
+            if _pickup_named(
+                s,
+                text,
+                match.start(),
+                match.end(),
+                lang,
+                carrier=spec.carrier,
+                now=now,
+            )
         ]
     collected = phrase_regex(
         (*COLLECTED_PHRASES, *spec.collected)
@@ -4455,6 +4463,9 @@ _PICKUP_OFFER_WORDS = frozenset(
     }
 )
 _NEXT_WORD_RE = re.compile(r"[^\S\n]*([a-z]+)")
+# A pickup network's name as a label, its point's name on the next line:
+# "en la tienda Pickup:" then "Estanco Sol" (#53).
+_NAME_ON_NEXT_LINE_RE = re.compile(r"[^\S\n]*:[^\S\n]*\n\s*([^\W_])")
 _DEADLINE_DAY_RE = re.compile(
     rf"(?<![a-z0-9])(?:{_alternation(DEADLINE_WORDS)})(?![a-z0-9])[^\n]{{0,24}}?\d"
 )
@@ -4462,21 +4473,51 @@ _DEADLINE_DAY_RE = re.compile(
 PICKUP_DAY_CHARS = 200
 
 
-def _pickup_named(s: str, text: str, start: int, end: int, lang: str | None) -> bool:
+def _pickup_named(
+    s: str,
+    text: str,
+    start: int,
+    end: int,
+    lang: str | None,
+    *,
+    carrier: str | None = None,
+    now: datetime | None = None,
+) -> bool:
     """Return whether a pickup network's notice is about a parcel at a point.
 
-    The point's name follows ("en la tienda Pickup Estanco Sol"), its clause
-    gives a number, or a last day follows ("Tienes hasta el 17/12"); never
-    when an offer's words follow ("en la tienda Pickup que elijas", #50).
+    The point's name follows ("en la tienda Pickup Estanco Sol"), also on
+    the next line after a colon when the notice gives a tracking number or
+    a last day (#53), its clause gives a number, or a last day follows
+    ("Tienes hasta el 17/12"); never when an offer's words follow ("en la
+    tienda Pickup que elijas", #50). ``now`` is the e-mail's time.
     """
     if (word := _NEXT_WORD_RE.match(s, end)) and word.group(1) in _PICKUP_OFFER_WORDS:
         return False
     after = text[end : end + 3].lstrip(" ")
     if after[:1].isupper() or after[:1].isdigit():
         return True
+    if (
+        (line := _NAME_ON_NEXT_LINE_RE.match(text, end))
+        and (line.group(1).isupper() or line.group(1).isdigit())
+        and _gives_parcel(text, lang, carrier, now)
+    ):
+        return True
     if _has_number(s, *_clause(s, text, start, end, lang)):
         return True
     return bool(_DEADLINE_DAY_RE.search(s, end, end + PICKUP_DAY_CHARS))
+
+
+def _gives_parcel(
+    text: str, lang: str | None, carrier: str | None, now: datetime | None
+) -> bool:
+    """Return whether a pickup notice gives a tracking number, or a last day
+    to collect when ``now``, the e-mail's time, is known: "Disponível no DPD
+    Pickup:" over "Consulte os pontos no mapa" is an advert (#53)."""
+    if find_tracking_numbers(text, carrier):
+        return True
+    return now is not None and (
+        find_collect_by(text, now, now.tzinfo or UTC, lang, pickup=True) is not None
+    )
 
 
 def _about_this_parcel(s: str, start: int, end: int, *, points: bool) -> bool:
@@ -7789,7 +7830,7 @@ def _short_value(doc: _Doc, start: int, end: int) -> bool:
     return len(value) <= 80 and len(value.split()) <= 12 and not value.endswith(".")
 
 
-def _pickup_point(doc: _Doc, kind: MailKind) -> str | None:
+def _pickup_point(doc: _Doc, kind: MailKind, carrier: str | None = None) -> str | None:
     """Return the pickup point named after a label or in a pickup sentence."""
     if kind is MailKind.DELIVERED:
         return None
@@ -7836,7 +7877,21 @@ def _pickup_point(doc: _Doc, kind: MailKind) -> str | None:
         before = doc.folded[max(0, name.start() - 30) : name.start()]
         if not _POINT_PREP_RE.search(before):
             continue
-        line_end = doc.line(doc.line_index(name.start()))[1]
+        index = doc.line_index(name.start())
+        line_end = doc.line(index)[1]
+        if doc.folded[name.end() : line_end].strip() == ":":
+            # "en la tienda Pickup:" names the point on the next line, when
+            # the notice is about a parcel (#53).
+            following = doc.next_line(index)
+            if following is not None and _gives_parcel(
+                f"{doc.subject}\n{doc.text}", doc.language, carrier, doc.sender_now
+            ):
+                next_start, next_end = doc.line(following)
+                if _short_value(doc, next_start, next_end) and (
+                    value := _clean_point(doc.text[next_start:next_end])
+                ):
+                    return value
+            continue
         words = _point_words(doc, name.end(), line_end)
         start = name.start()
         # "en la tienda Pickup Estanco Sol" names "Pickup Estanco Sol" (#50).
@@ -8726,7 +8781,7 @@ def parse_with_spec(
             _kind_lines(doc, decision, matches),
             _own_clauses(doc, decision, matches),
         )
-        pickup_point = _pickup_point(doc, kind)
+        pickup_point = _pickup_point(doc, kind, carrier)
     merchant = _merchant(doc, spec)
     if kind is MailKind.CODE:
         confidence: float | None = _code_confidence(doc, numbers)

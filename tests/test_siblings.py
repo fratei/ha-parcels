@@ -215,16 +215,20 @@ def test_packages_with_news_of_their_own_stay(kind: MailKind) -> None:
     [
         (MailKind.OUT_FOR_DELIVERY, DELIVERED_AT),
         (MailKind.OUT_FOR_DELIVERY, at(days=2, hours=-1)),
+        # Tuesday 3 at 23:58: out for delivery gives it that day, but the
+        # shop's last expected day is later (#53).
+        (MailKind.OUT_FOR_DELIVERY, at(days=1, hours=14 + 58 / 60)),
     ],
-    ids=["same-minute", "that-morning"],
+    ids=["same-minute", "that-morning", "the-evening-before"],
 )
 def test_a_package_out_that_day_stays_until_its_days_are_over(
     kind: MailKind, when: datetime
 ) -> None:
     """A package out for delivery the day another came isn't closed by it
-    before the day after its last expected day has ended: its carrier
-    tells about it (#46 review 3). News from the very time of the other's
-    delivery isn't later news, so it's closed then."""
+    before the day after its last expected day, or the shop's when later,
+    has ended: its carrier tells about it (#46 review 3, #53). News from the
+    very time of the other's delivery isn't later news, so it's closed
+    then."""
     data = ParcelsData()
     _box(data, FIRST)
     other = _box(data, OTHERS[0])
@@ -237,7 +241,15 @@ def test_a_package_out_that_day_stays_until_its_days_are_over(
     assert infer_shipment_deliveries(data, at(days=4, hours=-8)) == {other}
 
 
-def test_a_package_with_news_of_its_own_stays() -> None:
+@pytest.mark.parametrize(
+    "made",
+    [
+        "Shipper created a label",
+        # GLS's (#53).
+        "The parcel data was entered into the GLS IT system",
+    ],
+)
+def test_a_package_with_news_of_its_own_stays(made: str) -> None:
     """A scan of the package's own tracking, that day or the day before, or
     its carrier's e-mail that it's in transit keeps it on its way until the
     day after its last expected day has ended: its carrier tells about it
@@ -248,7 +260,7 @@ def test_a_package_with_news_of_its_own_stays() -> None:
     for parcel_id, day, label in (
         (scanned, 2, "In transit"),
         (earlier, 1, "In transit, Madrid"),
-        (labelled, 1, "Shipper created a label"),
+        (labelled, 1, made),
     ):
         parcel = data.parcels[parcel_id]
         parcel.events.append(

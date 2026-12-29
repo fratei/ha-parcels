@@ -1118,12 +1118,16 @@ class AutoMerge:
 class MergeSide:
     """A parcel's privacy and people as a merge by hand found them, which its
     Undo gives back (#49 review 5): whether it was private, its owners then,
-    and who the user said it is for, or isn't."""
+    and who the user said it is for, or isn't; and whether he said it isn't
+    for the home, which Undo gives both sides when said after it, and else
+    each its own, and whether it was archived then (#53)."""
 
     private: bool = False
     owners: tuple[str, ...] = ()
     recipient_yes: str | None = None
     recipient_no: tuple[str, ...] = ()
+    not_mine: bool = False
+    archived: bool = False
 
     @classmethod
     def of(cls, parcel: Parcel) -> MergeSide:
@@ -1133,6 +1137,8 @@ class MergeSide:
             owners=tuple(parcel.state.owners) if parcel.private else (),
             recipient_yes=parcel.recipient_yes,
             recipient_no=tuple(parcel.recipient_no),
+            not_mine=parcel.not_mine,
+            archived=parcel.archived is not None,
         )
 
     @staticmethod
@@ -1150,6 +1156,8 @@ class MergeSide:
             recipient_no=tuple(
                 dict.fromkeys(name for side in found for name in side.recipient_no)
             ),
+            not_mine=any(side.not_mine for side in found),
+            archived=bool(found) and all(side.archived for side in found),
         )
 
     @property
@@ -1170,6 +1178,8 @@ class MergeSide:
                 "owners": list(self.owners),
                 "recipient_yes": self.recipient_yes,
                 "recipient_no": list(self.recipient_no),
+                "not_mine": self.not_mine,
+                "archived": self.archived,
             }
         )
 
@@ -1185,6 +1195,8 @@ class MergeSide:
             owners=_texts(data.get("owners")) if private else (),
             recipient_yes=_text(data.get("recipient_yes")),
             recipient_no=_texts(data.get("recipient_no")),
+            not_mine=data.get("not_mine") is True,
+            archived=data.get("archived") is True,
         )
 
 
@@ -2038,6 +2050,45 @@ _TRACKER_SOURCES = frozenset({Source.SEVENTEENTRACK, Source.PARCELAPP})
 _CONTRADICTION_MARGIN = timedelta(minutes=30)
 
 
+# How far apart a tracker's time of a delivery and the time the carrier's own
+# e-mail states for it may be, for the e-mail's to win: 17TRACK dates some
+# carriers' deliveries in the wrong zone, an hour early (#53).
+_MAIL_TIME_WINS = timedelta(hours=2)
+
+
+def _mail_delivery_time(
+    parcel: Parcel,
+    tracked: datetime,
+    carrier: str | None,
+    shop_carrier: bool,
+    held: frozenset[str],
+) -> datetime | None:
+    """Return when the carrier's own e-mail says a delivery came that a
+    tracker timed ``tracked``, or None.
+
+    That is the time its text states, read from it, not when the e-mail
+    came, when it's at most _MAIL_TIME_WINS from the tracker's: an e-mail
+    stating none never moves it. Deliveries ``held`` back by the carrier's
+    tracking don't count.
+    """
+    for event in sorted(parcel.events, key=_event_sort_key):
+        if (
+            event.status is not ParcelStatus.DELIVERED
+            or event.source not in _MAIL_SOURCES
+            or event.inferred
+            or event.undated
+            or event.id in held
+            or event.origin is None
+            or (origin := parcel.origins.get(event.origin)) is None
+            or not _carrier_mail(origin, carrier, shop_carrier)
+        ):
+            continue
+        # Its time is the one its text states, never after it was sent.
+        if event.time < origin.time and abs(event.time - tracked) <= _MAIL_TIME_WINS:
+            return event.time
+    return None
+
+
 def _held_deliveries(parcel: Parcel) -> frozenset[str]:
     """Return the IDs of the e-mail deliveries the carrier's tracking took back.
 
@@ -2502,6 +2553,8 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
     inferred_by: InferredReason | None = None
     inferred_over: ParcelStatus | None = None
     delivered_at: datetime | None = None
+    # The news that gave the delivery its time.
+    delivered_event: ParcelEvent | None = None
     delivered_found = False
     delivered_undated = False
     delivered_timeless = False
@@ -2616,6 +2669,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
             if new_status is ParcelStatus.DELIVERED and not delivered_found:
                 delivered_found = True
                 delivered_at = status_time
+                delivered_event = event
                 delivered_undated = event.undated
                 delivered_timeless = status_timeless
         elif accepted and not event.inferred:
@@ -2629,6 +2683,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
                 status_origin = event.origin
                 status_reported = _reported(parcel, event)
                 delivered_at = status_time
+                delivered_event = event
                 delivered_undated = event.undated
                 delivered_timeless = status_timeless
             status_inferred = False
@@ -2650,6 +2705,7 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
                     and delivered_at == replaced
                 ):
                     delivered_at, delivered_undated = event.time, False
+                    delivered_event = event
                     delivered_timeless = False
         if accepted:
             collect_by, next_attempt, left_at = _details(
@@ -2781,6 +2837,24 @@ def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
         )
     if status is None:
         status = ParcelStatus.ORDERED
+    if (
+        status is ParcelStatus.DELIVERED
+        and not status_inferred
+        and delivered_event is not None
+        and delivered_event.source in _TRACKER_SOURCES
+        and delivered_at is not None
+        and not delivered_undated
+        and (
+            told := _mail_delivery_time(
+                parcel, delivered_at, carrier, shop_carrier, taken_back
+            )
+        )
+        is not None
+    ):
+        # The carrier's own e-mail times the delivery a tracker told (#53).
+        if status_time == delivered_at:
+            status_time = told
+        delivered_at = told
     if (
         held is not None
         and eta is not None

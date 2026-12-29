@@ -664,6 +664,9 @@ KIND_PHRASES: dict[MailKind, tuple[str, ...]] = {
         r"|registrad)[ao]",
         r"obrigad[oa] pel[ao] (?:sua |seu |tua |teu )?(?:encomenda|pedido|compra)",
         r"recebemos (?:a sua|o seu|a tua|o teu) (?:encomenda|pedido)",
+        # "A sua encomenda #4521 está em preparação" (#53).
+        r"(?:encomenda|pedido)(?: #?[a-z0-9-]+)? (?:esta|encontra-se|se encontra)"
+        r" (?:em preparacao|a ser preparad[ao])",
         r"confirmacion (?:de|del) (?:tu |su )?(?:pedido|compra)",
         r"pedido (?:ha sido )?(?:confirmado|recibido|realizado|registrado)",
         r"compra confirmada",
@@ -1474,6 +1477,15 @@ _ORDER_SHORT_RE = re.compile(
     r"(?<![a-z0-9])(?:order|pedido|encomenda|bestellung|commande|ordine|bestelling)"
     r"\s*(?:n\.?\s*[o\u00b0]\.?|n\.|nr\.?|no\.?|num\.?|#|:)\s*[:#]?\s*" + _ORDER_VALUE
 )
+# Portuguese shops write the order's number right after "encomenda": "A
+# encomenda 4521 foi enviada em 2 volumes", "A sua encomenda 4521 está em
+# preparação" (#53). Only digits, between "a (sua) encomenda" and a verb,
+# and only beside a tracking number (see parse_generic): a carrier's or a
+# stranger's number there is no order.
+_ORDER_BARE_RE = re.compile(
+    r"(?<![a-z0-9])a\s+(?:(?:sua|tua)\s+)?encomenda\s+(?P<value>\d{3,12})(?![a-z0-9-])"
+    r"(?=\s+(?:foi|esta|ja|seguiu|segue|vai|sera|chegou|saiu|encontra-se)(?![a-z]))"
+)
 _DATE_LIKE_RE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{2,4}")
 _NON_ALNUM_RE = re.compile(r"[^0-9A-Z]")
 # PrestaShop's order reference: nine capital letters after "reference" in
@@ -1701,18 +1713,21 @@ def _long_bare(name: str) -> bool:
     )
 
 
-def find_order_numbers(text: str) -> list[str]:
+def find_order_numbers(text: str, *, bare: bool = False) -> list[str]:
     """Return order numbers written after localised labels, in text order.
 
     "Order #1001" gives "#1001"; other labels give the value as written
     ("Bestellnummer: 4711-0815" -> "4711-0815"). Values need a digit; dates
-    and prices are skipped. At most five numbers.
+    and prices are skipped. At most five numbers. With ``bare``, also the
+    digits after "a (sua) encomenda" before a verb ("A encomenda 4521 foi
+    enviada").
     """
     text = text[:SCAN_CHARS]
     folded = fold_aligned(text)
     found: list[tuple[int, str]] = []
     seen: set[str] = set()
-    for regex in (_ORDER_LABEL_RE, _ORDER_SHORT_RE):
+    regexes = (_ORDER_LABEL_RE, _ORDER_SHORT_RE)
+    for regex in (*regexes, _ORDER_BARE_RE) if bare else regexes:
         for match in regex.finditer(folded):
             start, end = match.span("value")
             value = text[start:end].rstrip("-")
@@ -1733,6 +1748,26 @@ def find_order_numbers(text: str) -> list[str]:
         found.append((match.start("value"), value))
     found.sort()
     return [value for _, value in found[:MAX_ORDER_NUMBERS]]
+
+
+def _with_bare_orders(
+    text: str, orders: list[str], numbers: list[TrackingMatch]
+) -> list[str]:
+    """Return ``orders`` and the numbers written bare after "encomenda".
+
+    The e-mail gives tracking ``numbers``: "A encomenda 4521 foi enviada em
+    2 volumes: RR… e RR…" names order 4521 for both. A bare number that is
+    one of them stays a tracking number (#53).
+    """
+    known = {_NON_ALNUM_RE.sub("", order.upper()) for order in orders}
+    tracked = {match.number for match in numbers}
+    extra = [
+        order
+        for order in find_order_numbers(text, bare=True)
+        if _NON_ALNUM_RE.sub("", order.upper()) not in known
+        and normalize_tracking_number(order) not in tracked
+    ]
+    return [*orders, *extra][:MAX_ORDER_NUMBERS]
 
 
 def _written_as_word(value: str, text: str) -> bool:
@@ -2044,6 +2079,8 @@ def parse_generic(
         # (#39 round 1).
         orders = [bare]
     numbers = _numbers(message, info, orders, plain)
+    if numbers:
+        orders = _with_bare_orders(plain, orders, numbers)
     code: str | None = None
     if len(numbers) <= 1:
         exclude = [*(match.number for match in numbers), *orders]

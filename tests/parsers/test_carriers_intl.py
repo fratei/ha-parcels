@@ -6665,6 +6665,45 @@ def test_dpd_pickup_says_where_and_until_when(line: str, subject: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "A sua encomenda 09981234567890 de Loja Exemplo está disponível no DPD Pickup:",
+        "Tu paquete 09981234567890 de Tienda Ejemplo está disponible en el DPD Pickup:",
+    ],
+    ids=["pt", "es"],
+)
+def test_dpd_pickup_named_on_the_next_line(line: str) -> None:
+    """The DPD Pickup's name on the line after "no DPD Pickup:" is the point
+    (#53)."""
+    message = _message(
+        f"Olá Alex,\n{line}\nPapelaria Sol\nRua Exemplo 1\n2840-123 Quintela\n"
+        "Pode levantá-la até 24/11/2026.\n",
+        "A sua encomenda está disponível num DPD Pickup",
+        sender="noreply@dpd.pt",
+        sender_name="DPD Portugal",
+    )
+    verdict = SenderVerdict(domain="dpd.pt", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "dpd")
+    assert result is not None
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    [shipment] = result.shipments
+    assert shipment.pickup_point == "Papelaria Sol"
+
+
+def test_a_dpd_pickup_advert_is_no_parcel() -> None:
+    """ "Disponível no DPD Pickup:" over a line that names no point, without
+    a tracking number or a last day to collect, is an advert (#53)."""
+    message = _message(
+        "Olá,\nDisponível no DPD Pickup:\nConsulte os pontos no mapa",
+        "Conheça o DPD Pickup",
+        sender="noreply@dpd.pt",
+        sender_name="DPD Portugal",
+    )
+    verdict = SenderVerdict(domain="dpd.pt", authenticated=True, known=True)
+    assert parse_carrier(message, verdict, LISBON, "dpd") is None
+
+
 # DHL eCommerce's real notice sticks two words together, "receberáo".
 _DHL_ECOMMERCE_REAL = (
     "Olá Ana Exemplo,\nBrevemente receberáo seu envio de Loja Exemplo Express "

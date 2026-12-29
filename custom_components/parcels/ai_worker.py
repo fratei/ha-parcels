@@ -572,20 +572,23 @@ class AIWorker:
             today["yielded"] += 1
             return True
         except AIRefused:
-            translator.failed(batch, now)
+            translator.failed(batch, now, refused=True)
             translator.pause(now, PAUSE_AFTER_REFUSAL)
             today["failed"] += 1
+            engine.async_schedule_save()
             return True
         except AIError as err:
-            translator.failed(batch, now)
+            translator.failed(batch, now, timed_out=isinstance(err, AITimeout))
             translator.pause(now, AI_RETRY_DELAY)
             today["failed"] += 1
+            engine.async_schedule_save()
             _LOGGER.debug("Translating failed (%s)", type(err).__name__)
             return True
         except Exception as err:
             # Only the location: a message could quote a text.
             translator.failed(batch, now)
             today["failed"] += 1
+            engine.async_schedule_save()
             _LOGGER.error("Translating failed (%s)", error_location(err))
             return True
         finally:

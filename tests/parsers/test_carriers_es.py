@@ -372,6 +372,45 @@ def test_seur_pickup_shop_says_where_and_until_when() -> None:
     )
 
 
+_SEUR_NUMBER_AND_DAY = (
+    "Envío 07123456789012. Tienes hasta el 24/11/2026 para recogerlo.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("line", "tail"),
+    [
+        ("Tu envío ya está disponible en la tienda Pickup:", _SEUR_NUMBER_AND_DAY),
+        ("O seu envio já está disponível na loja Pickup:", _SEUR_NUMBER_AND_DAY),
+        # Only a tracking number, or only a last day to collect, far below.
+        ("Tu envío ya está disponible en la tienda Pickup:", "Envío 07123456789012.\n"),
+        (
+            "Tu envío ya está disponible en la tienda Pickup:",
+            "Horario: de lunes a viernes de 9:00 a 14:00 y de 17:00 a 20:30, sábados "
+            "de 10:00 a 14:00, domingos y festivos cerrado. Consulta las condiciones "
+            "en nuestra web.\nTienes hasta el 24/11/2026 para recogerlo.\n",
+        ),
+    ],
+    ids=["es", "pt", "number", "last-day"],
+)
+def test_seur_pickup_shop_named_on_the_next_line(line: str, tail: str) -> None:
+    """SEUR's notice may name the Pickup shop on the next line, its address
+    on the one after: the shop's name is the point, not "Pickup", when the
+    notice gives a tracking number or a last day to collect (#53)."""
+    message = _message(
+        f"Hola Alex,\n{line}\nEstanco Sol\nCalle Ejemplo 1\n28001 Madrid\n{tail}",
+        "Tu envío está disponible en un Pickup",
+        sender="notificaciones@seur.com",
+        sender_name="SEUR",
+    )
+    verdict = SenderVerdict(domain="seur.com", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "seur")
+    assert result is not None
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    [shipment] = result.shipments
+    assert shipment.pickup_point == "Estanco Sol"
+
+
 @pytest.mark.parametrize(
     ("text", "kind"),
     [

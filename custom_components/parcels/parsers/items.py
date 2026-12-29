@@ -612,6 +612,10 @@ RECOMMENDATION_HEADINGS: Final[tuple[str, ...]] = (
     "dit vind je misschien ook leuk",
     "dit vindt u misschien ook leuk",
     "dit vind je misschien ook interessant",
+    # The other order (#53).
+    "misschien vind je dit ook leuk",
+    "misschien vindt u dit ook leuk",
+    "misschien vind je dit ook interessant",
     "andere klanten kochten ook",
     "gerelateerd aan artikelen",
 )

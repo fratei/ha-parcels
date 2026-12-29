@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 import contextlib
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 import re
 
@@ -502,6 +502,22 @@ _DM_RE = re.compile(
     rf"(?P<m>{_MONTH})(?![a-z])(?!\s*of(?![a-z]))\.?"
     rf"(?:\s*,?\s*(?:(?:de|del)\s+)?{_YEAR})?"
 )
+# A day with a comma before its month, as Zara writes it: "Quarta-feira 30,
+# Dezembro". It counts only after a weekday's name, or when its line holds
+# only the date or the range under a label (see _comma_date_counts): a
+# list, a price or an address before a month's name isn't one.
+_DM_COMMA_RE = re.compile(
+    rf"(?<![a-z0-9])(?<!\d[.,:/])(?P<d>[0-3]?\d){_ORDINAL}\.?\s*,\s*"
+    rf"(?P<m>{_MONTH})(?![a-z])(?!\s*of(?![a-z]))\.?"
+    rf"(?:\s*,?\s*(?:(?:de|del)\s+)?{_YEAR})?"
+)
+_LINE_DATE = (
+    rf"(?:(?:{_WEEKDAY})\s*,?\s*)?[0-3]?\d{_ORDINAL}\.?\s*,?\s*"
+    rf"(?:(?:de|of|del)\s+)?(?:{_MONTH})\.?(?:\s*,?\s*(?:(?:de|del)\s+)?(?:19|20)\d{{2}})?"
+)
+_DATE_LINE_RE = re.compile(
+    rf"{_LINE_DATE}(?:\s*(?:[-~]|(?<![a-z])(?:{_SEP_WORDS})(?![a-z]))\s*{_LINE_DATE})?"
+)
 _MD_RE = re.compile(
     rf"(?<![a-z0-9])(?P<m>{_MONTH_EN})(?![a-z])\.?\s*(?P<d>[0-3]?\d)"
     rf"(?:st|nd|rd|th)?(?!\d)(?![.:]\d)(?:\s*,?\s*{_YEAR})?"
@@ -817,6 +833,43 @@ def _weekday_index(name: str) -> int | None:
     return None
 
 
+def _comma_date_counts(s: str, match: re.Match[str]) -> bool:
+    """Return True when a day with a comma before its month is a date.
+
+    That is after a weekday's whole name ("Quarta-feira 30, Dezembro"), or
+    when its line holds only the date or the range ("30, Dezembro - 04,
+    Janeiro") under a label, a line ending in a colon. "Encomendas 3,
+    Dezembro 2026" isn't one.
+    """
+    prefix = _WEEKDAY_PREFIX_RE.search(s, max(0, match.start() - 40), match.start())
+    if prefix is not None and (name := prefix.group("wd")) is not None:
+        short = " ".join(name.split())
+        return not (
+            short in _PT_SHORT_WEEKDAYS
+            and _previous_word(s, prefix.start()) in _PT_NOT_WEEKDAY_BEFORE
+        )
+    line_start = s.rfind("\n", 0, match.start()) + 1
+    line = s[line_start : _line_end(s, match.start())].strip(" \t*-•")
+    if not _DATE_LINE_RE.fullmatch(line):
+        return False
+    above = s[:line_start].rstrip()
+    return above.endswith(":")
+
+
+def _on_its_weekday(atom: _Atom, ref: date) -> bool:
+    """Return True unless the weekday before a date isn't the date's own.
+
+    The date is the one read without the weekday, the nearest to the
+    e-mail's: "quarta-feira 30, janeiro começa com saldos!" sent on 29
+    December 2026 would be Saturday 30 January, so there the comma ends
+    the date, and "quarta-feira 30" is 30 December (#53).
+    """
+    if atom.weekday is None:
+        return True
+    day = _resolve_date(replace(atom, weekday=None), ref)
+    return day is not None and day.weekday() == atom.weekday
+
+
 def _date_atom(
     match: re.Match[str], s: str, *, month_first: bool = False, named: bool = False
 ) -> _Atom | None:
@@ -844,12 +897,22 @@ def _date_atom(
 
 
 def _find_atoms(
-    s: str, text: str, start: int, end: int, lang: str | None
+    s: str, text: str, start: int, end: int, lang: str | None, *, ref: date
 ) -> list[_Atom]:
-    """Find non-overlapping date expressions in ``s[start:end]``."""
+    """Find non-overlapping date expressions in ``s[start:end]``.
+
+    ``ref`` is the e-mail's date.
+    """
     found: list[_Atom] = []
     for match in _DM_RE.finditer(s, start, end):
         if atom := _date_atom(match, s, named=True):
+            found.append(atom)
+    for match in _DM_COMMA_RE.finditer(s, start, end):
+        if (
+            _comma_date_counts(s, match)
+            and (atom := _date_atom(match, s, named=True))
+            and _on_its_weekday(atom, ref)
+        ):
             found.append(atom)
     for match in _MD_RE.finditer(s, start, end):
         if atom := _date_atom(match, s, month_first=True, named=True):
@@ -1226,7 +1289,7 @@ def parse_eta(
     text = text[:MAX_PARSE_CHARS]
     s = _prepare(text)
     ref = _reference_date(reference, tz)
-    atoms = _find_atoms(s, text, 0, len(s), lang)
+    atoms = _find_atoms(s, text, 0, len(s), lang, ref=ref)
     return _eta_from(atoms, s, ref, 0, len(s), None)
 
 
@@ -1283,11 +1346,11 @@ def find_eta(
                 continue
             pos = anchor.end()
             end = _line_end(s, pos)
-            if not _find_atoms(s, text, pos, end, lang) and (
+            if not _find_atoms(s, text, pos, end, lang, ref=ref) and (
                 following := _next_line(s, pos)
             ):
                 end = following[1]
-            atoms = _find_atoms(s, text, pos, end, lang)
+            atoms = _find_atoms(s, text, pos, end, lang, ref=ref)
             if not atoms or not (eta := _eta_from(atoms, s, ref, pos, end, max_gap)):
                 continue
             if eta.window_start is None and eta.window_end is None:
@@ -2112,7 +2175,7 @@ def _located(
     text = text[:MAX_FIND_CHARS]
     s = _prepare(text)
     ref = _reference_date(reference, tz)
-    atoms = _find_atoms(s, text, 0, len(s), lang)
+    atoms = _find_atoms(s, text, 0, len(s), lang, ref=ref)
     previous_end = 0
     for index, atom in enumerate(atoms):
         if atom.start < previous_end:
@@ -2647,7 +2710,7 @@ def _received_on(
         or (form.third and _has_subject(words))
     ):
         return None
-    atoms = _find_atoms(s, text, start, end, lang)
+    atoms = _find_atoms(s, text, start, end, lang, ref=ref)
     if not atoms:
         return None
     received = None

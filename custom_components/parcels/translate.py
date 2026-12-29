@@ -23,8 +23,15 @@ How (research-070-ai-stats-export.md, C):
   placeholder as often as in the input. Otherwise the original stays.
 * A cache in storage, keyed by the target language and the normalised
   template, of at most ``CACHE_SIZE`` entries, least recently used out. A
-  new ``GLOSSARY_VERSION`` empties it. Failures aren't stored: a text that
-  failed waits ``RETRY_AFTER`` in memory before it's tried again.
+  new ``GLOSSARY_VERSION`` empties it.
+* A batch that failed has its texts asked one at a time from then on, so
+  that one text the model never finishes doesn't hold back the others. A
+  text that times out alone, or whose answer alone fails the checks, waits
+  longer each time (``ALONE_WAITS``), then is given up until
+  ``GLOSSARY_VERSION`` changes; this is kept with the cache, so a restart
+  doesn't start over. Other failures, as the AI task being unavailable, are
+  the texts' only for ``RETRY_AFTER``, in memory. The page keeps showing a
+  text it couldn't translate as it is.
 """
 
 from __future__ import annotations
@@ -58,6 +65,9 @@ MAX_PLACEHOLDERS = 20
 BATCH_SIZE = 8
 BATCH_CHARS = 1200
 RETRY_AFTER = timedelta(hours=6)
+# How long a text waits after each time it failed alone; after the last, it
+# isn't asked again until GLOSSARY_VERSION changes (#53).
+ALONE_WAITS = (timedelta(hours=6), timedelta(days=1), timedelta(weeks=1))
 # How long translations wait after the AI task refused or failed a batch.
 PAUSE_AFTER_REFUSAL = timedelta(hours=6)
 
@@ -779,13 +789,34 @@ class Translator:
         Each entry is the translation and the day it was last used, as
         ``[text, "YYYY-MM-DD"]``.
         """
+        return self._section()["entries"]
+
+    def _section(self) -> dict[str, Any]:
+        """Return the section in storage, emptied for a new glossary."""
         section = self.engine.data.translations
-        entries = section.get("entries")
-        if section.get("version") != GLOSSARY_VERSION or not isinstance(entries, dict):
+        if section.get("version") != GLOSSARY_VERSION or not isinstance(
+            section.get("entries"), dict
+        ):
             section.clear()
             section["version"] = GLOSSARY_VERSION
-            entries = section["entries"] = {}
-        return entries
+            section["entries"] = {}
+        return section
+
+    @property
+    def failures(self) -> dict[str, Any]:
+        """Return the texts that failed, in storage with the cache, oldest
+        first (#53).
+
+        Each is how many times it failed alone, until when it waits, and the
+        day it last failed, as ``[count, "ISO time" or None, "YYYY-MM-DD"]``.
+        A count of 0 is a text whose batch failed: it's asked alone. One over
+        len(ALONE_WAITS) is given up.
+        """
+        section = self._section()
+        failures = section.get("failures")
+        if not isinstance(failures, dict):
+            failures = section["failures"] = {}
+        return failures
 
     def prune(self, now: datetime, purge_days: int) -> bool:
         """Forget what the cache can no longer be used for; True when it changed.
@@ -805,7 +836,13 @@ class Translator:
         gone = [key for key, value in entries.items() if _used_on(value) < oldest]
         for key in gone:
             del entries[key]
-        return bool(gone)
+        failures = self.failures
+        forgotten = [
+            key for key, value in failures.items() if _failure(value)[2] < oldest
+        ]
+        for key in forgotten:
+            del failures[key]
+        return bool(gone or forgotten)
 
     def translation(self, label: str) -> str | None:
         """Return a tracker's text in Home Assistant's language, if translated.
@@ -855,6 +892,7 @@ class Translator:
         language = self.language
         target = primary(language)
         entries = self.entries
+        failures = self.failures
         seen: set[str] = set()
         parcels = sorted(
             (p for p in self.engine.data.parcels.values() if p.archived is None),
@@ -877,17 +915,27 @@ class Translator:
                     continue
                 if detect_language(template) == target:
                     continue
+                # A text that failed before is asked alone (#53).
+                alone = key in failures
+                if alone and templates:
+                    continue
                 if templates and size + len(template) > BATCH_CHARS:
                     break
                 templates.append(template)
                 size += len(template)
-                if len(templates) == BATCH_SIZE:
+                if alone or len(templates) == BATCH_SIZE:
                     break
             if templates:
                 return Batch(parcel.id, language, tuple(templates))
         return None
 
     def _waiting(self, key: str, now: datetime) -> bool:
+        if (stored := self.failures.get(key)) is not None:
+            failed, waits_until, _day = _failure(stored)
+            if failed > len(ALONE_WAITS) or (
+                waits_until is not None and waits_until > now
+            ):
+                return True
         until = self._failed.get(key)
         if until is None:
             return False
@@ -895,6 +943,31 @@ class Translator:
             return True
         del self._failed[key]
         return False
+
+    def _ask_alone(self, key: str, now: datetime) -> None:
+        """Ask a text of a batch that failed alone from now on."""
+        failures = self.failures
+        if key not in failures:
+            failures[key] = [0, None, now.date().isoformat()]
+            self._trim(failures)
+
+    def _failed_alone(self, key: str, now: datetime) -> None:
+        """Note that a text asked alone failed: it waits longer each time,
+        and after the last wait it's given up (see ALONE_WAITS)."""
+        failures = self.failures
+        failed = _failure(failures.pop(key, None))[0] + 1
+        until = (
+            (now + ALONE_WAITS[failed - 1]).isoformat()
+            if failed <= len(ALONE_WAITS)
+            else None
+        )
+        failures[key] = [failed, until, now.date().isoformat()]
+        self._trim(failures)
+
+    @staticmethod
+    def _trim(failures: dict[str, Any]) -> None:
+        while len(failures) > CACHE_SIZE:
+            del failures[next(iter(failures))]
 
     def store(
         self, batch: Batch, outputs: Sequence[str | None], now: datetime
@@ -906,15 +979,23 @@ class Translator:
         """
         counts: Counter[str] = Counter()
         entries = self.entries
+        failures = self.failures
+        alone = len(batch.templates) == 1
         for template, output in zip(batch.templates, outputs, strict=True):
             key = cache_key(batch.language, template)
             if output is None:
-                self._failed[key] = now + RETRY_AFTER
+                # The answer failed the checks: asked alone next, and alone,
+                # it failed (#53).
+                if alone:
+                    self._failed_alone(key, now)
+                else:
+                    self._ask_alone(key, now)
                 counts["rejected"] += 1
                 continue
             entries.pop(key, None)
             entries[key] = [output, now.date().isoformat()]
             self._failed.pop(key, None)
+            failures.pop(key, None)
             counts[
                 "kept" if output.casefold() == template.casefold() else "translated"
             ] += 1
@@ -922,20 +1003,72 @@ class Translator:
             del entries[next(iter(entries))]
         return counts
 
-    def failed(self, batch: Batch, now: datetime) -> None:
-        """Note a batch the AI task didn't answer: its texts wait."""
+    def failed(
+        self,
+        batch: Batch,
+        now: datetime,
+        *,
+        refused: bool = False,
+        timed_out: bool = False,
+    ) -> None:
+        """Note a batch the AI task didn't answer.
+
+        Its texts are asked one at a time from then on, so that one the model
+        never finishes doesn't hold back the others; one that ``timed_out``
+        alone waits longer each time (see ALONE_WAITS) (#53). When the AI task
+        ``refused``, or one text failed alone otherwise, as when the AI task
+        is unavailable, it isn't the texts': they wait RETRY_AFTER.
+        """
         for template in batch.templates:
-            self._failed[cache_key(batch.language, template)] = now + RETRY_AFTER
+            key = cache_key(batch.language, template)
+            if refused:
+                self._failed[key] = now + RETRY_AFTER
+            elif len(batch.templates) > 1:
+                self._ask_alone(key, now)
+            elif timed_out:
+                self._failed_alone(key, now)
+            else:
+                self._failed[key] = now + RETRY_AFTER
 
     def diagnostics(self) -> dict[str, Any]:
         """Return counts only: never a text."""
+        now = dt_util.utcnow()
+        records = [_failure(value) for value in self.failures.values()]
+        given_up = sum(failed > len(ALONE_WAITS) for failed, _until, _day in records)
+        waiting = {key for key, until in self._failed.items() if until > now} | {
+            key
+            for key, value in self.failures.items()
+            if (until := _failure(value)[1]) is not None and until > now
+        }
         return {
             "enabled": self.enabled,
             "language": self.language,
             "cached": len(self.entries),
-            "waiting_after_failure": len(self._failed),
-            "paused": self.paused(dt_util.utcnow()),
+            "waiting_after_failure": len(waiting),
+            "asked_alone": len(records) - given_up,
+            "given_up": given_up,
+            "paused": self.paused(now),
         }
+
+
+def _failure(value: Any) -> tuple[int, datetime | None, str]:
+    """Return a stored failure's count, until when it waits, and its day.
+
+    Anything unusable reads as a text asked alone, failed today.
+    """
+    today = dt_util.utcnow().date().isoformat()
+    if not isinstance(value, list) or len(value) != 3:
+        return 0, None, today
+    count, until, day = value
+    failed = count if isinstance(count, int) and not isinstance(count, bool) else 0
+    waits_until = dt_util.parse_datetime(until) if isinstance(until, str) else None
+    if waits_until is not None and waits_until.tzinfo is None:
+        waits_until = None
+    return (
+        max(failed, 0),
+        waits_until,
+        day if isinstance(day, str) and len(day) == 10 else today,
+    )
 
 
 def _cached_text(value: Any) -> str | None:

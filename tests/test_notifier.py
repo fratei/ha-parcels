@@ -6062,6 +6062,48 @@ async def test_what_a_box_may_hold_doesnt_replace_its_notification(env: Env) -> 
     ]
 
 
+async def test_a_corrected_delivery_time_alerts_no_one(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """17TRACK says delivered at 13:10, an hour early; the carrier's e-mail,
+    read later, says 14:10. Devices told of the delivery hear nothing more
+    with a sound, and the persistent notification takes the time (#53)."""
+    iphone, ipad, android = relay_phones(env)
+    parcel = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant="Loja", carrier="dhl")
+    await env.start()
+    await env.goto(at(8))
+    for phone in (iphone, ipad, android):
+        phone.take()
+
+    await env.goto(at(13, 15))
+    parcel.origins["t1"] = Origin(
+        id="t1", source=Source.SEVENTEENTRACK, time=at(13, 10)
+    )
+    parcel.events.append(
+        ParcelEvent(
+            time=at(13, 10),
+            source=Source.SEVENTEENTRACK,
+            origin="t1",
+            status=S.DELIVERED,
+        )
+    )
+    parcel.touch(dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    for phone in (iphone, ipad, android):
+        assert any(
+            f"Delivered {CHECK} 13:10" in push["message"] for push in phone.take()
+        )
+
+    await env.goto(at(14, 20))
+    env.change(parcel, S.DELIVERED, when=at(14, 10), sent=at(14, 12), label="ctt.pt")
+    await env.settle()
+    assert parcel.state.delivered_at == at(14, 10)
+    for phone in (iphone, ipad, android):
+        assert not any(sounds(push) for push in phone.take())
+    assert f"Delivered 14:10 {CHECK}" in (persistent(hass) or "")
+
+
 async def test_a_twins_tail_replaces_the_first_boxs_notification(env: Env) -> None:
     """A second box of the same shop and carrier makes both say the end of
     their numbers: the first box's notification is replaced quietly (#51)."""
