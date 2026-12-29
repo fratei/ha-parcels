@@ -18,7 +18,12 @@ import { ParcelsCardBase, focusIsLost } from "./base-card.ts";
 import { CARRIER_NAMES, carrierOptions } from "./carriers.ts";
 import { cardTitle, reviewCardConfig, type ReviewCardConfig } from "./config.ts";
 import { parseInstant } from "./dates.ts";
-import { amazonTrackingLine, candidateLabel, candidateLines } from "./describe.ts";
+import {
+  amazonTrackingLine,
+  candidateLabel,
+  candidateLines,
+  splitOrdersName,
+} from "./describe.ts";
 import { errorMessage } from "./errors.ts";
 import { formatDateRange, formatDateTime, formatWindow } from "./format.ts";
 import {
@@ -171,6 +176,17 @@ function mergedParcels(reply: unknown, merged: readonly string[]): readonly stri
       ? (reply as { parcel_id?: unknown }).parcel_id
       : undefined;
   return typeof kept === "string" ? [kept] : merged;
+}
+
+/** A parcel's items; a box's "+N" other orders stays when the line is cut (#51). */
+function renderItemsLine(text: string): TemplateResult {
+  const split = splitOrdersName(text);
+  if (!split) {
+    return html`<span class="meta block items-line">${text}</span>`;
+  }
+  return html`<span class="meta block items-line orders"
+    ><span class="items-name">${split[0]}</span><span class="items-more">${split[1]}</span></span
+  >`;
 }
 
 export class ParcelsReviewCard extends ParcelsCardBase {
@@ -380,6 +396,20 @@ export class ParcelsReviewCard extends ParcelsCardBase {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      /* A box's orders: the names take the ellipsis, the "+N" stays (#51). */
+      .items-line.orders {
+        display: flex;
+        gap: 0.25em;
+        min-width: 0;
+      }
+      .items-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .items-more {
+        flex: none;
       }
     `,
   ];
@@ -1041,7 +1071,7 @@ export class ParcelsReviewCard extends ParcelsCardBase {
       <span class="meta block">${lines.carrier}</span>
       ${evidence ? html`<span class="meta block">${evidence}</span>` : nothing}
       ${lines.emails ? html`<span class="meta block">${lines.emails}</span>` : nothing}
-      <span class="meta block items-line">${lines.items ?? lines.noItems}</span>`;
+      ${renderItemsLine(lines.items ?? lines.noItems)}`;
   }
 
   /** What the last action on this tab did; always rendered, so screen readers announce it. */

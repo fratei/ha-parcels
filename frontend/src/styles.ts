@@ -485,6 +485,49 @@ export const chipStyles = css`
   .chip-items.possibly {
     font-style: italic;
   }
+  /*
+   * What a box may hold (#46): the names take the ellipsis and the "+N"
+   * stays; where they don't fit, as in a narrow week column, only how many.
+   * Orders not confirmed once the box came read muted, never as delivered.
+   */
+  .chip-hold {
+    display: block;
+    container-type: inline-size;
+    min-width: 0;
+    font-size: 0.75rem;
+    font-style: italic;
+    line-height: 1.3;
+  }
+  .chip-hold.unconfirmed {
+    color: var(--secondary-text-color, #727272);
+  }
+  .may-full {
+    display: flex;
+    gap: 0.25em;
+    min-width: 0;
+  }
+  .may-short {
+    display: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @container (max-width: 160px) {
+    .chip-hold:not(.long) .may-full {
+      display: none;
+    }
+    .chip-hold:not(.long) .may-short {
+      display: block;
+    }
+  }
+  @container (max-width: 280px) {
+    .chip-hold.long .may-full {
+      display: none;
+    }
+    .chip-hold.long .may-short {
+      display: block;
+    }
+  }
   .cont {
     flex: none;
     color: var(--chip-color);

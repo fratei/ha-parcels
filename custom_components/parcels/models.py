@@ -1115,6 +1115,205 @@ class AutoMerge:
 
 
 @dataclass(frozen=True, slots=True)
+class MergeSide:
+    """A parcel's privacy and people as a merge by hand found them, which its
+    Undo gives back (#49 review 5): whether it was private, its owners then,
+    and who the user said it is for, or isn't."""
+
+    private: bool = False
+    owners: tuple[str, ...] = ()
+    recipient_yes: str | None = None
+    recipient_no: tuple[str, ...] = ()
+
+    @classmethod
+    def of(cls, parcel: Parcel) -> MergeSide:
+        """Return a parcel's privacy and people as they are."""
+        return cls(
+            private=parcel.private,
+            owners=tuple(parcel.state.owners) if parcel.private else (),
+            recipient_yes=parcel.recipient_yes,
+            recipient_no=tuple(parcel.recipient_no),
+        )
+
+    @staticmethod
+    def joined(sides: Iterable[MergeSide]) -> MergeSide:
+        """Return the sides of a merge as one, as merging joins them: private
+        when one is, with the private ones' owners alone (#33)."""
+        found = list(sides)
+        private = [side for side in found if side.private]
+        return MergeSide(
+            private=bool(private),
+            owners=tuple(sorted({owner for side in private for owner in side.owners})),
+            recipient_yes=next(
+                (side.recipient_yes for side in found if side.recipient_yes), None
+            ),
+            recipient_no=tuple(
+                dict.fromkeys(name for side in found for name in side.recipient_no)
+            ),
+        )
+
+    @property
+    def privacy(self) -> tuple[bool, tuple[str, ...]]:
+        """Return whether it's private, and whose."""
+        return self.private, self.owners
+
+    @property
+    def people(self) -> tuple[str | None, tuple[str, ...]]:
+        """Return who the user said it is for, and isn't."""
+        return self.recipient_yes, self.recipient_no
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialise the side."""
+        return _compact(
+            {
+                "private": self.private,
+                "owners": list(self.owners),
+                "recipient_yes": self.recipient_yes,
+                "recipient_no": list(self.recipient_no),
+            }
+        )
+
+    @classmethod
+    def from_dict(cls, data: Any) -> MergeSide | None:
+        """Parse a serialised side; None for anything else. An empty mapping
+        is a shared parcel without people."""
+        if not isinstance(data, Mapping):
+            return None
+        private = data.get("private") is True
+        return cls(
+            private=private,
+            owners=_texts(data.get("owners")) if private else (),
+            recipient_yes=_text(data.get("recipient_yes")),
+            recipient_no=_texts(data.get("recipient_no")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class HandMerge:
+    """The merges a user made into a parcel, which Undo takes apart (#49).
+
+    ``groups`` holds the origins of each parcel merged in, in the order they
+    came; on undo, each leaves as a parcel of its own. ``at`` is when the
+    last one came. ``sides`` holds each one's privacy and people before the
+    merge, ``base`` the parcel's own before its first merge, with its own
+    origins then (``base_origins``), and ``after`` its privacy and people
+    right after the last one: Undo gives each back, unless the user changed
+    them since (#49 review 5). Each is None when not known.
+    """
+
+    at: datetime
+    groups: tuple[tuple[str, ...], ...]
+    sides: tuple[MergeSide | None, ...] = ()
+    base: MergeSide | None = None
+    base_origins: tuple[str, ...] = ()
+    after: MergeSide | None = None
+
+    @property
+    def all_origins(self) -> set[str]:
+        """Return every origin that leaves on undo."""
+        return {origin for group in self.groups for origin in group}
+
+    def side(self, index: int) -> MergeSide | None:
+        """Return the privacy and people of a group's parcel, when known."""
+        return self.sides[index] if index < len(self.sides) else None
+
+    def without(self, origins: Iterable[str]) -> HandMerge | None:
+        """Return the record without some origins; None once nothing is left."""
+        gone = set(origins)
+        kept = [
+            (group, self.side(index))
+            for index, old in enumerate(self.groups)
+            if (group := tuple(origin for origin in old if origin not in gone))
+        ]
+        if not kept:
+            return None
+        return replace(
+            self,
+            groups=tuple(group for group, _side in kept),
+            sides=tuple(side for _group, side in kept),
+        )
+
+    @staticmethod
+    def join(*records: HandMerge | None) -> HandMerge | None:
+        """Return one record of several parcels' merges, or None without any.
+
+        The first is the record of the parcel that stays: its own privacy and
+        people before its first merge are the merged parcel's. What it was
+        right after is no longer known.
+        """
+        found = [record for record in records if record is not None]
+        if not found:
+            return None
+        first = records[0] if records else None
+        return HandMerge(
+            at=max(record.at for record in found),
+            groups=tuple(group for record in found for group in record.groups),
+            sides=tuple(
+                record.side(index)
+                for record in found
+                for index in range(len(record.groups))
+            ),
+            base=first.base if first is not None else None,
+            base_origins=first.base_origins if first is not None else (),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialise the record.
+
+        A side that is known stays, also a shared one without people, whose
+        mapping is empty: only an unknown one is left out (#49 review 5).
+        """
+        return _compact(
+            {
+                "at": dt_to_str(self.at),
+                "groups": [list(group) for group in self.groups],
+                "sides": (
+                    [
+                        side.as_dict()
+                        if (side := self.side(index)) is not None
+                        else None
+                        for index in range(len(self.groups))
+                    ]
+                    if any(side is not None for side in self.sides)
+                    else None
+                ),
+                "base": self.base.as_dict() if self.base is not None else None,
+                "base_origins": list(self.base_origins),
+                "after": self.after.as_dict() if self.after is not None else None,
+            },
+            keep=frozenset({"groups", "base", "after"}),
+        )
+
+    @classmethod
+    def from_dict(cls, data: Any) -> HandMerge | None:
+        """Parse a serialised record."""
+        if not isinstance(data, Mapping):
+            return None
+        groups = data.get("groups")
+        sides = data.get("sides")
+        stored = sides if isinstance(sides, list) else []
+        found = [
+            (group, MergeSide.from_dict(stored[index]) if index < len(stored) else None)
+            for index, value in enumerate(groups if isinstance(groups, list) else ())
+            if isinstance(value, list) and (group := _tuple(value))
+        ]
+        if not found:
+            return None
+        return cls(
+            at=stored_dt(data.get("at")) or dt_util.utcnow(),
+            groups=tuple(group for group, _side in found),
+            sides=(
+                tuple(side for _group, side in found)
+                if any(side is not None for _group, side in found)
+                else ()
+            ),
+            base=MergeSide.from_dict(data.get("base")),
+            base_origins=_texts(data.get("base_origins")),
+            after=MergeSide.from_dict(data.get("after")),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class TimelineEntry:
     """One event as shown in the parcel details."""
 
@@ -1280,6 +1479,8 @@ class Parcel:
     private_owners: tuple[str, ...] | None = None
     archived: datetime | None = None
     auto_merged: AutoMerge | None = None
+    # The parcels the user merged into this one, for Undo (#49).
+    hand_merged: HandMerge | None = None
     # The user undid an inferred delivery: don't infer one again.
     delivery_rejected: bool = False
     # A user said the parcel isn't for the home: it stays archived, whatever
@@ -1358,6 +1559,7 @@ class Parcel:
                 ),
                 "archived": dt_to_str(self.archived),
                 "auto_merged": self.auto_merged.as_dict() if self.auto_merged else None,
+                "hand_merged": self.hand_merged.as_dict() if self.hand_merged else None,
                 "delivery_rejected": self.delivery_rejected,
                 "not_mine": self.not_mine,
                 "home_events": [event.as_dict() for event in self.home_events],
@@ -1386,6 +1588,7 @@ class Parcel:
             ),
             archived=stored_dt(data.get("archived")),
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
+            hand_merged=HandMerge.from_dict(data.get("hand_merged")),
             delivery_rejected=bool(data.get("delivery_rejected", False)),
             not_mine=data.get("not_mine") is True,
             home_events=_home_events(data.get("home_events")),
@@ -2113,6 +2316,20 @@ def orders_name(parcel: Parcel, limit: int | None = None) -> str | None:
     ):
         return None
     return _orders_name(carried, parcel.state.merchant, limit)
+
+
+def order_label(parcel: Parcel) -> str | None:
+    """Return what a package's name calls an order that may ride in it (#46),
+    as :func:`_orders_name` names the orders a box carries: the Parcel app's
+    description of it, unless that only names the shop, else the first item
+    its e-mails list. None when neither is known."""
+    origins = sorted(parcel.origins.values(), key=lambda o: (o.time, o.id))
+    label = _description(origins, parcel.state.merchant) or next(
+        (item for o in origins for item in o.items), None
+    )
+    if label is None:
+        return None
+    return " ".join(label.split()) or None
 
 
 def derive_state(parcel: Parcel, today: date | None = None) -> ParcelState:
@@ -2989,6 +3206,7 @@ class ParcelShell:
     delivery_rejected: bool = False
     not_mine: bool = False
     auto_merged: AutoMerge | None = None
+    hand_merged: HandMerge | None = None
     lost: bool = False
     kept_origins: tuple[Origin, ...] = ()
     kept_events: tuple[ParcelEvent, ...] = ()
@@ -3016,6 +3234,7 @@ class ParcelShell:
                 "delivery_rejected": self.delivery_rejected,
                 "not_mine": self.not_mine,
                 "auto_merged": self.auto_merged.as_dict() if self.auto_merged else None,
+                "hand_merged": self.hand_merged.as_dict() if self.hand_merged else None,
                 "lost": self.lost,
                 "kept_origins": [origin.as_dict() for origin in self.kept_origins],
                 "kept_events": [event.as_dict() for event in self.kept_events],
@@ -3047,6 +3266,7 @@ class ParcelShell:
             delivery_rejected=bool(data.get("delivery_rejected", False)),
             not_mine=data.get("not_mine") is True,
             auto_merged=AutoMerge.from_dict(data.get("auto_merged")),
+            hand_merged=HandMerge.from_dict(data.get("hand_merged")),
             lost=bool(data.get("lost", False)),
             kept_origins=tuple(
                 Origin.from_dict(item) for item in data.get("kept_origins", ())

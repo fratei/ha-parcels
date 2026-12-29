@@ -24,7 +24,7 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 import pytest
-from pytest_homeassistant.common import async_fire_time_changed
+from pytest_homeassistant.common import async_capture_events, async_fire_time_changed
 from pytest_homeassistant.test_util.aiohttp import (
     AiohttpClientMocker,
     AiohttpClientMockResponse,
@@ -3330,6 +3330,7 @@ async def test_a_guess_by_the_day_leaves_for_another_carriers_box(
     assert paired is not None
     assert paired is holder(engine, CEX_BOX)
     assert paired.origins[PARCELAPP_PREFIX + ORDER_KEY].carrier is None
+    added = async_capture_events(hass, EVENT_PARCEL_ADDED)
 
     parcel_app.deliveries = [order_delivery(*ORDER_SCANS, *LATER_SCANS), cex, ctt_box()]
     await read(hass, freezer, parcel_app)
@@ -3338,6 +3339,9 @@ async def test_a_guess_by_the_day_leaves_for_another_carriers_box(
     assert joined is not None
     assert joined is holder(engine, CTT_BOX)
     assert joined is not holder(engine, CEX_BOX)
+    # Correos Express's box keeps the parcel devices know (#51): not added.
+    assert holder(engine, CEX_BOX) is paired
+    assert paired.id not in {event.data["parcel_id"] for event in added}
 
 
 async def test_a_one_scan_join_leaves_for_another_carriers_box(
@@ -3372,6 +3376,7 @@ async def test_a_one_scan_join_leaves_for_another_carriers_box(
     assert joined is not None
     assert joined is holder(engine, CTT_BOX)
     assert joined is not holder(engine, CEX_BOX)
+    assert holder(engine, CEX_BOX) is box
 
 
 async def test_a_box_carrier_stored_on_an_order_goes_quietly(

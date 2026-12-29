@@ -25,11 +25,15 @@ from ...const import MailKind
 from ._common import CarrierSpec
 
 # "N.º de seguimento GLS 1234567890", "número de seguimento GLS …": a
-# 10-digit reference only after it.
+# 10-digit reference only after it; in GLS's own e-mails also without "GLS",
+# as "Pedido: 123456789011 / N.º de seguimento: 1234567890" (#50).
 _TRACKING_LABELS: Final = (
     "n.o de seguimento gls",
     "no de seguimento gls",
     "numero de seguimento gls",
+    "n.o de seguimento",
+    "no de seguimento",
+    "numero de seguimento",
 )
 _TEN_DIGITS: Final = re.compile(r"\d{10}", re.ASCII)
 # The shop in GLS's templates, folded, up to the template's next words: the
@@ -83,12 +87,12 @@ _PLANNED_DAY_SLOTS: Final = (
 # ("A sua encomenda 123456789011 da Loja Exemplo, com o número de seguimento
 # GLS 1234567890"), or as a field beside the tracking number's ("Número de
 # seguimento GLS: 1234567890 / Encomenda: 123456789011", with or without
-# colons, #37 rounds 1 and 2).
+# colons and "GLS", #37 rounds 1 and 2, #50).
 # Otherwise it's the tracking number, also beside another of GLS's numbers
 # for the parcel, as its Track ID.
 _NEAR: Final = r"(?:[^\n]|\n(?![^\S\n]*\n)){0,160}?"
 _TRACKING_FIELD: Final = (
-    r"(?:numero|n\.?o\.?)\s*de seguimento gls\s*:?\s*\d{10}(?![0-9a-z])"
+    r"(?:numero|n\.?o\.?)\s*de seguimento(?:\s*gls)?\s*:?\s*\d{10}(?![0-9a-z])"
 )
 _ORDER_FIELD: Final = (
     r"(?<![a-z])(?:pedido|encomenda|envio)\s*:?\s*(?P<order>\d{11,12})(?![0-9a-z])"

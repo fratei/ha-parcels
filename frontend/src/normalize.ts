@@ -15,6 +15,7 @@ import type {
   CustomsHold,
   Estimate,
   FilteredItem,
+  HandMerged,
   IgnoredSender,
   InferredReason,
   LeftAt,
@@ -121,7 +122,26 @@ function autoMerged(value: unknown): AutoMerged | null {
   if (!isObj(value) || !id(value.origin)) {
     return null;
   }
-  return { origin: text(value.origin), at: text(value.at), reason: text(value.reason) };
+  return {
+    origin: text(value.origin),
+    at: text(value.at),
+    reason: text(value.reason),
+    parts: mergeParts(value.parts),
+  };
+}
+
+/** What each Undo of one part of a merge takes out: non-empty lists of origin IDs. */
+function mergeParts(value: unknown): string[][] {
+  return Array.isArray(value)
+    ? value.map((part) => strs(part)).filter((part) => part.length > 0)
+    : [];
+}
+
+function handMerged(value: unknown): HandMerged | null {
+  if (!isObj(value) || typeof value.parcels !== "number" || value.parcels < 1) {
+    return null;
+  }
+  return { at: text(value.at), parcels: Math.floor(value.parcels), parts: mergeParts(value.parts) };
 }
 
 function amazonTracking(value: unknown): AmazonTracking | null {
@@ -234,6 +254,8 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     seller: str(raw.seller),
     name: str(raw.name),
     carried_orders: count(raw.carried_orders),
+    rides_with: strs(raw.rides_with),
+    order_label: str(raw.order_label),
     carrier: str(raw.carrier),
     carrier_name: str(raw.carrier_name),
     tracking_number: str(raw.tracking_number),
@@ -281,6 +303,7 @@ export function normalizeParcel(raw: unknown): Parcel | null {
     ai: raw.ai === true,
     ai_filled: raw.ai_filled === true,
     auto_merged: autoMerged(raw.auto_merged),
+    hand_merged: handMerged(raw.hand_merged),
     provisional: raw.provisional === true,
     archived: raw.archived === true,
     not_mine: raw.not_mine === true,

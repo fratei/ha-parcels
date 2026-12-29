@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -346,6 +346,71 @@ def test_correos_express_names_the_sender(sender: str, line: str, shop: str) -> 
     assert result is not None
     assert result.kind is MailKind.OUT_FOR_DELIVERY
     assert merchant_display(result.merchant) == shop
+
+
+def test_seur_pickup_shop_says_where_and_until_when() -> None:
+    """SEUR's notice that a parcel waits at a Pickup shop is ready for
+    pickup, with the shop, its address and the last day (#50)."""
+    message = _message(
+        "Hola Alex,\nTu envío 07123456789012 de Tienda Ejemplo ya está disponible en "
+        "la tienda Pickup Estanco Sol, Calle Ejemplo 1, 28001 Madrid. Tienes hasta el "
+        "24/11/2026 para recogerlo.\n",
+        "Tu envío está disponible en un Pickup",
+        sender="notificaciones@seur.com",
+        sender_name="SEUR",
+    )
+    verdict = SenderVerdict(domain="seur.com", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "seur")
+    assert result is not None
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    [shipment] = result.shipments
+    assert shipment.eta is not None
+    assert (shipment.tracking_number, shipment.pickup_point, shipment.eta.end) == (
+        "07123456789012",
+        "Pickup Estanco Sol, Calle Ejemplo 1, 28001 Madrid",
+        date(2026, 11, 24),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        (
+            "Más de 3.000 puntos: tu próximo envío, disponible en la tienda Pickup "
+            "que elijas. ¡Descúbrelas!",
+            None,
+        ),
+        ("Tu envío, disponible en la tienda Pickup.", None),
+        (
+            "Tu envío 07123456789012 ha sido entregado hoy a las 10:12.\n"
+            "Servicio disponible en la tienda Pickup más cercana.",
+            MailKind.DELIVERED,
+        ),
+        (
+            "Tu envío ya está disponible en la tienda Pickup.\n"
+            "Tienes hasta el 24/11/2026 para recogerlo.",
+            MailKind.READY_FOR_PICKUP,
+        ),
+    ],
+    ids=["advert", "no-point", "footer", "last-day"],
+)
+def test_seur_pickup_needs_a_point_a_number_or_a_last_day(
+    text: str, kind: MailKind | None
+) -> None:
+    """SEUR's "disponible en la tienda Pickup" is a pickup only with the
+    point's name after it, a number in its sentence or a last day; an
+    advert's "que elijas" and a footer's "más cercana" never are (#50)."""
+    message = _message(
+        f"Hola Alex,\n{text}\n",
+        "SEUR",
+        sender="notificaciones@seur.com",
+        sender_name="SEUR",
+    )
+    verdict = SenderVerdict(domain="seur.com", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "seur")
+    assert (result.kind if result else None) in (
+        (kind,) if kind else (None, MailKind.NOT_PARCEL, MailKind.UNKNOWN)
+    )
 
 
 @pytest.mark.parametrize(

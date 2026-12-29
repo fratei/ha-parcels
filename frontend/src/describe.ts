@@ -19,6 +19,7 @@ import {
   customsSettledLabel,
   isCustomsHold,
   parcelStatusLabel,
+  parcelTitle,
   pointName,
 } from "./labels.ts";
 import { diffDays, localDateOf } from "./dates.ts";
@@ -38,6 +39,10 @@ export interface ChipContext {
   continuesAfter?: boolean;
   /** "Possibly: …", when the items aren't known but may be a shop's parcel's. */
   possibly?: string | null;
+  /** "May hold 3 orders: …", for the orders riding along with a box (#46). */
+  mayHold?: string | null;
+  /** "Order …54321", when another row reads the same (#49). */
+  tag?: string | null;
 }
 
 export interface MetaOptions {
@@ -469,6 +474,12 @@ export function describeParcel(parcel: Parcel, context: ChipContext): string {
   } else if (context.possibly && !parcel.restricted) {
     parts.push(context.possibly);
   }
+  if (context.tag && !parcel.restricted) {
+    parts.push(context.tag);
+  }
+  if (context.mayHold && !parcel.restricted) {
+    parts.push(context.mayHold);
+  }
   if (!parcel.restricted) {
     if (parcel.ai) {
       parts.push(STRINGS.aiBadgeLabel);
@@ -660,6 +671,16 @@ function dayText(day: string, today: string, locale: LocaleOptions): string {
     return STRINGS.dayTomorrow;
   }
   return formatDateRange(day, day, locale);
+}
+
+/** A package by its carrier and the end of its number, "Correos Express …0011" (#46). */
+export function packageName(parcel: Parcel): string {
+  const carrier = carrierLabel(parcel);
+  const number = numberTail(parcel.tracking_number);
+  if (carrier && number) {
+    return `${carrier} ${number}`;
+  }
+  return carrier ?? number ?? parcelTitle(parcel);
 }
 
 /**

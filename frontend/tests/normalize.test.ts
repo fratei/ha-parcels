@@ -228,7 +228,12 @@ describe("normalizeParcel", () => {
       source: "seventeentrack",
       ai: true,
       ai_filled: true,
-      auto_merged: { origin: "o2", at: "2026-07-14T08:00:00+00:00", reason: "Same tracking number" },
+      auto_merged: {
+        origin: "o2",
+        at: "2026-07-14T08:00:00+00:00",
+        reason: "Same tracking number",
+        parts: [],
+      },
       provisional: true,
       archived: true,
       origins: ["o1", "o2"],

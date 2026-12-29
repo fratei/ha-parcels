@@ -28,6 +28,7 @@ import {
 } from "./search.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, dialogStyles } from "./styles.ts";
+import { twinTags } from "./twins.ts";
 import type { Parcel } from "./types.ts";
 
 /** How long typing must pause before the count is announced. */
@@ -149,6 +150,7 @@ export class ParcelsSearchDialog extends ParcelsDialogBase {
     const results = this.results;
     const shown = results.slice(0, MAX_RESULTS);
     const count = countText(this._query, results.length);
+    const tags = twinTags(shown.map((parcel) => ({ parcel })));
     return html`
       <div class="dialog-header">
         <div class="dialog-heading">
@@ -189,7 +191,11 @@ export class ParcelsSearchDialog extends ParcelsDialogBase {
           aria-label=${STRINGS.searchResults}
           @keydown=${this._onResultKey}
         >
-          ${repeat(shown, (parcel) => parcel.id, (parcel) => this._renderResult(parcel))}
+          ${repeat(
+            shown,
+            (parcel) => parcel.id,
+            (parcel) => this._renderResult(parcel, tags.get(parcel.id) ?? null),
+          )}
         </ul>
         ${results.length > MAX_RESULTS
           ? html`<p class="hint" data-more>${fmt(STRINGS.searchMore, { count: MAX_RESULTS })}</p>`
@@ -204,13 +210,14 @@ export class ParcelsSearchDialog extends ParcelsDialogBase {
   /**
    * Its title as the page shows it, its status ("Waiting for pickup at Loja
    * CTT Exemplo") and day, what tells it apart from the shop's other parcels
-   * (its items, or its number's end), and its badges.
+   * (its items, or its number's end, and its order's end when another
+   * result reads the same, #49), and its badges.
    */
-  private _renderResult(parcel: Parcel): TemplateResult {
+  private _renderResult(parcel: Parcel, tag: string | null = null): TemplateResult {
     const day = parcelDay(parcel, this.timeZone);
     const status = parcelStatusLabel(parcel);
     const line = day ? `${status} · ${formatDate(day, this.locale, MEDIUM_DATE)}` : status;
-    const detail = resultDetail(parcel);
+    const detail = resultDetail(parcel, tag);
     return html`<li>
       <button
         type="button"

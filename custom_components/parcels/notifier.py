@@ -170,8 +170,8 @@ Joined parcels
     :meth:`~.engine.ParcelsEngine.placed_again`), as e-mails placed in
     other parcels than an earlier release did, is quiet on devices told of
     the parcel that day, as a flip back is, a delivery or its undo
-    included. A device's first news of a parcel and every start still
-    alert.
+    included; so is what a merge by hand, or its Undo, made of a parcel
+    (#49). A device's first news of a parcel and every start still alert.
 
 One alert at a time
     In the first 2 minutes after quiet hours end, a device hears one alert
@@ -226,7 +226,11 @@ Persistent notification
     ``parcels_today`` lists the day's parcels and return pickups from the
     start time until the next morning's start time, without item names, with
     the same details as the activities; private parcels and private returns
-    are only counted.
+    are only counted. As the sensors, it counts an order riding along with
+    the package that may hold it only when neither is private: everyone sees
+    it (see :mod:`.riding`, #46). A parcel that a merge by hand, or the start
+    of a new release, moved to a later day leaves it, instead of reading
+    "Moved to …": nothing was delayed (#49).
 """
 
 from __future__ import annotations
@@ -297,7 +301,7 @@ from .const import (
 )
 from .customer_returns import linked_parcels, order_index, pickup_today
 from .customs import asks_payment, pay_by
-from .dedup import boxes_of_day, told_with_their_box
+from .dedup import boxes_of_day, named_keys, told_with_their_box
 from .interruptions import (
     NO_QUIET_HOURS,
     QuietHours,
@@ -320,6 +324,7 @@ from .muting import Muting
 from .parsers.base import CustomsDue, Eta
 from .parsers.items import unique_items
 from .pickups import collectable_from, waiting as waits_for_pickup
+from .riding import shared
 from .views import shipment_groups
 
 _LOGGER = logging.getLogger(__name__)
@@ -592,6 +597,8 @@ class _Context:
     cutoff: datetime
     prev_cutoff: datetime
     options: _Options
+    # What tells the device's packages that read alike apart (see _twin_tags).
+    tags: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -836,6 +843,43 @@ def _title(state: ParcelState) -> str:
     return _clean(state.merchant) or _clean(state.carrier_name) or "Parcel"
 
 
+def _reads(content: _Content) -> tuple[str, str]:
+    """Return what an activity or a notification reads: its title and text."""
+    return content.title, content.message
+
+
+def _number_tail(number: str | None) -> str | None:
+    """Return the last five letters or digits of a long tracking number,
+    "…00101", as the Parcels page writes them; None for a short one, which
+    would be whole."""
+    kept = re.sub(r"[^0-9A-Za-z]", "", number or "")
+    return f"…{kept[-5:]}" if len(kept) > 6 else None
+
+
+def _twin_tags(
+    parcels: Iterable[Parcel], text: Callable[[Parcel], object]
+) -> dict[str, str]:
+    """Return, by parcel ID, the end of the tracking number of each package
+    whose ``text`` reads as another's, "…00101" (#51).
+
+    Two boxes of one shop and carrier, out for delivery together, then read
+    apart. Only packages with a long number get one, and none when their
+    ends are alike. The rest of the number never shows.
+    """
+    groups: dict[object, list[tuple[str, str]]] = {}
+    for parcel in parcels:
+        if (tail := _number_tail(parcel.state.tracking_number)) is not None:
+            groups.setdefault(text(parcel), []).append((parcel.id, tail))
+    tags: dict[str, str] = {}
+    for members in groups.values():
+        tails = Counter(tail for _, tail in members)
+        if len(members) > 1:
+            tags.update(
+                (parcel_id, tail) for parcel_id, tail in members if tails[tail] == 1
+            )
+    return tags
+
+
 def _names(state: ParcelState) -> list[str]:
     """Return the shop and the carrier of a parcel, without duplicates."""
     names: list[str] = []
@@ -854,6 +898,17 @@ def _expected_today(state: ParcelState, today: date) -> bool:
 def _moved(state: ParcelState, today: date) -> bool:
     """Return True for a parcel on its way that is now expected on a later day."""
     return state.status in MOVABLE and state.eta is not None and state.eta.end > today
+
+
+def _placed_away(entry: Mapping[str, Any] | None, parcel: Parcel, day: date) -> bool:
+    """Return True for a parcel of the day's board that a merge by hand, or a
+    new release, moved to a later day: that isn't news, and the parcel isn't
+    the day's (#49). News that changes what it shows since tells it again."""
+    return (
+        entry is not None
+        and entry.get("placed") == entry["key"]
+        and _moved(parcel.state, day)
+    )
 
 
 def _recipients(
@@ -1316,8 +1371,9 @@ def _parcel_content(
 
     ``possibly`` lists the items of the orders the package may hold, and
     ``holds`` says how many they are (see :func:`_holds`): last, so the
-    Lock Screen cuts it first. With a ``pin``, the status takes the first
-    line and the PIN leads the second; no timer replaces them.
+    Lock Screen cuts it first, and "may have held" once the package came.
+    With a ``pin``, the status takes the first line and the PIN leads the
+    second; no timer replaces them.
 
     The message names the shop and the carrier the ``title`` doesn't: by
     default that is the parcel's own, else the one a running activity started
@@ -1333,6 +1389,12 @@ def _parcel_content(
     else:
         parts = [text]
     parts += [name for name in _names(state) if name.casefold() != title.casefold()]
+    if tag := ctx.tags.get(parcel.id):
+        carrier = _clean(state.carrier_name)
+        if carrier and carrier in parts:
+            parts[parts.index(carrier)] = f"{carrier} {tag}"
+        else:
+            parts.append(tag)
     if ctx.options.item_names and not parcel.private:
         if state.carried_orders and (name := orders_name(parcel, MAX_ORDERS_NAME)):
             # A box carrying several orders shows them all (#48), built to fit.
@@ -1352,6 +1414,9 @@ def _parcel_content(
                 f"Possibly: {_clean(possibly[0], 30)}" + (f" (+{more})" if more else "")
             )
     if holds:
+        if state.status is S.DELIVERED:
+            # Once the package came, as the page says (#46 review 5).
+            holds = MAY_HAVE_HELD + holds.removeprefix(MAY_HOLD)
         parts.append(holds)
     end = _chronometer_end(state, ctx) if pin is None else None
     message = SEP.join(parts)
@@ -1441,6 +1506,10 @@ def _packages(
     )
 
 
+MAY_HOLD = "may hold"
+MAY_HAVE_HELD = "may have held"
+
+
 def _holds(orders: Iterable[Parcel]) -> str | None:
     """Return how many orders a package, or the day's packages, may hold.
 
@@ -1453,7 +1522,7 @@ def _holds(orders: Iterable[Parcel]) -> str | None:
         return None
     one_shop = len({merchant_key(order.state.merchant) for order in unique}) == 1
     shop = _clean(unique[0].state.merchant, MAX_NAME) if one_shop else ""
-    words = [f"may hold {len(unique)}", *([shop] if shop else [])]
+    words = [f"{MAY_HOLD} {len(unique)}", *([shop] if shop else [])]
     return " ".join([*words, "order" if len(unique) == 1 else "orders"])
 
 
@@ -1604,6 +1673,9 @@ def _combined_content(
         ],
         default=0.2,
     )
+    if holds and all(state.status is S.DELIVERED for state in states):
+        # Once every package came, as the page says (#46 review 5).
+        holds = MAY_HAVE_HELD + holds.removeprefix(MAY_HOLD)
     tail = [holds] if holds and total else []
     if pin is not None and total:
         message = f"{head}\n" + SEP.join(
@@ -1951,6 +2023,16 @@ def _persistent_order(state: ParcelState, day: date) -> tuple[int, int, str]:
     return group, minutes, _title(state).casefold()
 
 
+# The key of a delivered package's own line, which its shipment's may be.
+_OWN_LINE = "own:"
+
+
+def _own_line(state: ParcelState) -> bool:
+    """Return whether a package of a shipment keeps a line of its own in the
+    persistent notification: once delivered, unless that's only inferred."""
+    return state.status is S.DELIVERED and not state.inferred
+
+
 def _persistent_message(
     listed: list[tuple[str, ParcelState]],
     private: int,
@@ -1959,18 +2041,22 @@ def _persistent_message(
     path: str,
     riders: Sequence[tuple[ParcelState, Sequence[ParcelState]]] = (),
     returns: Sequence[_DayReturn] = (),
+    tags: Mapping[str, str] | None = None,
 ) -> str:
     """Return the Markdown of the persistent notification.
 
-    ``listed`` pairs each parcel with its shipment. Packages of one shipment
-    with the same status share a line; a delivered one keeps its own, with
-    its time, unless the delivery is only inferred. The count in the title
-    stays in packages. ``riders`` pairs each
+    ``listed`` pairs each parcel with its shipment, or a delivered one with
+    its own line's key. Packages of one shipment with the same status share
+    a line; a delivered one keeps its own, with its time, unless the
+    delivery is only inferred (see :func:`_own_line`). The count in the
+    title stays in packages. ``riders`` pairs each
     public order that packages of the day may hold with those packages; the
     orders of a shop that the same packages may hold share a line.
     ``returns`` are the day's return pickups, after the parcels; private ones
-    are only counted.
+    are only counted. ``tags`` tell packages that would read alike apart, by
+    the ``listed`` key (see :func:`_twin_tags`).
     """
+    tags = tags or {}
     total = len(listed) + private
     counts: list[str] = []
     if total or not returns:
@@ -1982,10 +2068,16 @@ def _persistent_message(
     ordered = sorted(listed, key=lambda item: _persistent_order(item[1], day))
     for index, (shipment, state) in enumerate(ordered):
         status = _persistent_status(state, day, today)
-        alone = index if state.status is S.DELIVERED and not state.inferred else -1
+        alone = index if _own_line(state) else -1
         rows.setdefault((shipment, status, alone), []).append(state)
-    for (_, status, _), states in rows.items():
+    for (key, status, _), states in rows.items():
         parts = _names(states[0]) or ["Parcel"]
+        if len(states) == 1 and (tag := tags.get(key)):
+            carrier = _clean(states[0].carrier_name)
+            if carrier and carrier in parts:
+                parts[parts.index(carrier)] = f"{carrier} {tag}"
+            else:
+                parts.append(tag)
         if len(states) > 1:
             parts.append(f"{len(states)} packages")
         parts.append(status)
@@ -2075,6 +2167,9 @@ def _new_day() -> dict[str, Any]:
         # What each parcel's customs hold asked when a device's notification
         # or activity showed it today (see Notifier.told_of_hold).
         "holds": {},
+        # What each parcel's last notification on a device was made of (see
+        # _remade).
+        "makeup": {},
     }
 
 
@@ -2195,6 +2290,8 @@ def _sanitize_held(raw: Any) -> dict[str, dict[str, Any]]:
             if isinstance(left, Mapping)
             else {},
         }
+        if (placed := _optional_str(value.get("placed"))) is not None:
+            clean[parcel_id]["placed"] = placed
     return clean
 
 
@@ -2243,6 +2340,7 @@ def _sanitize_day(raw: Mapping[str, Any]) -> dict[str, Any]:
     day["held"] = _sanitize_held(raw.get("held"))
     day["overnight"] = _strings(raw.get("overnight"))
     day["holds"] = _statuses_by_device(raw.get("holds"))
+    day["makeup"] = _statuses_by_device(raw.get("makeup"))
     return day
 
 
@@ -2365,6 +2463,69 @@ def _hold_changed(day: dict[str, Any], device_id: str, parcel: Parcel) -> bool:
         and told != _hold_shown(parcel.state)
         and not (told in _HOLDS_ASKING_NOTHING and asks_payment(parcel.state))
     )
+
+
+_MAKEUP_SEP = "|"
+
+
+def _makeup_keys(parcel: Parcel) -> list[str]:
+    """Return what a parcel is made of: what its origins name it by, and the
+    parcels merged into it by hand, which may name nothing (#49)."""
+    keys = set(named_keys(parcel))
+    if (hand := parcel.hand_merged) is not None:
+        keys.update(f"hand:{oid}" for group in hand.groups for oid in group)
+    return sorted(keys)
+
+
+def _makeup(parcel: Parcel, ctx: _Context) -> str:
+    """Return what a parcel's notification is made of: what the parcel holds
+    (see :func:`_makeup_keys`), the end of its number, and what it reads
+    besides that end and the orders it may hold."""
+
+    def digest(lines: Iterable[str]) -> str:
+        return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+    return _MAKEUP_SEP.join(
+        (
+            digest(_makeup_keys(parcel)),
+            ctx.tags.get(parcel.id, ""),
+            digest(_reads(_parcel_content(parcel, replace(ctx, tags={})))),
+        )
+    )
+
+
+def _remade(day: dict[str, Any], device_id: str, parcel: Parcel, ctx: _Context) -> bool:
+    """Return whether a device's notification of a parcel is replaced, as
+    what the parcel holds changed.
+
+    That is once the end of its number tells it from a twin (#51), or once
+    an order or a package joined it or left it, by a guess, by hand or by an
+    Undo, and it reads otherwise: the device would still show an order on
+    the wrong box. Only a notification of the status the parcel has now,
+    which the device holds. Not when only the orders it may hold changed,
+    its window, or the end of its number went: those come with its next
+    news. The status being the same, it comes quietly (see
+    Notifier._async_notify_key).
+    """
+    if day["notified"].get(device_id, {}).get(parcel.id) != parcel.state.status.value:
+        return False
+    records: dict[str, str] = day["makeup"].setdefault(device_id, {})
+    now = _makeup(parcel, ctx)
+    told = records.get(parcel.id, "").split(_MAKEUP_SEP)
+    if len(told) != 3:
+        # Sent by an earlier version: taken as it is now.
+        records[parcel.id] = now
+        return False
+    keys, tail, reads = told
+    new_keys, new_tail, new_reads = now.split(_MAKEUP_SEP)
+    if new_tail not in ("", tail):
+        return True
+    if new_keys == keys:
+        return False
+    if new_reads == reads:
+        records[parcel.id] = _MAKEUP_SEP.join((new_keys, tail, reads))
+        return False
+    return True
 
 
 def _told(day: dict[str, Any], device_id: str, parcel_id: str) -> bool:
@@ -3260,6 +3421,7 @@ class Notifier:
                     statuses[heir_id] = status
             aliases = day["alias"].get(device_id, {})
             owner = aliases.pop(gone_id, gone_id)
+            day["makeup"].get(device_id, {}).pop(gone_id, None)
             if notified.pop(gone_id, None) is not None:
                 if heir_id in notified or heir_id in aliases:
                     clear = day["clear"].setdefault(device_id, [])
@@ -3374,9 +3536,14 @@ class Notifier:
                     for shown in day["shown"].values():
                         shown.pop(parcel_id, None)
                 entry["key"] = key
-                entry["quiet"] = placed.get(parcel_id) == news or (
+                moved_by_user = placed.get(parcel_id) == news
+                entry["quiet"] = moved_by_user or (
                     key in left and S.DELIVERED.value not in (before, news)
                 )
+                if moved_by_user:
+                    entry["placed"] = key
+                else:
+                    entry.pop("placed", None)
             if entry["quiet"]:
                 self._flipping.add(parcel_id)
 
@@ -3407,6 +3574,18 @@ class Notifier:
         if device is None:
             await self._async_end_all(ctx, day, device_id, REASON_REMOVED)
             return
+        ctx = replace(
+            ctx,
+            tags=_twin_tags(
+                (
+                    parcel
+                    for parcel_id in day["board"]
+                    if (parcel := parcels.get(parcel_id)) is not None
+                    and _routed(parcel, device, ctx.options)
+                ),
+                lambda parcel: _reads(_parcel_content(parcel, ctx)),
+            ),
+        )
         if day["clear"].get(device_id):
             await self._async_clear(ctx, day, device)
         await self._async_take_off_private(ctx, day, device, parcels)
@@ -4707,6 +4886,7 @@ class Notifier:
         tag: str,
         *,
         quiet: bool = False,
+        replace: bool = False,
     ) -> bool:
         """Notify a device of a parcel's key news; return True when it was sent.
 
@@ -4717,7 +4897,9 @@ class Notifier:
         a parcel merged into this one today (see _handover), news it was
         told of this one, sent again, and the parcel's news once it's unmuted:
         what it held while muted isn't news (see _async_take_off_muted).
-        ``quiet`` makes it quiet in any case (see _async_back_delivered).
+        ``quiet`` makes it quiet in any case (see _async_back_delivered), and
+        ``replace`` goes on Android's quiet channel too, as what the parcel
+        holds changed (see _remade).
         """
         notified = day["notified"].get(device.device_id, {})
         muted = day["muted"].get(device.device_id, {})
@@ -4745,7 +4927,7 @@ class Notifier:
             urgent=time_sensitive(parcel.state, ctx.today),
             actions=actions,
         )
-        if _hold_changed(day, device.device_id, parcel):
+        if replace or _hold_changed(day, device.device_id, parcel):
             # On Android's quiet channel: silent even if the one it replaces
             # was swiped away.
             payload = quietly(payload, device.kind)
@@ -4756,6 +4938,9 @@ class Notifier:
             self.forget_buttons(actions)
         if result is _Result.SENT:
             day["notified"].setdefault(device.device_id, {})[parcel.id] = status
+            day["makeup"].setdefault(device.device_id, {})[parcel.id] = _makeup(
+                parcel, ctx
+            )
             holds = day["holds"].setdefault(device.device_id, {})
             if content.customs:
                 holds.update(content.customs)
@@ -4807,19 +4992,22 @@ class Notifier:
         sent = failed = False
         shown = day["shown"].get(device.device_id, {})
         for parcel in parcels:
+            muted = ctx.options.muting.mutes_news(parcel.state)
+            remade = not muted and _remade(day, device.device_id, parcel, ctx)
             if not (
-                _key_news(day, device.device_id, parcel, shown)
+                remade
+                or _key_news(day, device.device_id, parcel, shown)
                 or _taken_back(day, device.device_id, parcel)
                 or self._due_again(device.device_id, parcel)
                 or _hold_changed(day, device.device_id, parcel)
             ):
                 continue
             tag = _news_tag(_tag_owner(day, device.device_id, parcel.id))
-            if ctx.options.muting.mutes_news(parcel.state):
+            if muted:
                 await self._async_hush(ctx, day, device, parcel, tag)
                 continue
             if await self._async_notify_key(
-                ctx, day, device, parcel, content_of(parcel), tag
+                ctx, day, device, parcel, content_of(parcel), tag, replace=remade
             ):
                 sent = True
             else:
@@ -4863,20 +5051,23 @@ class Notifier:
         ]
         entries, possibly, riding = _packages(self._host.data, board, ctx.today)
         for parcel in entries:
-            if (
-                (only is not None and parcel.state.status is not only)
-                or (among is not None and parcel.id not in among)
-                or not (
-                    _key_news(day, device.device_id, parcel, shown)
-                    or _taken_back(day, device.device_id, parcel)
-                    or self._due_again(device.device_id, parcel)
-                    or _hold_changed(day, device.device_id, parcel)
-                )
+            if (only is not None and parcel.state.status is not only) or (
+                among is not None and parcel.id not in among
+            ):
+                continue
+            muted = ctx.options.muting.mutes_news(parcel.state)
+            remade = not muted and _remade(day, device.device_id, parcel, ctx)
+            if not (
+                remade
+                or _key_news(day, device.device_id, parcel, shown)
+                or _taken_back(day, device.device_id, parcel)
+                or self._due_again(device.device_id, parcel)
+                or _hold_changed(day, device.device_id, parcel)
             ):
                 continue
             owner = _tag_owner(day, device.device_id, parcel.id)
             tag = _news_tag(owner) if iphone else _parcel_tag(owner)
-            if ctx.options.muting.mutes_news(parcel.state):
+            if muted:
                 await self._async_hush(ctx, day, device, parcel, tag)
                 continue
             content = _parcel_content(
@@ -4885,7 +5076,9 @@ class Notifier:
                 possibly.get(parcel.id, ()),
                 holds=_holds(riding.get(parcel.id, ())),
             )
-            await self._async_notify_key(ctx, day, device, parcel, content, tag)
+            await self._async_notify_key(
+                ctx, day, device, parcel, content, tag, replace=remade
+            )
         for item in pickups:
             entry = item.entry
             sent = day["notified"].get(device.device_id, {})
@@ -4919,6 +5112,7 @@ class Notifier:
                 return
         day = self._data["days"].get(shown.isoformat())
         board = set(day["board"]) if day is not None else set()
+        held: Mapping[str, Mapping[str, Any]] = day["held"] if day is not None else {}
         # Grouped as the page shows them to someone who sees no private parcel.
         shipments = shipment_groups(
             parcel for parcel in parcels.values() if not parcel.private
@@ -4927,9 +5121,16 @@ class Notifier:
             parcel
             for parcel in parcels.values()
             if parcel.state.status not in GONE
-            and (parcel.id in board or _shown_on(parcel.state, shown))
+            and (
+                (
+                    parcel.id in board
+                    and not _placed_away(held.get(parcel.id), parcel, shown)
+                )
+                or _shown_on(parcel.state, shown)
+            )
         ]
-        covered = boxes_of_day(self._host.data, pool, shown)
+        # Everyone sees it: a private order rides along with nothing (#46).
+        covered = boxes_of_day(self._host.data, shared(pool), shown)
         listed: list[tuple[str, ParcelState]] = []
         riders: list[tuple[ParcelState, list[ParcelState]]] = []
         private = 0
@@ -4940,6 +5141,8 @@ class Notifier:
                     riders.append((parcel.state, [parcels[box].state for box in boxes]))
             elif parcel.private:
                 private += 1
+            elif _own_line(parcel.state):
+                listed.append((_OWN_LINE + parcel.id, parcel.state))
             else:
                 listed.append((shipments.get(parcel.id, parcel.id), parcel.state))
         returns = list(_day_returns(self._host.data, shown).values())
@@ -4947,7 +5150,34 @@ class Notifier:
             self._dismiss_persistent()
             return
         message = _persistent_message(
-            listed, private, shown, ctx.today, ctx.options.path, riders, returns
+            listed,
+            private,
+            shown,
+            ctx.today,
+            ctx.options.path,
+            riders,
+            returns,
+            # The packages of a shipment share a line instead, until delivered.
+            tags={
+                (
+                    _OWN_LINE + parcel_id
+                    if _own_line(parcels[parcel_id].state)
+                    else parcel_id
+                ): tail
+                for parcel_id, tail in _twin_tags(
+                    (
+                        parcel
+                        for parcel in pool
+                        if not parcel.private
+                        and parcel.id not in covered
+                        and (parcel.id not in shipments or _own_line(parcel.state))
+                    ),
+                    lambda parcel: (
+                        tuple(_names(parcel.state)),
+                        _persistent_status(parcel.state, shown, ctx.today),
+                    ),
+                ).items()
+            },
         )
         fingerprint = hashlib.sha256(message.encode()).hexdigest()[:16]
         if fingerprint != self._persistent_fp:

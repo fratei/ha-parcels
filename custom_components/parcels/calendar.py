@@ -3,12 +3,16 @@
 Late parcels are the exception: the week card carries them into today, while
 the calendar keeps them on the days they were expected.
 
+An order riding along today with a carrier's package that may hold it (see
+:mod:`.riding`) has no event of its own: the package's says how many orders
+it may hold (#46).
+
 A customer return is an all-day event on its pickup day.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
@@ -22,7 +26,15 @@ from .const import CARRIER_NAMES, ParcelStatus
 from .customer_returns import linked_parcels, order_index
 from .engine import ParcelsEngine
 from .entity import ParcelsEntity
-from .models import Parcel, PickupRule, ReturnEntry, shown_items
+from .models import (
+    Parcel,
+    PickupRule,
+    ReturnEntry,
+    merchant_key,
+    order_label,
+    shown_items,
+)
+from .riding import day_rides, shared
 
 PARALLEL_UPDATES = 0
 
@@ -48,6 +60,31 @@ async def async_setup_entry(
     async_add_entities([ParcelsCalendar(engine)])
 
 
+def may_hold_line(
+    riders: Sequence[Parcel], *, items: bool = False, came: bool = False
+) -> str | None:
+    """Return what a package's event says of the orders riding along with it:
+    "May hold 3 Amazon orders", with ``items`` their names too, "May hold 2
+    orders: Cabo USB-C 2 m; Capa"; once the package ``came``, "May have
+    held" (#46 review 3). None when none does."""
+    if not riders:
+        return None
+    count = len(riders)
+    shops = {merchant_key(rider.state.merchant) for rider in riders}
+    shop = summary.parcel_name(riders[0], number=False) if len(shops) == 1 else None
+    words = [
+        "May have held" if came else "May hold",
+        str(count),
+        *([shop] if shop else []),
+    ]
+    line = " ".join([*words, "order" if count == 1 else "orders"])
+    if items and (
+        labels := [label for rider in riders if (label := order_label(rider))]
+    ):
+        line = f"{line}: {'; '.join(labels)}"
+    return line
+
+
 def parcel_event(
     parcel: Parcel,
     today: date,
@@ -55,6 +92,7 @@ def parcel_event(
     named: bool = False,
     items: bool = False,
     number: bool = True,
+    riders: Sequence[Parcel] = (),
 ) -> CalendarEvent | None:
     """Return the calendar event of a parcel, or None when it has no days.
 
@@ -62,7 +100,8 @@ def parcel_event(
     those who may see it. Its items are listed only with ``items``, its
     tracking number only with ``number``, and its PIN or pickup code never.
     A parcel archived as not for the home has none, as it isn't a delivery
-    of the home.
+    of the home. A package says how many ``riders`` it may hold (see
+    :func:`may_hold_line`).
     """
     if parcel.not_mine:
         return None
@@ -85,6 +124,10 @@ def parcel_event(
             lines.append(f"Tracking number: {state.tracking_number}")
         if items and (names := shown_items(parcel)):
             lines.append(f"Items: {', '.join(names)}")
+        if holds := may_hold_line(
+            riders, items=items, came=state.status is ParcelStatus.DELIVERED
+        ):
+            lines.append(holds)
         location = state.pickup_point or None
     if bounds := summary.window_bounds(parcel, place):
         start, end = bounds
@@ -162,6 +205,8 @@ class ParcelsCalendar(ParcelsEntity, CalendarEntity):
 
     Archived parcels and returns stay, so past weeks keep their deliveries,
     but not parcels archived as not for the home (see :func:`parcel_event`).
+    An order riding along today has no event of its own, worked out on what
+    everyone may see: a private one stays as it is (see :mod:`.riding`).
     """
 
     _attr_name = None
@@ -175,10 +220,19 @@ class ParcelsCalendar(ParcelsEntity, CalendarEntity):
     def _async_compute(self) -> None:
         today = summary.today()
         data = self.engine.data
+        rides = day_rides(data, shared(data.parcels.values()), today)
         events = [
             event
             for parcel in data.parcels.values()
-            if (event := parcel_event(parcel, today)) is not None
+            if not rides.rides(parcel.id)
+            and (
+                event := parcel_event(
+                    parcel,
+                    today,
+                    riders=[data.parcels[pid] for pid in rides.holds(parcel.id)],
+                )
+            )
+            is not None
         ]
         if data.returns:
             index = order_index(data)

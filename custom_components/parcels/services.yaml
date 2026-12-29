@@ -133,6 +133,13 @@ undo_merge:
       required: true
       selector:
         text:
+    by_hand:
+      selector:
+        boolean:
+    origins:
+      selector:
+        text:
+          multiple: true
 
 undo_delivery:
   fields:

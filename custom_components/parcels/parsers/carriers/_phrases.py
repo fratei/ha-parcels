@@ -4859,6 +4859,8 @@ PICKUP_NAME_LABELS: Final[tuple[str, ...]] = (
     "cacifo",
     "ponto pickup",
     "punto pickup",
+    "tienda pickup",
+    "loja pickup",
     "dpd pickup",
     "pickup parcelshop",
     "parcelshop",

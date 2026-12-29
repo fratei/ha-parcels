@@ -13,6 +13,9 @@ from unittest.mock import AsyncMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.auth.models import User
+from homeassistant.components.persistent_notification.helpers import (
+    _async_get_or_create_notifications,
+)
 from homeassistant.core import Context, HomeAssistant, ServiceResponse
 from homeassistant.exceptions import (
     HomeAssistantError,
@@ -37,14 +40,18 @@ from custom_components.parcels.const import (
     CONF_ITEM_NAMES,
     DOMAIN,
     EVENT_DELIVERED,
+    EVENT_ETA_CHANGED,
     EVENT_PARCEL_ADDED,
     EVENT_STATUS_CHANGED,
+    PERSISTENT_NOTIFICATION_ID,
     MailKind,
     ParcelStatus,
 )
 from custom_components.parcels.dedup import (
+    REASON_SAME_MERCHANT_DAY,
     REASON_SAME_MERCHANT_ETA,
     apply_contribution,
+    kept_apart_from,
     manual_origin_id,
     merge_parcels,
 )
@@ -1229,6 +1236,428 @@ async def test_merge(hass: HomeAssistant, engine: ParcelsEngine) -> None:
     assert len(engine.data.parcels[second].origins) == 2
 
 
+async def test_undo_a_merge_by_hand(hass: HomeAssistant, engine: ParcelsEngine) -> None:
+    """Undo takes out what each merge by hand put in, and keeps it apart (#49).
+
+    An e-mail that joined later with a merged parcel's number leaves with
+    it; the user's edits stay. Undo for an automatic merge has nothing to do.
+    """
+    first = await add(hass, CTT_NUMBER)
+    second = await add(hass, DHL_NUMBER, carrier="dhl")
+    third = await add(hass, LOOSE_NUMBER, carrier="gls")
+    await call(hass, "merge", {"parcel_ids": [first, second]})
+    await call(hass, "merge", {"parcel_ids": [first, third]})
+    await call(hass, "update", {"parcel_id": first, "merchant": "Worten"})
+    later = contribution(
+        "msg:dhl#0", carrier="dhl", number=DHL_NUMBER, time=dt_util.utcnow()
+    )
+    assert apply_contribution(engine.data, later, dt_util.utcnow()).parcel_id == first
+    engine.async_changed()
+    parcel = engine.data.parcels[first]
+    second_origins = sorted(
+        oid
+        for oid, origin in parcel.origins.items()
+        if origin.tracking_number == DHL_NUMBER
+    )
+    assert parcel_json(parcel, SYSTEM_VIEWER)["hand_merged"] == {
+        "at": dt_util.utcnow().isoformat(),
+        "parcels": 2,
+        "parts": [second_origins, [origin_with(parcel, LOOSE_NUMBER)]],
+    }
+
+    await refused(
+        hass, "undo_merge", {"parcel_id": first, "by_hand": False}, "nothing_to_undo"
+    )
+    await call(hass, "undo_merge", {"parcel_id": first})
+
+    assert parcel_json(parcel, SYSTEM_VIEWER)["hand_merged"] is None
+    assert set(parcel.origins) == {
+        origin_with(parcel, CTT_NUMBER),
+        manual_origin_id(first),
+    }
+    assert parcel.state.merchant == "Worten"
+    others = {
+        other.state.tracking_number: other
+        for other in engine.data.parcels.values()
+        if other.id != first
+    }
+    assert set(others) == {DHL_NUMBER, LOOSE_NUMBER}
+    assert "msg:dhl#0" in others[DHL_NUMBER].origins
+    for other in others.values():
+        assert kept_apart_from(engine.data, other.origins, parcel)
+    await refused(hass, "undo_merge", {"parcel_id": first}, "nothing_to_undo")
+
+
+async def test_undo_merge_chooses_the_automatic_one_first(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """Without ``by_hand``, Undo takes the automatic merge; then the hand's."""
+    parcel_id = await add(hass, LOOSE_NUMBER, carrier="dhl")
+    email = contribution("msg:gls#0", carrier="gls", number=LOOSE_NUMBER)
+    apply_contribution(engine.data, email, dt_util.utcnow())
+    other = await add(hass, CTT_NUMBER)
+    await call(hass, "merge", {"parcel_ids": [parcel_id, other]})
+    parcel = engine.data.parcels[parcel_id]
+    assert parcel.auto_merged is not None
+    assert parcel.hand_merged is not None
+
+    await call(hass, "undo_merge", {"parcel_id": parcel_id})
+    assert parcel.auto_merged is None
+    assert parcel.hand_merged is not None
+    assert origin_with(parcel, CTT_NUMBER)
+
+    await call(hass, "undo_merge", {"parcel_id": parcel_id, "by_hand": True})
+    assert parcel.hand_merged is None
+    assert len(engine.data.parcels) == 3
+
+
+async def test_undo_one_order_of_a_box(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """Undo of one order takes only it out of a box; the others stay to
+    check, and Undo then takes them out too (#51). The same for parcels
+    merged in by hand."""
+    now = dt_util.utcnow()
+    box = await add(hass, CTT_NUMBER)
+    orders = [
+        apply_contribution(
+            engine.data,
+            contribution(
+                f"msg:order{index}#0",
+                time=now - timedelta(days=1, hours=index),
+                merchant="Amazon",
+                orders=[f"405-000000{index}-000000{index}"],
+                label="amazon.es",
+            ),
+            now,
+        ).parcel_id
+        for index in (1, 2, 3)
+    ]
+    assert None not in orders
+    merge_parcels(engine.data, box, [pid for pid in orders if pid], now)
+    parcel = engine.data.parcels[box]
+    groups = tuple((f"msg:order{index}#0",) for index in (1, 2, 3))
+    parcel.auto_merged = AutoMerge(
+        groups[0][0],
+        now,
+        REASON_SAME_MERCHANT_DAY,
+        origins=(groups[1][0], groups[2][0]),
+        groups=groups,
+    )
+    assert parcel_json(parcel, SYSTEM_VIEWER)["auto_merged"]["parts"] == [
+        list(group) for group in groups
+    ]
+
+    await refused(
+        hass,
+        "undo_merge",
+        {"parcel_id": box, "origins": ["msg:other#0"]},
+        "unknown_origin",
+    )
+    await call(hass, "undo_merge", {"parcel_id": box, "origins": ["msg:order2#0"]})
+
+    assert "msg:order2#0" not in parcel.origins
+    assert parcel.auto_merged is not None
+    assert parcel.auto_merged.all_origins == {"msg:order1#0", "msg:order3#0"}
+    assert len(engine.data.parcels) == 2
+    await call(hass, "undo_merge", {"parcel_id": box})
+    assert parcel.auto_merged is None
+    assert len(engine.data.parcels) == 4
+
+    first, second = (
+        apply_contribution(engine.data, item, now).parcel_id
+        for item in (
+            contribution("msg:dhl#0", carrier="dhl", number=DHL_NUMBER, time=now),
+            contribution("msg:gls#0", carrier="gls", number=LOOSE_NUMBER, time=now),
+        )
+    )
+    await call(hass, "merge", {"parcel_ids": [box, first, second]})
+    await call(
+        hass,
+        "undo_merge",
+        {"parcel_id": box, "by_hand": True, "origins": ["msg:gls#0"]},
+    )
+    assert parcel.hand_merged is not None
+    assert parcel.hand_merged.groups == (("msg:dhl#0",),)
+    assert "msg:gls#0" not in parcel.origins
+
+
+async def test_a_merge_by_hand_is_not_news(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """A merge by hand and its Undo fire no events; news after it does (#49).
+
+    The parcel merged in is out for delivery today: the merged parcel takes
+    its status and day quietly, and gives them back quietly. The parcel
+    taken out has a new ID: that's a parcel added.
+    """
+    now = dt_util.utcnow()
+    today, tomorrow = date(2026, 11, 17), date(2026, 11, 18)
+    shop, carrier = (
+        apply_contribution(engine.data, item, now).parcel_id
+        for item in (
+            contribution(
+                "msg:shop#0",
+                carrier="ctt",
+                number=CTT_NUMBER,
+                time=now - timedelta(hours=2),
+                eta=Eta(start=tomorrow, end=tomorrow),
+            ),
+            contribution(
+                "msg:out#0",
+                kind=MailKind.OUT_FOR_DELIVERY,
+                carrier="dhl",
+                number=DHL_NUMBER,
+                time=now - timedelta(minutes=30),
+                eta=Eta(start=today, end=today),
+            ),
+        )
+    )
+    assert shop is not None
+    assert carrier is not None
+    engine.async_changed()
+    events = {
+        name: async_capture_events(hass, name)
+        for name in (
+            EVENT_PARCEL_ADDED,
+            EVENT_STATUS_CHANGED,
+            EVENT_ETA_CHANGED,
+            EVENT_DELIVERED,
+        )
+    }
+
+    await call(hass, "merge", {"parcel_ids": [shop, carrier]})
+    state = engine.data.parcels[shop].state
+    assert (state.status, state.eta) == (
+        ParcelStatus.OUT_FOR_DELIVERY,
+        Eta(start=today, end=today),
+    )
+    await call(hass, "undo_merge", {"parcel_id": shop})
+    await hass.async_block_till_done()
+    assert {name: len(fired) for name, fired in events.items()} == {
+        EVENT_PARCEL_ADDED: 1,
+        EVENT_STATUS_CHANGED: 0,
+        EVENT_ETA_CHANGED: 0,
+        EVENT_DELIVERED: 0,
+    }
+    (back,) = (pid for pid in engine.data.parcels if pid not in (shop, carrier))
+    assert events[EVENT_PARCEL_ADDED][0].data["parcel_id"] == back
+
+    await call(hass, "merge", {"parcel_ids": [shop, back]})
+    delivered = contribution(
+        "msg:delivered#0",
+        kind=MailKind.DELIVERED,
+        carrier="dhl",
+        number=DHL_NUMBER,
+        time=dt_util.utcnow(),
+    )
+    assert (
+        apply_contribution(engine.data, delivered, dt_util.utcnow()).parcel_id == shop
+    )
+    engine.async_changed()
+    await hass.async_block_till_done()
+    assert [event.data["parcel_id"] for event in events[EVENT_STATUS_CHANGED]] == [shop]
+    assert [event.data["parcel_id"] for event in events[EVENT_DELIVERED]] == [shop]
+
+
+async def test_splitting_what_a_merge_by_hand_brought_is_not_news(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """Split of exactly what a merge by hand brought is that merge's Undo:
+    it fires only the parcel added for what leaves, and the merge record is
+    gone (#49 review 5)."""
+    now = dt_util.utcnow()
+    today, tomorrow = date(2026, 11, 17), date(2026, 11, 18)
+    shop, carrier = (
+        apply_contribution(engine.data, item, now).parcel_id
+        for item in (
+            contribution(
+                "msg:shop#0",
+                carrier="ctt",
+                number=CTT_NUMBER,
+                time=now - timedelta(hours=2),
+                eta=Eta(start=tomorrow, end=tomorrow),
+            ),
+            contribution(
+                "msg:out#0",
+                kind=MailKind.OUT_FOR_DELIVERY,
+                carrier="dhl",
+                number=DHL_NUMBER,
+                time=now - timedelta(minutes=30),
+                eta=Eta(start=today, end=today),
+            ),
+        )
+    )
+    assert shop is not None
+    assert carrier is not None
+    engine.async_changed()
+    await call(hass, "merge", {"parcel_ids": [shop, carrier]})
+    await hass.async_block_till_done()
+    events = {
+        name: async_capture_events(hass, name)
+        for name in (EVENT_PARCEL_ADDED, EVENT_STATUS_CHANGED, EVENT_ETA_CHANGED)
+    }
+
+    await call(hass, "split", {"parcel_id": shop, "origins": ["msg:out#0"]})
+    await hass.async_block_till_done()
+
+    assert {name: len(fired) for name, fired in events.items()} == {
+        EVENT_PARCEL_ADDED: 1,
+        EVENT_STATUS_CHANGED: 0,
+        EVENT_ETA_CHANGED: 0,
+    }
+    assert engine.data.parcels[shop].hand_merged is None
+    assert engine.data.parcels[shop].state.status is ParcelStatus.SHIPPED
+
+
+async def test_an_order_an_undo_gives_back_takes_its_first_date_quietly(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """An order taken out of a box by Undo of a merge by hand may come back
+    without a date for a moment: its first date isn't news, as a new
+    parcel's isn't, but its next change is (#49 review). An order that was
+    never merged still tells its first date."""
+    now = dt_util.utcnow()
+    today, tomorrow = date(2026, 11, 17), date(2026, 11, 18)
+    later = tomorrow + timedelta(days=1)
+    box, order, other = (
+        apply_contribution(engine.data, item, now).parcel_id
+        for item in (
+            contribution(
+                "msg:out#0",
+                kind=MailKind.OUT_FOR_DELIVERY,
+                carrier="dhl",
+                number=DHL_NUMBER,
+                time=now - timedelta(minutes=30),
+                eta=Eta(start=today, end=today),
+            ),
+            contribution(
+                "msg:order#0",
+                kind=MailKind.ORDER,
+                merchant="Loja Exemplo",
+                orders=("A-1001",),
+                time=now - timedelta(hours=1),
+            ),
+            contribution(
+                "msg:other#0",
+                kind=MailKind.ORDER,
+                merchant="Loja Exemplo",
+                orders=("A-1002",),
+                time=now - timedelta(hours=1),
+            ),
+        )
+    )
+    assert box is not None
+    assert order is not None
+    assert other is not None
+    engine.async_changed()
+    await hass.async_block_till_done()
+    fired = async_capture_events(hass, EVENT_ETA_CHANGED)
+
+    await call(hass, "merge", {"parcel_ids": [box, order]})
+    await call(hass, "undo_merge", {"parcel_id": box, "by_hand": True})
+    await hass.async_block_till_done()
+    (back,) = (pid for pid in engine.data.parcels if pid not in (box, other))
+    assert engine.data.parcels[back].state.eta is None
+
+    def dated(origin_id: str, number: str, day: date, minutes_ago: int) -> None:
+        item = contribution(
+            origin_id,
+            merchant="Loja Exemplo",
+            orders=(number,),
+            time=dt_util.utcnow() - timedelta(minutes=minutes_ago),
+            eta=Eta(start=day, end=day),
+        )
+        apply_contribution(engine.data, item, dt_util.utcnow())
+
+    dated("msg:dated#0", "A-1001", tomorrow, 20)
+    dated("msg:other2#0", "A-1002", tomorrow, 20)
+    engine.async_changed()
+    await hass.async_block_till_done()
+    assert [event.data["parcel_id"] for event in fired] == [other]
+
+    dated("msg:moved#0", "A-1001", later, 10)
+    engine.async_changed()
+    await hass.async_block_till_done()
+    assert [event.data["parcel_id"] for event in fired] == [other, back]
+
+
+async def test_a_merge_by_hand_moves_no_parcel_in_the_daily_notification(
+    hass: HomeAssistant, engine: ParcelsEngine, freezer: FrozenDateTimeFactory
+) -> None:
+    """Merged with tomorrow's parcel, today's leaves the day: no "Moved to" (#49).
+
+    A delay that a carrier's e-mail tells is still told as one.
+    """
+    now = dt_util.utcnow()
+    today, tomorrow = date(2026, 11, 17), date(2026, 11, 18)
+
+    async def settle() -> str | None:
+        freezer.tick(timedelta(seconds=15))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        notification = _async_get_or_create_notifications(hass).get(
+            PERSISTENT_NOTIFICATION_ID
+        )
+        return notification["message"] if notification is not None else None
+
+    shop, carrier, delayed = (
+        apply_contribution(engine.data, item, now).parcel_id
+        for item in (
+            contribution(
+                "msg:shop#0",
+                carrier="ctt",
+                number=CTT_NUMBER,
+                merchant="Loja Exemplo",
+                time=now - timedelta(hours=2),
+                eta=Eta(start=today, end=today),
+            ),
+            contribution(
+                "msg:dpd#0",
+                carrier="dpd",
+                number="09981122334455",
+                merchant="Loja Exemplo",
+                time=now - timedelta(hours=1),
+                eta=Eta(start=tomorrow, end=tomorrow),
+            ),
+            contribution(
+                "msg:zara#0",
+                carrier="dhl",
+                number=DHL_NUMBER,
+                merchant="Zara",
+                time=now - timedelta(hours=2),
+                eta=Eta(start=today, end=today),
+            ),
+        )
+    )
+    engine.async_changed()
+    message = await settle()
+    assert message is not None
+    assert "Loja Exemplo" in message
+    assert "Zara" in message
+
+    await call(hass, "merge", {"parcel_ids": [shop, carrier]})
+    assert engine.data.parcels[shop].state.eta == Eta(start=tomorrow, end=tomorrow)
+    message = await settle()
+    assert message is not None
+    assert "Loja Exemplo" not in message
+    assert "Moved to" not in message
+
+    late = contribution(
+        "msg:zara#1",
+        carrier="dhl",
+        number=DHL_NUMBER,
+        time=dt_util.utcnow(),
+        eta=Eta(start=tomorrow, end=tomorrow),
+    )
+    assert apply_contribution(engine.data, late, dt_util.utcnow()).parcel_id == delayed
+    engine.async_changed()
+    message = await settle()
+    assert message is not None
+    assert "Zara" in message
+    assert "Moved to tomorrow" in message
+
+
 async def test_split(hass: HomeAssistant, engine: ParcelsEngine) -> None:
     """An origin can move to a new parcel when something stays behind."""
     parcel_id = await add(hass, CTT_NUMBER)
@@ -1600,6 +2029,26 @@ async def test_reprocess_keeps_the_rest_of_the_parcel(
     assert again.private
     assert again.auto_merged == flag
     assert not viewer_for(hass, sam).can_see(again)
+
+
+async def test_reprocess_keeps_a_merge_by_hand(
+    hass: HomeAssistant, mail: Mail, hass_admin_user: MockUser
+) -> None:
+    """An e-mail merged in by hand and read again can still be taken out (#49)."""
+    engine, _ = mail
+    (parcel,) = engine.data.parcels.values()
+    (origin_id,) = parcel.origins
+    other = await add(hass, DHL_NUMBER, carrier="dhl")
+    await call(hass, "merge", {"parcel_ids": [other, parcel.id]})
+
+    await call(hass, "reprocess", {"parcel_id": other}, user=hass_admin_user)
+
+    merged = engine.data.parcels[other]
+    assert merged.hand_merged is not None
+    assert merged.hand_merged.groups == ((origin_id,),)
+    await call(hass, "undo_merge", {"parcel_id": other})
+    assert origin_id not in merged.origins
+    assert len(engine.data.parcels) == 2
 
 
 async def test_reprocess_keeps_the_edits(

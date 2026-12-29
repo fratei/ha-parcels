@@ -16,6 +16,7 @@ import type { LocaleOptions } from "./format.ts";
 import { boxParcel } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
 import type { Placement } from "./placement.ts";
+import { liftsBox, mayHoldLine, ridersState } from "./riders.ts";
 import { RETURN_COLOR, RETURN_ICON, describeReturn, isReturnDone, returnStateLine, returnTitle } from "./returns.ts";
 import { shownStatus, statusColor, statusIcon } from "./status.ts";
 import { STRINGS, fmt } from "./strings.ts";
@@ -37,6 +38,10 @@ export interface ChipOptions {
   members?: readonly Parcel[];
   /** "Possibly: …", shown instead of "Items not known yet" when a suggestion names candidates. */
   possibly?: string | null;
+  /** The orders riding along that the box may hold (#46). */
+  riders?: readonly Parcel[];
+  /** What tells it from another row that reads the same, "Order …54321" (#49; see twins.ts). */
+  tag?: string | null;
   /** An Undo or Keep for this parcel (or a package in its box) is running. */
   busy?: boolean;
   /** Extra inline styles, e.g. the position in the week grid. */
@@ -54,10 +59,12 @@ export interface ChipOptions {
 
 /**
  * Selector of the main button of the chip showing a parcel, alone or in a
- * shipment's box (the first one when it shows on several days).
+ * shipment's box (the first one when it shows on several days), or riding
+ * along in a box's row (#46).
  */
 export function chipSelector(parcelId: string): string {
-  return `.chip[data-parcels~="${CSS.escape(parcelId)}"] button.chip-main`;
+  const id = CSS.escape(parcelId);
+  return `.chip[data-parcels~="${id}"] button.chip-main, .chip[data-riders~="${id}"] button.chip-main`;
 }
 
 interface NoteText {
@@ -189,6 +196,55 @@ function renderAwaitingNote(parcel: Parcel, subject: NoteSubject, options: ChipO
 /** Keeps an empty line's height, so every chip has three lines. */
 const BLANK = "\u00a0";
 
+/** A box's orders, whose "+N" of the others stays when the line is cut (#48). */
+function renderOrders(text: string): TemplateResult | null {
+  const split = splitOrdersName(text);
+  if (!split) {
+    return null;
+  }
+  return html`<span class="chip-items orders"
+    ><span class="chip-orders">${split[0]}</span><span class="chip-more">${split[1]}</span></span
+  >`;
+}
+
+/**
+ * The items line; with a tag, as of another row that reads the same, the
+ * items take the ellipsis and the tag stays (#49).
+ */
+function renderItems(
+  text: string,
+  classes: { unknown: boolean; possibly: boolean },
+  tag: string | null,
+): TemplateResult {
+  if (!tag) {
+    return html`<span class=${classMap({ "chip-items": true, ...classes })}>${text}</span>`;
+  }
+  return html`<span class=${classMap({ "chip-items": true, orders: true, ...classes })}
+    ><span class="chip-orders">${text}</span><span class="chip-more" data-tag>· ${tag}</span></span
+  >`;
+}
+
+/** A hold line's head this long takes a wider column to show names too. */
+const LONG_HOLD = 24;
+
+/**
+ * What a box may hold (#46): the names take the ellipsis and the "+N"
+ * stays; in a narrow column only how many, "May hold 7 orders". Once the
+ * box came, orders not confirmed read muted, never as delivered.
+ */
+function renderHold(full: string, short: string, unconfirmed: boolean): TemplateResult {
+  const split = splitOrdersName(full);
+  return html`<span
+    class=${classMap({ "chip-hold": true, unconfirmed, long: short.length > LONG_HOLD })}
+    data-may-hold
+    ><span class="may-full"
+      >${split
+        ? html`<span class="chip-orders">${split[0]}</span><span class="chip-more">${split[1]}</span>`
+        : html`<span class="chip-orders">${full}</span>`}</span
+    ><span class="may-short">${short}</span></span
+  >`;
+}
+
 /**
  * A parcel coloured by its status, on three lines: the seller; the carrier,
  * window and PIN; the items. Above them, why it needs attention, when it
@@ -196,7 +252,10 @@ const BLANK = "\u00a0";
  * when only the details hold a PIN and the auto-merge and inferred-delivery
  * notes, and the note of a package the shop shipped without a tracking
  * number. Packages of one shipment show as one
- * box with their count and a note per package. Tapping it opens the details
+ * box with their count and a note per package. A box that may hold orders
+ * riding along says so, "May hold 3 orders: Cabo; Capa; +1", instead of
+ * items it doesn't know, else under them (#46), with ", out for delivery"
+ * while one of them is and the box isn't yet. Tapping it opens the details
  * (of the box's first package); restricted parcels (another user's private
  * ones) aren't interactive.
  */
@@ -205,13 +264,22 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
   const placement = options.placement ?? null;
   const members = options.members && options.members.length > 1 ? options.members : [first];
   const inBox = members.length > 1;
-  const parcel = boxParcel(first, members);
+  const box = boxParcel(first, members);
+  const riders = box.restricted ? [] : (options.riders ?? []);
+  const { state } = ridersState(box, riders);
+  // One status for a box on every card (#46 review 3).
+  const parcel: Parcel = liftsBox(box, riders) ? { ...box, status: "out_for_delivery" } : box;
   const title = parcelTitle(parcel);
   const pin = chipPin(parcel);
   const items = itemsSummary(parcel);
-  const possibly = items === null && !parcel.restricted ? (options.possibly ?? null) : null;
+  const tag = parcel.restricted ? null : (options.tag ?? null);
+  // Under what the box carries, the others it may hold are "more".
+  const hold = { box, more: items !== null };
+  const holds = mayHoldLine(riders, hold);
+  const possibly =
+    items === null && holds === null && !parcel.restricted ? (options.possibly ?? null) : null;
   // A box's "+N" other orders stays when its line is cut (#48).
-  const orders = items !== null && parcel.carried_orders > 1 ? splitOrdersName(items) : null;
+  const orders = items !== null && parcel.carried_orders > 1 ? renderOrders(items) : null;
   const description = describeParcel(parcel, {
     locale,
     placement,
@@ -219,7 +287,16 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
     continuesBefore: options.continuesBefore,
     continuesAfter: options.continuesAfter,
     possibly,
+    mayHold: mayHoldLine(riders, { ...hold, spoken: true }),
+    tag,
   });
+  const mayHold = holds
+    ? renderHold(
+        holds,
+        mayHoldLine(riders, { ...hold, short: true }) ?? holds,
+        state === "unconfirmed",
+      )
+    : null;
   const meta = chipMeta(parcel, {
     locale,
     placement,
@@ -255,18 +332,18 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
         <span class="chip-meta">${meta || BLANK}</span>
         ${pin ? html`<span class="chip-pin">${pin}</span>` : nothing}
       </span>
-      ${orders
-        ? html`<span class="chip-items orders"
-            ><span class="chip-orders">${orders[0]}</span><span class="chip-more">${orders[1]}</span></span
-          >`
-        : html`<span
-            class=${classMap({
-              "chip-items": true,
+      ${orders ??
+      (items === null && mayHold
+        ? mayHold
+        : renderItems(
+            items ?? possibly ?? (parcel.restricted ? BLANK : STRINGS.itemsNotKnown),
+            {
               unknown: items === null && possibly === null && !parcel.restricted,
               possibly: possibly !== null,
-            })}
-            >${items ?? possibly ?? (parcel.restricted ? BLANK : STRINGS.itemsNotKnown)}</span
-          >`}
+            },
+            tag,
+          ))}
+      ${items !== null && mayHold ? mayHold : nothing}
     </span>
     ${(parcel.ai || parcel.ai_filled) && !parcel.restricted
       ? html`<span class="badge ai">${STRINGS.aiBadge}</span>`
@@ -293,6 +370,7 @@ export function renderChip(first: Parcel, options: ChipOptions): TemplateResult 
     style=${styleMap(style)}
     data-parcel-id=${parcel.id}
     data-parcels=${members.map((member) => member.id).join(" ")}
+    data-riders=${riders.length ? riders.map((rider) => rider.id).join(" ") : nothing}
   >
     <button
       type="button"

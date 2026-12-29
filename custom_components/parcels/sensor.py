@@ -6,6 +6,13 @@ None of them shows item names, PINs or estimates (see :mod:`.estimates`). The
 next delivery and the pickup deadline leave private parcels out; the other
 lists show them without what they are. The cards' lists leave them out, and
 show item names only with the option that shows them on the lock screen.
+
+The counts count deliveries: an order that rides along today with a
+carrier's package that may hold it counts with that package, which says how
+many orders it may hold (see :mod:`.riding`). It isn't arriving today once
+its package came, but it stays in transit, as its own status says, so that
+no order is in no count. Worked out on what everyone may see: a private
+parcel counts on its own.
 """
 
 from __future__ import annotations
@@ -35,33 +42,86 @@ from .const import (
     CONF_ITEM_NAMES,
     ENTRY_TYPE_MAILBOX,
     SIGNAL_AI_UPDATED,
+    ParcelStatus,
 )
 from .coordinator import MailboxCoordinator
 from .customer_returns import linked_parcels, order_index
 from .engine import MailboxRuntime, ParcelsEngine
 from .entity import ParcelsEntity, mailbox_device_info
 from .models import Parcel, ReturnEntry, time_to_str
+from .riding import NO_RIDES, Rides, day_rides, shared
 
 PARALLEL_UPDATES = 0
 
 
+@dataclass(frozen=True, slots=True)
+class Counted:
+    """The deliveries a sensor counts, the orders riding along today, and
+    those of them out for delivery."""
+
+    parcels: list[Parcel]
+    rides: Rides = NO_RIDES
+    out: frozenset[str] = frozenset()
+    came: frozenset[str] = frozenset()
+
+
 @dataclass(frozen=True, kw_only=True)
 class ParcelCountDescription(SensorEntityDescription):
-    """A sensor that counts the parcels matching a rule."""
+    """A sensor that counts the deliveries matching a rule."""
 
-    parcels: Callable[[ParcelsEngine], list[Parcel]]
+    parcels: Callable[[ParcelsEngine], Counted]
 
 
-def _today_rule(rule: Callable[..., bool]) -> Callable[[ParcelsEngine], list[Parcel]]:
-    def parcels(engine: ParcelsEngine) -> list[Parcel]:
-        return summary.count(engine.visible_parcels(), rule, summary.today())
+def _deliveries(
+    engine: ParcelsEngine,
+    rule: Callable[..., bool],
+    *args: Any,
+    with_package: bool = False,
+) -> Counted:
+    """Return the parcels matching a rule, but the orders riding along today.
+
+    With ``with_package``, an order folds only into a package the rule
+    matches too: one still on its way after its package came counts in
+    transit, as its own status says, so that no order is in no count.
+    """
+    visible = engine.visible_parcels()
+    rides = day_rides(engine.data, shared(visible), summary.today())
+    parcels = engine.data.parcels
+    matched = summary.count(visible, rule, *args)
+    ids = {parcel.id for parcel in matched}
+    return Counted(
+        [
+            parcel
+            for parcel in matched
+            if not (
+                (packages := rides.with_(parcel.id))
+                and (not with_package or any(pid in ids for pid in packages))
+            )
+        ],
+        rides,
+        frozenset(
+            order_id
+            for order_id in rides.packages
+            if parcels[order_id].state.status is ParcelStatus.OUT_FOR_DELIVERY
+        ),
+        frozenset(
+            order_id
+            for order_id in rides.packages
+            if parcels[order_id].state.status is ParcelStatus.DELIVERED
+        ),
+    )
+
+
+def _today_rule(rule: Callable[..., bool]) -> Callable[[ParcelsEngine], Counted]:
+    def parcels(engine: ParcelsEngine) -> Counted:
+        return _deliveries(engine, rule, summary.today())
 
     return parcels
 
 
-def _rule(rule: Callable[..., bool]) -> Callable[[ParcelsEngine], list[Parcel]]:
-    def parcels(engine: ParcelsEngine) -> list[Parcel]:
-        return summary.count(engine.visible_parcels(), rule)
+def _rule(rule: Callable[..., bool]) -> Callable[[ParcelsEngine], Counted]:
+    def parcels(engine: ParcelsEngine) -> Counted:
+        return _deliveries(engine, rule, with_package=True)
 
     return parcels
 
@@ -131,8 +191,23 @@ async def async_setup_entry(
     )
 
 
+def _holds(parcel: Parcel, riders: tuple[str, ...], counted: Counted) -> dict[str, int]:
+    """Return how many orders riding along a package may hold, how many of
+    them are out for delivery, and, once it came, how many didn't say they
+    came: in doubt, they aren't delivered (#46)."""
+    came = parcel.state.status is ParcelStatus.DELIVERED
+    return {
+        "may_hold_orders": len(riders),
+        "may_hold_out_for_delivery": sum(rider in counted.out for rider in riders),
+        "may_hold_not_confirmed": sum(rider not in counted.came for rider in riders)
+        if came
+        else 0,
+    }
+
+
 class ParcelCountSensor(ParcelsEntity, SensorEntity):
-    """How many parcels match a rule; the parcels are in an attribute."""
+    """How many deliveries match a rule; the parcels are in an attribute, each
+    with how many orders riding along today it may hold (see :func:`_holds`)."""
 
     entity_description: ParcelCountDescription
     _unrecorded_attributes = frozenset({"parcels"})
@@ -143,11 +218,11 @@ class ParcelCountSensor(ParcelsEntity, SensorEntity):
         """Initialise the sensor."""
         super().__init__(engine, description.key)
         self.entity_description = description
-        self._parcels: list[Parcel] = []
+        self._counted = Counted([])
 
     @callback
     def _async_compute(self) -> None:
-        self._parcels = self.entity_description.parcels(self.engine)
+        self._counted = self.entity_description.parcels(self.engine)
 
     async def async_added_to_hass(self) -> None:
         """Count the parcels before the first state is written."""
@@ -161,13 +236,22 @@ class ParcelCountSensor(ParcelsEntity, SensorEntity):
 
     @property
     def native_value(self) -> int:
-        """Return the number of parcels."""
-        return len(self._parcels)
+        """Return the number of deliveries."""
+        return len(self._counted.parcels)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the parcels, without item names."""
-        return {"parcels": [summary.parcel_attributes(p) for p in self._parcels]}
+        counted = self._counted
+        return {
+            "parcels": [
+                {
+                    **summary.parcel_attributes(parcel),
+                    **_holds(parcel, counted.rides.holds(parcel.id), counted),
+                }
+                for parcel in counted.parcels
+            ]
+        }
 
 
 class _ComputedSensor(ParcelsEntity, SensorEntity):

@@ -210,15 +210,68 @@ def test_packages_with_news_of_their_own_stay(kind: MailKind) -> None:
     assert data.parcels[parcel_id].state.status is KIND_TO_STATUS[kind]
 
 
-def test_news_from_the_minute_of_the_delivery() -> None:
-    """News from the very time another package was delivered isn't later."""
+@pytest.mark.parametrize(
+    ("kind", "when"),
+    [
+        (MailKind.OUT_FOR_DELIVERY, DELIVERED_AT),
+        (MailKind.OUT_FOR_DELIVERY, at(days=2, hours=-1)),
+    ],
+    ids=["same-minute", "that-morning"],
+)
+def test_a_package_out_that_day_stays_until_its_days_are_over(
+    kind: MailKind, when: datetime
+) -> None:
+    """A package out for delivery the day another came isn't closed by it
+    before the day after its last expected day has ended: its carrier
+    tells about it (#46 review 3). News from the very time of the other's
+    delivery isn't later news, so it's closed then."""
     data = ParcelsData()
     _box(data, FIRST)
     other = _box(data, OTHERS[0])
-    _news(data, OTHERS[0], MailKind.OUT_FOR_DELIVERY, DELIVERED_AT)
+    _news(data, OTHERS[0], kind, when)
     _news(data, FIRST, MailKind.DELIVERED)
 
-    assert infer_shipment_deliveries(data, NOW) == {other}
+    assert infer_shipment_deliveries(data, NOW) == set()
+    # Wednesday 4 was its last day; Thursday 5 ends the next.
+    assert infer_shipment_deliveries(data, at(days=3, hours=14)) == set()
+    assert infer_shipment_deliveries(data, at(days=4, hours=-8)) == {other}
+
+
+def test_a_package_with_news_of_its_own_stays() -> None:
+    """A scan of the package's own tracking, that day or the day before, or
+    its carrier's e-mail that it's in transit keeps it on its way until the
+    day after its last expected day has ended: its carrier tells about it
+    (#46 review 5). A label made isn't news."""
+    data = ParcelsData()
+    _box(data, FIRST)
+    scanned, earlier, labelled = (_box(data, number) for number in OTHERS)
+    for parcel_id, day, label in (
+        (scanned, 2, "In transit"),
+        (earlier, 1, "In transit, Madrid"),
+        (labelled, 1, "Shipper created a label"),
+    ):
+        parcel = data.parcels[parcel_id]
+        parcel.events.append(
+            ParcelEvent(
+                time=at(days=day, hours=-2),
+                source=Source.PARCELAPP,
+                status=ParcelStatus.IN_TRANSIT,
+                label=label,
+            )
+        )
+        parcel.touch(at(days=day, hours=-2))
+    mailed = _box(data, LINK)
+    _news(data, LINK, MailKind.IN_TRANSIT, at(days=2, hours=-3))
+    _news(data, FIRST, MailKind.DELIVERED)
+
+    assert infer_shipment_deliveries(data, NOW) == {labelled}
+    # Wednesday 4 was their last day; Thursday 5 ends the next.
+    assert infer_shipment_deliveries(data, at(days=3, hours=14)) == set()
+    assert infer_shipment_deliveries(data, at(days=4, hours=-8)) == {
+        scanned,
+        earlier,
+        mailed,
+    }
 
 
 def test_the_first_delivery_closes_the_others() -> None:
@@ -503,7 +556,7 @@ async def test_automations_hear_only_of_reported_deliveries(
     data = engine.data
     first = _box(data, FIRST)
     undone, confirmed = (_box(data, number) for number in OTHERS[:2])
-    _news(data, OTHERS[0], MailKind.IN_TRANSIT, at(days=2, hours=1))
+    _news(data, OTHERS[0], MailKind.SHIPPED, at(days=2, hours=1))
     engine.async_changed()
     fired = [
         async_capture_events(hass, event)
@@ -559,14 +612,33 @@ async def test_a_new_package_inferred_at_once(
 async def test_news_an_inference_hid_comes_with_its_undo(
     hass: HomeAssistant, engine: ParcelsEngine
 ) -> None:
-    """News read with the shipment's delivery fires if that's taken back."""
+    """News read with the shipment's delivery fires if that's taken back.
+
+    The carrier's e-mail that an ordered package shipped: news beyond that
+    would keep it on its way (#46 review 5).
+    """
     data = engine.data
     first = _box(data, FIRST)
-    other = _box(data, OTHERS[0])
+    other = apply_contribution(
+        data,
+        contribution(
+            f"msg:{OTHERS[0]}#0",
+            kind=MailKind.ORDER,
+            time=SENT,
+            carrier="gls",
+            number=OTHERS[0],
+            merchant=SHOP_NAME,
+            eta=DUE,
+            label=SHOP,
+        ),
+        SENT,
+    ).parcel_id
+    assert other is not None
     engine.async_changed()
+    assert data.parcels[other].state.status is ParcelStatus.ORDERED
     fired = async_capture_events(hass, EVENT_STATUS_CHANGED)
 
-    _news(data, OTHERS[0], MailKind.OUT_FOR_DELIVERY, at(days=2, hours=2))
+    _news(data, OTHERS[0], MailKind.SHIPPED, at(days=2, hours=2))
     _news(data, FIRST, MailKind.DELIVERED)
     engine.async_changed()
     assert data.parcels[other].state.inferred
@@ -577,7 +649,7 @@ async def test_news_an_inference_hid_comes_with_its_undo(
     assert [
         (event.data["parcel_id"], event.data["status"], event.data["previous_status"])
         for event in fired
-    ] == [(first, "delivered", "shipped"), (other, "out_for_delivery", "shipped")]
+    ] == [(first, "delivered", "shipped"), (other, "shipped", "ordered")]
 
 
 @pytest.mark.parametrize(

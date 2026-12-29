@@ -50,6 +50,7 @@ interface DetailsHost {
   _undoDelivery(): void;
   _unarchive(): void;
   _undoMerge(): void;
+  _undoHandMerge(): void;
   _keepMerge(): void;
   _keepInferred(): void;
   _addNumber(): void;
@@ -60,6 +61,8 @@ interface DetailsHost {
   _mergeTarget: string;
   _mergeAsk: boolean;
   _mergeAskedAt: number;
+  _hadFocus: boolean;
+  updated(changed: Map<string, unknown>): void;
 }
 
 const MARKED = makeParcel({
@@ -287,6 +290,7 @@ describe("an automatic merge", () => {
       origin: "o2",
       at: "2030-03-04T10:42:00+00:00",
       reason: "same_order",
+      parts: [],
     },
   });
 
@@ -315,6 +319,7 @@ describe("an automatic merge", () => {
         origin: "o2",
         at: "2030-03-04T10:42:00+00:00",
         reason: "",
+        parts: [],
       },
     };
     assert.match(
@@ -350,16 +355,16 @@ describe("an automatic merge", () => {
     assert.doesNotMatch(renderText(host._renderStatus()), /Merge undone/);
     await flush();
     assert.deepEqual(calls, [
-      ["parcels", "undo_merge", { parcel_id: "p2" }, undefined, false],
+      ["parcels", "undo_merge", { parcel_id: "p2", by_hand: false }, undefined, false],
     ]);
     assert.match(
       renderText(host._renderStatus()),
-      /role="status"> <div class="alert" data-origin-notice>.*Merge undone\./,
+      /role="status"> <div class="alert" data-origin-notice tabindex="-1">.*Merge undone\./,
     );
   });
 
   for (const [first, call] of [
-    ["Undo", ["parcels", "undo_merge", { parcel_id: "p2" }, undefined, false]],
+    ["Undo", ["parcels", "undo_merge", { parcel_id: "p2", by_hand: false }, undefined, false]],
     [
       "Keep",
       [
@@ -405,6 +410,7 @@ describe("an automatic merge", () => {
           origin: "o3",
           at: "2030-03-05T09:00:00+00:00",
           reason: "relay",
+          parts: [],
         },
       };
       host.snapshot = { ...(host.snapshot as Snapshot), parcels: [later] };
@@ -414,6 +420,36 @@ describe("an automatic merge", () => {
       );
     });
   }
+
+  test("once undone, focus goes to the Undo of merges by hand, else the message (#49 review 5)", async () => {
+    for (const [gone, expected] of [
+      [[], "dialog [data-undo-hand-merge]"],
+      [["data-undo-hand-merge"], "dialog [data-origin-notice]"],
+    ] as const) {
+      const host = dialog(merged);
+      host.hass = { callService: async () => undefined };
+      host._open = true;
+      const focused = watchFocus(host, gone);
+      host._undoMerge();
+      await flush();
+      assert.deepEqual(focused, [expected]);
+    }
+  });
+
+  test("once its Undo is in, an update that takes away what has focus sends it on, not to ✕ (#49 review 5)", async () => {
+    const host = dialog(merged);
+    host.hass = { callService: async () => undefined };
+    host._open = true;
+    const focused = watchFocus(host);
+    host._undoMerge();
+    await flush();
+    assert.deepEqual(focused, ["dialog [data-undo-hand-merge]"]);
+    // A second tap focused this Undo again, and the update took it away.
+    Object.defineProperty(host, "shadowRoot", { value: { activeElement: null } });
+    host._hadFocus = true;
+    host.updated(new Map());
+    assert.deepEqual(focused, ["dialog [data-undo-hand-merge]", "dialog [data-undo-hand-merge]"]);
+  });
 
   test("says nothing when its Undo fails", async () => {
     const host = dialog(merged);
@@ -430,6 +466,229 @@ describe("an automatic merge", () => {
       renderText(host._renderView(merged)),
       /aria-label="Undo the automatic merge of Example Shop" aria-disabled="false"/,
     );
+  });
+});
+
+describe("a merge by hand", () => {
+  const merged = makeParcel({
+    id: "p2",
+    merchant: "Example Shop",
+    status: "in_transit",
+    hand_merged: { at: "2030-03-04T10:42:00+00:00", parcels: 2, parts: [["o2"], ["o3"]] },
+  });
+
+  test("says what was merged in, and Undo takes it apart (#49)", async () => {
+    const host = dialog(merged);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    const view = host._renderView(merged);
+    assert.match(renderText(view), /You merged 2 parcels into this one\./);
+    assert.doesNotMatch(renderText(view), /Merged automatically/);
+    const undo = listener(view, "Undo: take 2 parcels out of Example Shop");
+    assert.equal(undo, host._undoHandMerge);
+    (undo as () => void).call(host);
+    await flush();
+    host._undoHandMerge();
+    await flush();
+    assert.deepEqual(calls, [
+      ["parcels", "undo_merge", { parcel_id: "p2", by_hand: true }, undefined, false],
+    ]);
+    assert.match(renderText(host._renderStatus()), /Merge undone\./);
+    assert.match(
+      renderText(host._renderView(merged)),
+      /aria-label="Undo: take 2 parcels out of Example Shop" aria-disabled="true"/,
+    );
+    const one = {
+      ...merged,
+      hand_merged: { at: "2030-03-04T11:00:00+00:00", parcels: 1, parts: [["o2"]] },
+    };
+    assert.match(renderText(host._renderView(one)), /You merged another parcel into this one\./);
+  });
+
+  test("isn't shown to someone who may not see the parcel's e-mails", () => {
+    const host = dialog(merged);
+    assert.doesNotMatch(
+      renderText(host._renderView({ ...merged, restricted: true })),
+      /You merged/,
+    );
+  });
+
+  test("once undone, focus goes to the other merge's Undo, else the message (#49 review 5)", async () => {
+    for (const [gone, expected] of [
+      [[], "dialog [data-undo-merge]"],
+      [["data-undo-merge"], "dialog [data-origin-notice]"],
+    ] as const) {
+      const host = dialog(merged);
+      host.hass = { callService: async () => undefined };
+      host._open = true;
+      const focused = watchFocus(host, gone);
+      host._undoHandMerge();
+      await flush();
+      assert.deepEqual(focused, [expected]);
+    }
+  });
+});
+
+describe("a merge's parts (#51)", () => {
+  const box = makeParcel({
+    id: "p2",
+    merchant: "Amazon",
+    status: "out_for_delivery",
+    auto_merged: {
+      origin: "o2",
+      at: "2030-03-04T10:42:00+00:00",
+      reason: "amazon_tracking",
+      parts: [["o2"], ["o3"]],
+    },
+  });
+  const details = normalizeDetails({
+    parcel: { id: "p2" },
+    origins: [
+      { id: "o1", tracking_number: "3230007200000101" },
+      { id: "o2", order_numbers: ["405-1111111-0012345"], items: ["Cabo USB-C 2 m"] },
+      { id: "o3", order_numbers: ["405-2222222-0067890"] },
+    ],
+  });
+
+  test("each order has its Undo, next to Undo for all", async () => {
+    const host = dialog(box);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    assert.doesNotMatch(renderText(host._renderView(box)), /data-merge-parts/);
+    host._details = details;
+    const view = host._renderView(box);
+    const text = renderText(view);
+    assert.match(text, /data-merge-parts="auto" aria-label="Merged into this parcel"/);
+    assert.match(text, /Cabo USB-C 2 m · Order …12345/);
+    assert.match(text, /<span class="grow">Order …67890<\/span>/);
+    assert.match(text, /Undo all/);
+    const one = listener(view, "Undo: take Order\u00a0…67890 out of Amazon");
+    (one as () => void).call(host);
+    await flush();
+    assert.deepEqual(calls, [
+      [
+        "parcels",
+        "undo_merge",
+        { parcel_id: "p2", by_hand: false, origins: ["o3"] },
+        undefined,
+        false,
+      ],
+    ]);
+    assert.match(renderText(host._renderStatus()), /Taken out: Order …67890\./);
+    // Until the details show it, the order taken out has no Undo of its own.
+    const after = renderText(host._renderView(box));
+    assert.doesNotMatch(after, /data-merge-parts/);
+    assert.doesNotMatch(after, /Undo all/);
+  });
+
+  test("after one's Undo, focus goes to the next Undo, else the message, else Status (#49 review 5)", async () => {
+    const undo = "Undo: take Cabo USB-C 2 m · Order\u00a0…12345 out of Amazon";
+    const cases: [readonly string[], string][] = [
+      [[], 'dialog [data-merge-parts="auto"] [data-undo-part="0"]'],
+      [["data-undo-part"], "dialog [data-undo-merge]"],
+      [["data-undo-part", "data-undo-merge"], "dialog [data-origin-notice]"],
+      [["data-undo-part", "data-undo-merge", "data-origin-notice"], "dialog #status-title"],
+    ];
+    for (const [gone, expected] of cases) {
+      const host = dialog(box);
+      host.hass = { callService: async () => undefined };
+      host._open = true;
+      host._details = details;
+      const focused = watchFocus(host, gone);
+      (listener(host._renderView(box), undo) as () => void).call(host);
+      await flush();
+      assert.deepEqual(focused, [expected]);
+    }
+    // The last one shown: the one before it takes its place.
+    const host = dialog(box);
+    host.hass = { callService: async () => undefined };
+    host._open = true;
+    host._details = details;
+    const focused = watchFocus(host, ['[data-undo-part="1"]']);
+    (listener(host._renderView(box), "Undo: take Order\u00a0…67890 out of Amazon") as () => void).call(host);
+    await flush();
+    assert.deepEqual(focused, ['dialog [data-merge-parts="auto"] [data-undo-part="0"]']);
+  });
+
+  test("Undo all names how many parcels it takes out of the box (#49 review 5)", () => {
+    const merged = {
+      ...box,
+      auto_merged: null,
+      hand_merged: { at: "2030-03-04T10:42:00+00:00", parcels: 2, parts: [["o2"], ["o3"]] },
+    };
+    const host = dialog(merged);
+    host._details = details;
+    const text = renderText(host._renderView(merged));
+    assert.match(text, /data-undo-hand-merge aria-label="Undo all: take 2 parcels out of Amazon"/);
+    assert.match(text, /data-merge-parts="hand"/);
+  });
+
+  test("with one part left, its Undo still names it (#49 review 5)", async () => {
+    const merged = {
+      ...box,
+      auto_merged: null,
+      hand_merged: { at: "2030-03-04T10:42:00+00:00", parcels: 2, parts: [["o2"], ["o3"]] },
+    };
+    const host = dialog(merged);
+    host.hass = { callService: async () => undefined };
+    host._open = true;
+    host._details = details;
+    watchFocus(host);
+    (listener(host._renderView(merged), "Undo: take Cabo USB-C 2 m · Order\u00a0…12345 out of Amazon") as () => void).call(host);
+    await flush();
+    const text = renderText(host._renderView(merged));
+    assert.doesNotMatch(text, /data-merge-parts/);
+    assert.match(text, /data-undo-hand-merge aria-label="Undo: take Order …67890 out of Amazon"/);
+    const last = {
+      ...merged,
+      hand_merged: { at: "2030-03-04T11:00:00+00:00", parcels: 1, parts: [["o3"]] },
+    };
+    assert.match(
+      renderText(host._renderView(last)),
+      /data-undo-hand-merge aria-label="Undo: take Order …67890 out of Amazon"/,
+    );
+  });
+
+  test("by hand, Undo of one parcel says so too", async () => {
+    const merged = {
+      ...box,
+      auto_merged: null,
+      hand_merged: { at: "2030-03-04T10:42:00+00:00", parcels: 2, parts: [["o2"], ["o3"]] },
+    };
+    const host = dialog(merged);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    host._details = details;
+    const one = listener(
+      host._renderView(merged),
+      "Undo: take Cabo USB-C 2 m · Order\u00a0…12345 out of Amazon",
+    );
+    (one as () => void).call(host);
+    await flush();
+    assert.deepEqual(calls, [
+      [
+        "parcels",
+        "undo_merge",
+        { parcel_id: "p2", by_hand: true, origins: ["o2"] },
+        undefined,
+        false,
+      ],
+    ]);
   });
 });
 
@@ -1440,7 +1699,7 @@ describe("a parcel held at customs", () => {
 
   test("says what to pay and links the payment page", () => {
     const html = renderText(gbDialog(HELD)._renderView(HELD));
-    assert.match(html, /<dt>Status<\/dt><dd>Pay customs<\/dd>/);
+    assert.match(html, /<dt id="status-title" tabindex="-1">Status<\/dt><dd>Pay customs<\/dd>/);
     assert.match(html, /data-customs>Pay €6\.75 by Mon, 7 Dec 2026</);
     assert.match(
       html,
@@ -1701,3 +1960,270 @@ describe("a parcel opened by its link", () => {
     assert.match(text, /Try again/);
   });
 });
+
+describe("orders riding along (#46)", () => {
+  const BOX = makeParcel({
+    id: "box",
+    merchant: "Amazon",
+    carrier: "correos_express",
+    carrier_name: "Correos Express",
+    tracking_number: "3230000000000011",
+    status: "out_for_delivery",
+    status_time: "2030-03-04T07:00:00+00:00",
+    eta_start: "2030-03-04",
+    eta_end: "2030-03-04",
+  });
+  const CABLE = makeParcel({
+    id: "cable",
+    merchant: "Amazon",
+    order_numbers: ["405-1234567-0000001"],
+    eta_start: "2030-03-04",
+    eta_end: "2030-03-04",
+    rides_with: ["box"],
+    order_label: "Cabo USB-C 2 m",
+  });
+  const HAT = makeParcel({
+    ...CABLE,
+    id: "hat",
+    order_numbers: ["405-1234567-0000002"],
+    order_label: null,
+  });
+
+  /** The dialog on a parcel, and where focus goes once it shows another. */
+  function shown(parcel: Parcel): { host: DetailsHost; focused: string[] } {
+    const host = dialog(parcel);
+    host.snapshot = { ...host.snapshot!, parcels: [BOX, CABLE, HAT] };
+    host._open = true;
+    const focused: string[] = [];
+    host.renderRoot = {
+      querySelector: (selector: string) => ({ focus: () => focused.push(selector) }),
+    };
+    Object.defineProperty(host, "updateComplete", { value: Promise.resolve(true) });
+    return { host, focused };
+  }
+
+  test("a package lists what it may hold, each order with its own status", async () => {
+    const { host, focused } = shown(BOX);
+    const html = renderText(host._renderView(BOX));
+    // Right after the status, so it's near by keyboard.
+    assert.match(
+      html,
+      /<div><dt id="status-title" tabindex="-1">Status<\/dt><dd>[^<]*<\/dd><\/div> <div><dt id="riding-title" tabindex="-1">May hold<\/dt><dd><p class="hint" id="may-hold-hint" data-may-hold-hint>Due the same day, so they may be in this package\. They keep their own status\.<\/p> <ul class="packages" data-may-hold="" aria-describedby="may-hold-hint">/,
+    );
+    assert.match(
+      html,
+      /data-parcel="cable" aria-label="Show order Cabo USB-C 2 m" aria-disabled="false"> Cabo USB-C 2 m<\/button> · In transit · Mon, Mar 4 <\/li>/,
+    );
+    // Without a name, the order is named as its row would be.
+    assert.match(html, /aria-label="Show order Amazon"/);
+    assert.doesNotMatch(html, /May be in/);
+
+    withCss(() => (listener(host._renderView(BOX), "data-parcel=cable") as () => void)());
+    assert.equal(host._parcelId, "cable");
+    await flush();
+    assert.deepEqual(focused, ['dialog [data-may-be-in] [data-parcel="box"]']);
+  });
+
+  test("an order says which package it may be in, which opens", async () => {
+    const { host, focused } = shown(CABLE);
+    const html = renderText(host._renderView(CABLE));
+    assert.match(
+      html,
+      /<div><dt id="status-title" tabindex="-1">Status<\/dt><dd>In transit<\/dd><\/div> <div><dt id="riding-title" tabindex="-1">May be in this package<\/dt><dd><ul class="packages" data-may-be-in=""> <li> <button type="button" class="link-btn" data-parcel="box" aria-label="Show package Correos Express …00011" aria-disabled="false"> Correos Express …00011<\/button> · Out for delivery · Mon, Mar 4 <\/li> <\/ul><\/dd><\/div>/,
+    );
+    assert.doesNotMatch(html, /May hold/);
+
+    withCss(() => (listener(host._renderView(CABLE), "data-parcel=box") as () => void)());
+    assert.equal(host._parcelId, "box");
+    await flush();
+    assert.deepEqual(focused, ['dialog [data-may-hold] [data-parcel="cable"]']);
+  });
+});
+
+describe("what a package may hold, asked about (#46 review)", () => {
+  const BOX = makeParcel({
+    id: "box",
+    merchant: "Amazon",
+    carrier: "correos_express",
+    carrier_name: "Correos Express",
+    tracking_number: "3230000000000011",
+    status: "out_for_delivery",
+    status_time: "2030-03-04T07:00:00+00:00",
+    eta_start: "2030-03-04",
+    eta_end: "2030-03-04",
+  });
+  const order = (id: string, rides: boolean): Parcel =>
+    makeParcel({
+      id,
+      merchant: "Amazon",
+      order_numbers: [`405-1234567-000000${id.length}`],
+      eta_start: "2030-03-04",
+      eta_end: "2030-03-04",
+      rides_with: rides ? ["box"] : [],
+      order_label: rides ? `Order ${id}` : null,
+      items: [`Item ${id}`],
+    });
+  const CABLE = order("cable", true);
+  const VASE = order("vase", false);
+
+  /** The box's question asks about these orders. */
+  function asked(box: Parcel, ...orders: Parcel[]): DetailsHost {
+    const host = dialog(box);
+    host.snapshot = {
+      ...host.snapshot!,
+      parcels: [box, CABLE, VASE],
+      merge_suggestions: [
+        {
+          id: "m1",
+          reason: "box_more",
+          merchant: "Amazon",
+          day: "2030-03-04",
+          parcel: box,
+          candidates: orders,
+        },
+      ] as Snapshot["merge_suggestions"],
+    };
+    return host;
+  }
+
+  test("an order it holds is asked about there, not again under Possibly", () => {
+    const html = renderText(asked(BOX, CABLE, VASE)._renderView(BOX));
+    const hold = html.slice(html.indexOf('<dt id="riding-title" tabindex="-1">May hold</dt>'), html.indexOf("<dt>Expected</dt>"));
+    assert.match(hold, /data-parcel="cable"/);
+    assert.match(hold, /data-accept/);
+    assert.match(hold, /data-dismiss/);
+    const possible = html.slice(html.indexOf('<section class="possible"'), html.indexOf("<dl"));
+    assert.doesNotMatch(possible, /Item cable/);
+    assert.match(possible, /Item vase/);
+    // Done stays with the order still asked about there.
+    assert.match(possible, /data-box-done/);
+    assert.doesNotMatch(hold, /data-box-done/);
+  });
+
+  test("when all it asks about rides along, Done comes along", () => {
+    const html = renderText(asked(BOX, CABLE)._renderView(BOX));
+    assert.doesNotMatch(html, /<section class="possible"/);
+    const hold = html.slice(html.indexOf('<dt id="riding-title" tabindex="-1">May hold</dt>'), html.indexOf("<dt>Expected</dt>"));
+    assert.match(hold, /data-accept/);
+    assert.match(hold, /data-box-done/);
+  });
+
+  test("once the package came, it may have held them", () => {
+    const came = { ...BOX, status: "delivered", delivered_at: "2030-03-04T10:00:00+00:00" } as const;
+    const html = renderText(asked(came)._renderView(came));
+    assert.match(html, /<dt id="riding-title" tabindex="-1">May have held<\/dt>/);
+  });
+
+  test("its buttons' names start with what they say, and name the order and the package (#46 review 3)", () => {
+    const html = renderText(asked(BOX, CABLE, VASE)._renderView(BOX));
+    assert.match(html, /aria-label="Merge Order cable into Correos Express …00011"/);
+    assert.match(html, /aria-label="Not this one: Order cable isn't in Correos Express …00011"/);
+    // Under Possibly, two that may be one package.
+    assert.match(html, /data-dismiss aria-label="Not this one: [^"]+ isn't Amazon"/);
+    assert.match(html, /aria-label="Done: no other order came in Correos Express …00011"/);
+    // The order's details name them alike.
+    const order = asked(BOX, CABLE);
+    order._parcelId = CABLE.id;
+    assert.match(
+      renderText(order._renderView(CABLE)),
+      /aria-label="Not this one: Order cable isn't in Correos Express …00011"/,
+    );
+  });
+
+  describe("once answered, focus goes on down the list, never up to ✕ (#46 review 3)", () => {
+    const TEAPOT = order("teapot", true);
+
+    /** Answers with the button named `marker`; what was sent, and where focus went. */
+    async function answer(
+      marker: string,
+      orders: readonly Parcel[],
+      gone: readonly string[] = [],
+    ): Promise<{ sent: unknown[]; focused: string[] }> {
+      const host = asked(BOX, ...orders);
+      host.snapshot = { ...host.snapshot!, parcels: [BOX, CABLE, TEAPOT, VASE] };
+      host._open = true;
+      const sent: unknown[] = [];
+      host.hass = {
+        callWS: async (message: Record<string, unknown>) => {
+          sent.push(message);
+          return null;
+        },
+      };
+      const focused: string[] = [];
+      host.renderRoot = {
+        querySelector: (selector: string) =>
+          gone.some((part) => selector.includes(part))
+            ? null
+            : { focus: () => focused.push(selector) },
+      };
+      Object.defineProperty(host, "updateComplete", { value: Promise.resolve(true) });
+      withCss(() => (listener(host._renderView(BOX), marker) as () => void)());
+      await flush();
+      return { sent, focused };
+    }
+
+    test("Not this one: the next line's first button", async () => {
+      const { sent, focused } = await answer("Not this one: Order cable", [CABLE, TEAPOT]);
+      assert.deepEqual(sent, [
+        { type: "parcels/suggestion/dismiss", suggestion_id: "m1", parcel_id: "cable" },
+      ]);
+      assert.deepEqual(focused, ['dialog [data-may-hold] [data-parcel="teapot"]']);
+    });
+
+    test("Merge on the last line: the line before", async () => {
+      const { focused } = await answer("Merge Order teapot", [CABLE, TEAPOT]);
+      assert.deepEqual(focused, ['dialog [data-may-hold] [data-parcel="cable"]']);
+    });
+
+    test("Done: the Undo of a merge still shown, else the Status line (#49 review 5)", async () => {
+      assert.deepEqual((await answer("Done: no other order", [CABLE, TEAPOT])).focused, [
+        "dialog [data-undo-merge]",
+      ]);
+      const unmerged = ["data-undo-merge", "data-undo-hand-merge"];
+      assert.deepEqual((await answer("Done: no other order", [CABLE, TEAPOT], unmerged)).focused, [
+        "dialog #status-title",
+      ]);
+    });
+
+    test("No line left: the section's heading, else the Status line", async () => {
+      const lines = ["teapot", "cable"];
+      assert.deepEqual((await answer("Not this one: Order cable", [CABLE, TEAPOT], lines)).focused, [
+        "dialog #riding-title",
+      ]);
+      const gone = [...lines, "riding-title"];
+      assert.deepEqual((await answer("Not this one: Order cable", [CABLE, TEAPOT], gone)).focused, [
+        "dialog #status-title",
+      ]);
+      // Under Possibly too.
+      assert.deepEqual((await answer("isn't Amazon", [VASE])).focused, ["dialog #possible-title"]);
+    });
+  });
+});
+
+/**
+ * Records where the dialog puts focus once rendered; elements whose selector
+ * holds one of `gone` aren't shown.
+ */
+function watchFocus(host: DetailsHost, gone: readonly string[] = []): string[] {
+  const focused: string[] = [];
+  host.renderRoot = {
+    querySelector: (selector: string) =>
+      gone.some((part) => selector.includes(part)) ? null : { focus: () => focused.push(selector) },
+  };
+  Object.defineProperty(host, "updateComplete", { value: Promise.resolve(true) });
+  return focused;
+}
+
+/** Node has no CSS.escape, which the dialog's selectors use. */
+function withCss(body: () => void): void {
+  const host = globalThis as { CSS?: unknown };
+  const had = "CSS" in host;
+  host.CSS ??= { escape: (value: string) => value };
+  try {
+    body();
+  } finally {
+    if (!had) {
+      delete host.CSS;
+    }
+  }
+}

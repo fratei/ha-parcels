@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from typing import Any
 
@@ -25,9 +26,17 @@ from custom_components.parcels.deliveries import (
     answer,
     answer_json,
 )
-from custom_components.parcels.models import Origin, Parcel, ParcelEvent, Source
+from custom_components.parcels.models import (
+    Origin,
+    Parcel,
+    ParcelEvent,
+    ParcelsData,
+    Source,
+)
 from custom_components.parcels.parsers.base import Eta
 from custom_components.parcels.views import SYSTEM_VIEWER, Viewer
+
+from .test_riding import box, order
 
 S = ParcelStatus
 # Tuesday 17 November 2026, when Lisbon time is UTC.
@@ -322,6 +331,9 @@ def test_answer_as_data() -> None:
                 "window_start": "13:00",
                 "window_end": "14:00",
                 "packages": 1,
+                "may_hold_orders": 0,
+                "may_hold_out_for_delivery": 0,
+                "may_hold_not_confirmed": 0,
             },
             {
                 "id": "ready",
@@ -336,6 +348,9 @@ def test_answer_as_data() -> None:
                 "window_start": None,
                 "window_end": None,
                 "packages": 1,
+                "may_hold_orders": 0,
+                "may_hold_out_for_delivery": 0,
+                "may_hold_not_confirmed": 0,
                 "pickup_point": "Cacifo Saldanha, Avenida Exemplo 1",
                 "collect_by": "2026-11-20",
                 "collect_by_typical": False,
@@ -348,6 +363,7 @@ def test_answer_as_data() -> None:
     }
     with_items = answer_json(found, items=True)
     assert with_items["parcels"][0]["items"] == ["Wool hat"]
+    assert with_items["parcels"][0]["may_hold"] == []
     assert "4826" not in str(with_items)
     assert "1234" not in str(with_items)
     without_numbers = answer_json(found, items=True, numbers=False)
@@ -358,6 +374,103 @@ def test_answer_as_data() -> None:
         answer(parcels, SYSTEM_VIEWER, DAY_TOMORROW, NOW), items=False
     )
     assert (tomorrow["date"], tomorrow["parcels"]) == ("2026-11-18", [])
+
+
+def test_orders_riding_along_are_told_with_their_package() -> None:
+    """An order the day's package may hold is no line of its own: the
+    package's line says how many orders it may hold, and with item names
+    the public ones' names. A private one counts for its owners only, and is
+    never named (#46).
+    """
+    data = ParcelsData()
+    box(data, "box")
+    order(data, "cable", items=("USB-C cable",), name="Cabo USB-C 2 m")
+    order(data, "case", items=("Capa",))
+    order(data, "gift", items=("Wool hat",), private=True)
+    parcels = list(data.parcels.values())
+    alex = Viewer(is_admin=False, persons=frozenset({ALEX}))
+    sam = Viewer(is_admin=False, persons=frozenset({SAM}))
+
+    found = answer(parcels, alex, DAY_TODAY, NOW, data=data)
+    assert kinds(found) == [("box", KIND_OUT)]
+    assert found.private_of(KIND_EXPECTED) == 0
+    [line] = answer_json(found, items=True)["parcels"]
+    assert (line["may_hold_orders"], line["may_hold"]) == (
+        3,
+        ["Cabo USB-C 2 m", "Capa"],
+    )
+    assert "may_hold" not in answer_json(found, items=False)["parcels"][0]
+    assert "Wool hat" not in str(answer_json(found, items=True))
+
+    # Sam doesn't hear of Alex's order, in the package's line or as a count.
+    found = answer(parcels, sam, DAY_TODAY, NOW, data=data)
+    assert kinds(found) == [("box", KIND_OUT)]
+    assert found.private_of(KIND_EXPECTED) == 0
+    assert answer_json(found, items=False)["parcels"][0]["may_hold_orders"] == 2
+
+    # Without the store, as in 0.7.2: each order is a line.
+    assert len(answer(parcels, alex, DAY_TODAY, NOW).lines) == 3
+
+
+def test_an_order_rides_along_only_with_a_package_that_answers_too() -> None:
+    """Out for delivery now: Amazon says the order is, its package isn't yet.
+    The order is told: no line holds it (#46). Asked about today, the
+    package is told as out for delivery, which its order is (#46 review).
+    """
+    data = ParcelsData()
+    box(data, "box", S.IN_TRANSIT, when=nov(16))
+    order(data, "cable", S.OUT_FOR_DELIVERY, when=nov(17, 8))
+    parcels = list(data.parcels.values())
+
+    found = answer(parcels, SYSTEM_VIEWER, OUT_NOW, NOW, data=data)
+
+    assert kinds(found) == [("cable", KIND_OUT)]
+    # Today the package holds it, and in doubt it's coming now.
+    today = answer(parcels, SYSTEM_VIEWER, DAY_TODAY, NOW, data=data)
+    assert kinds(today) == [("box", KIND_OUT)]
+    [line] = answer_json(today, items=False)["parcels"]
+    assert (line["status"], line["may_hold_out_for_delivery"]) == ("in_transit", 1)
+
+    # One order doesn't make two packages out for delivery (#46 review 3).
+    other = box(data, "other", S.IN_TRANSIT, when=nov(16))
+    # Not of the same shipment, which would be one line.
+    mail = other.origins["other-mail"]
+    other.origins[mail.id] = replace(mail, tracking_number="3239990000000001")
+    other.touch(nov(16))
+    parcels = list(data.parcels.values())
+    today = answer(parcels, SYSTEM_VIEWER, DAY_TODAY, NOW, data=data)
+    assert sorted(kinds(today)) == [("box", KIND_EXPECTED), ("other", KIND_EXPECTED)]
+    assert all(
+        line["may_hold_out_for_delivery"] == 1
+        for line in answer_json(today, items=False)["parcels"]
+    )
+
+
+def test_an_order_its_package_may_have_held_is_on_its_way() -> None:
+    """Once its package came, an order that didn't say it came is on its way
+    among what's still to come, as the sensors count it, not expected today;
+    today, the package's line holds it, not confirmed (#46 review 3)."""
+    data = ParcelsData()
+    box(data, "box", S.DELIVERED, when=nov(17, 9))
+    order(data, "lamp", items=("Lanterna",))
+    order(data, "bag", items=("Mochila",), when=nov(17, 9, 30))
+    data.parcels["bag"].events[0] = replace(
+        data.parcels["bag"].events[0], status=S.DELIVERED
+    )
+    data.parcels["bag"].touch(nov(17, 9, 30))
+    parcels = list(data.parcels.values())
+
+    upcoming = answer(parcels, SYSTEM_VIEWER, DAY_UPCOMING, NOW, data=data)
+    assert [(line.parcel.id, line.kind, line.day) for line in upcoming.lines] == [
+        ("lamp", KIND_WAY, None)
+    ]
+    today = answer(parcels, SYSTEM_VIEWER, DAY_TODAY, NOW, data=data)
+    [line] = answer_json(today, items=False)["parcels"]
+    assert (line["id"], line["kind"], line["may_hold_not_confirmed"]) == (
+        "box",
+        "delivered",
+        1,
+    )
 
 
 class Weekdays:

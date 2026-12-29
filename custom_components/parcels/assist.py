@@ -924,7 +924,13 @@ def _trigger(hass: HomeAssistant, ask: str, lang: str) -> TriggerCallback:
             return PHRASES.get(lang, PHRASES["en"]).starting
         context = getattr(user_input, "context", None)
         viewer = await async_viewer(hass, getattr(context, "user_id", None))
-        found = answer(engine.data.parcels.values(), viewer, ask, dt_util.now())
+        found = answer(
+            engine.data.parcels.values(),
+            viewer,
+            ask,
+            dt_util.now(),
+            data=engine.data,
+        )
         return spoken_answer(found, lang)
 
     return answer_sentence

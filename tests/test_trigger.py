@@ -10,7 +10,7 @@ from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import CoreState, HomeAssistant, ServiceCall
+from homeassistant.core import CoreState, Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import condition as condition_helper
 from homeassistant.helpers.trigger import async_validate_trigger_config
 from homeassistant.setup import async_setup_component
@@ -20,7 +20,13 @@ import probatio as p
 import pytest
 from pytest_homeassistant.common import async_fire_time_changed
 
-from custom_components.parcels.const import DOMAIN, MailKind, ParcelStatus
+from custom_components.parcels.const import (
+    DOMAIN,
+    EVENT_DELIVERED,
+    EVENT_STATUS_CHANGED,
+    MailKind,
+    ParcelStatus,
+)
 from custom_components.parcels.dedup import apply_contribution
 from custom_components.parcels.engine import ParcelsEngine, get_engine
 from custom_components.parcels.models import Parcel, Source
@@ -186,6 +192,102 @@ async def test_each_status_trigger_runs_on_its_news(
     if trigger == "needs_attention":
         assert run["reason"] == "problem"
         assert run["description"] == "Loja Exemplo parcel needing attention (problem)"
+
+
+async def test_an_order_riding_along_runs_no_trigger_of_its_own(
+    hass: HomeAssistant, engine: ParcelsEngine, service_calls: list[ServiceCall]
+) -> None:
+    """Out for delivery and delivered run for the day's package, not for the
+    Amazon orders it may hold, so an announcement speaks once. The bus events
+    still fire for each order, naming the packages it rides along with. A
+    private order rides along with nothing for everyone, as before (#46).
+    """
+    await automation(hass, "out_for_delivery", "delivered")
+    fired: list[tuple[str, str, list[str]]] = []
+
+    @callback
+    def record(event: Event) -> None:
+        fired.append(
+            (event.event_type, event.data["parcel_id"], event.data["rides_with"])
+        )
+
+    for event_type in (EVENT_STATUS_CHANGED, EVENT_DELIVERED):
+        hass.bus.async_listen(event_type, record)
+    amazon: dict[str, Any] = {
+        "merchant": "Amazon",
+        "carrier": None,
+        "number": None,
+        "eta": Eta(TODAY, TODAY),
+    }
+    names = ("lamp", "scarf", "gift")
+    orders = {
+        name: {"orders": [f"405-1234567-000000{n}"], "private": name == "gift"}
+        for n, name in enumerate(names)
+    }
+    for name in names:
+        read(engine, f"msg:{name}#0", 5, **orders[name], **amazon)
+    package = read(
+        engine,
+        "msg:box#0",
+        2,
+        MailKind.OUT_FOR_DELIVERY,
+        merchant="Amazon",
+        carrier="correos_express",
+        number="3012345678901234",
+        eta=Eta(TODAY, TODAY),
+    )
+    ids = {
+        name: read(
+            engine,
+            f"msg:{name}-out#0",
+            1,
+            MailKind.OUT_FOR_DELIVERY,
+            **orders[name],
+            **amazon,
+        ).id
+        for name in names
+    }
+    read(
+        engine,
+        "msg:box-done#0",
+        0.5,
+        MailKind.DELIVERED,
+        carrier="correos_express",
+        number="3012345678901234",
+        merchant="Amazon",
+    )
+    for name in names:
+        read(
+            engine,
+            f"msg:{name}-done#0",
+            0.25,
+            MailKind.DELIVERED,
+            **orders[name],
+            **amazon,
+        )
+    await hass.async_block_till_done()
+
+    assert len(engine.data.parcels) == 4
+    assert [(run["platform"], run["parcel_id"]) for run in runs(service_calls)] == [
+        ("parcels.out_for_delivery", package.id),
+        ("parcels.out_for_delivery", ids["gift"]),
+        ("parcels.delivered", package.id),
+        ("parcels.delivered", ids["gift"]),
+    ]
+    riding = [package.id]
+    assert fired == [
+        (EVENT_STATUS_CHANGED, ids["lamp"], riding),
+        (EVENT_STATUS_CHANGED, ids["scarf"], riding),
+        (EVENT_STATUS_CHANGED, ids["gift"], []),
+        (EVENT_STATUS_CHANGED, package.id, []),
+        (EVENT_DELIVERED, package.id, []),
+        (EVENT_STATUS_CHANGED, ids["lamp"], riding),
+        (EVENT_DELIVERED, ids["lamp"], riding),
+        (EVENT_STATUS_CHANGED, ids["scarf"], riding),
+        (EVENT_DELIVERED, ids["scarf"], riding),
+        (EVENT_STATUS_CHANGED, ids["gift"], []),
+        (EVENT_DELIVERED, ids["gift"], []),
+    ]
 
 
 async def test_ready_for_pickup_says_where_and_until_when(

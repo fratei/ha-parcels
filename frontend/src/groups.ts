@@ -102,6 +102,7 @@ export function boxParcel(parcel: Parcel, members: readonly Parcel[]): Parcel {
     pickup_code: boxCodes(members),
     items: boxItems(parcel, members),
     auto_merged: members.find((member) => member.auto_merged)?.auto_merged ?? null,
+    hand_merged: members.find((member) => member.hand_merged)?.hand_merged ?? null,
     inferred: members.some((member) => member.inferred),
     awaiting_number: members.some((member) => member.awaiting_number),
     attention: boxConcerns(members),

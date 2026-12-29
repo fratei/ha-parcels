@@ -78,6 +78,7 @@ from ..dedup import (
     may_guess_into,
     number_key_text,
     order_parcels,
+    ordered_event,
     origin_order_keys,
     remove_origins,
     shipment_parcels,
@@ -102,7 +103,6 @@ from ..models import (
 from ..parsers.base import Eta, shipment_base
 from ..parsers.details import tracker_details
 from ..parsers.eta import days_off
-from ..parsers.lang import fold
 from ..parsers.tracking import normalize_tracking_number, validate_tracking_number
 from ..quiet import is_quiet
 from ..seventeentrack import add_order, clip_text, refine_status
@@ -186,15 +186,6 @@ STATUSES: Final[dict[int, ParcelStatus]] = {
 }
 # How many parcels repair 10 found ordered, not shipped (#40).
 ORDERED_REPAIR_KEY: Final = "parcelapp_ordered_repaired"
-# What the Parcel app's only event of an Amazon order it got no shipment
-# news of says in its languages: "Ordered", "Pedido". With code 8, that
-# order is ordered, not shipped (#40).
-ORDERED_EVENT_RE: Final = re.compile(
-    r"(?:ordered|order placed|pedido(?: (?:realizado|efetuado|efectuado))?"
-    r"|encomenda(?: efetuada)?|encomendado|bestellt|bestellung aufgegeben"
-    r"|commande(?: passee)?|ordinato|ordine effettuato|besteld"
-    r"|bestelling geplaatst)"
-)
 _KEY_RE: Final = re.compile(r"[!-~]+")
 _AMAZON_ORDER_RE: Final = re.compile(r"\d{3}-\d{7}-\d{7}")
 # Origins whose carrier says how Parcel names it.
@@ -448,15 +439,6 @@ def _event_text(item: Mapping[str, Any]) -> str | None:
         if isinstance(value := item.get(name), str) and (text := value.strip())
     ]
     return clip_text(", ".join(parts))
-
-
-def ordered_event(info: str | None) -> bool:
-    """Return whether a Parcel app event says only that the order was placed,
-    wherever: "Pedido", "Ordered, Madrid"."""
-    if not info:
-        return False
-    text = fold(info).split(",", 1)[0].strip(" .")
-    return bool(ORDERED_EVENT_RE.fullmatch(text))
 
 
 def _stored_status(value: Any) -> ParcelStatus | None:

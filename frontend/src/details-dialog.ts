@@ -9,6 +9,7 @@ import {
   type TemplateResult,
 } from "lit";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { callParcelsCommand, callParcelsService, callParcelsServiceForParcel } from "./api.ts";
 import { concernNotice, estimateReason, estimateText } from "./attention.ts";
@@ -20,6 +21,7 @@ import {
   candidateLines,
   couldAlsoBe,
   packageLine,
+  packageName,
 } from "./describe.ts";
 import {
   ParcelsDialogBase,
@@ -71,10 +73,12 @@ import {
   statusLabel,
 } from "./labels.ts";
 import { normalizeDetails } from "./normalize.ts";
+import { holdersOf, orderLabel, ridersOf } from "./riders.ts";
 import {
   originEntries,
   originRows,
   originsTitle,
+  partLabel,
   restoreOutcome,
   rowIds,
   splitBlockedReason,
@@ -122,6 +126,18 @@ type Mode = "view" | "date" | "number" | "merge" | "split" | "archive" | "code" 
 
 /** "Merge anyway" takes no press this soon after the question (#45). */
 const MERGE_ANYWAY_DELAY_MS = 600;
+/** The headings focus goes to once a question is answered (#46 review 3). */
+const STATUS_HEADING = "status-title";
+// The Undo of the automatic merge's notice, and of the one of merges by hand.
+const AUTO_UNDO = "[data-undo-merge]";
+const HAND_UNDO = "[data-undo-hand-merge]";
+const RIDING_HEADING = "riding-title";
+const POSSIBLE_HEADING = "possible-title";
+
+/** A possible match's line, kept by key so that focus stays with it as others go. */
+function matchKey(match: PossibleMatch): string {
+  return `${match.suggestionId}\n${match.parcel.id}`;
+}
 type CopyState = "idle" | "copied" | "failed";
 type ShareState = "idle" | "shared" | "copied" | "failed";
 
@@ -222,6 +238,12 @@ function mergeKey(parcel: Parcel): string | null {
   return merge ? JSON.stringify([parcel.id, merge.origin, merge.at]) : null;
 }
 
+/** Tells what the user merged into a parcel by hand from a later merge, or null. */
+function handMergeKey(parcel: Parcel): string | null {
+  const merge = parcel.hand_merged;
+  return merge ? JSON.stringify(["hand", parcel.id, merge.at, merge.parcels]) : null;
+}
+
 export class ParcelsDetailsDialog extends ParcelsDialogBase {
   static override properties: PropertyDeclarations = {
     snapshot: { attribute: false },
@@ -255,6 +277,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     _openFolds: { state: true },
     _originNotice: { state: true },
     _settledMerge: { state: true },
+    _partsGone: { state: true },
   };
 
   static override styles: CSSResultGroup = [
@@ -623,6 +646,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
    * buttons wait until the parcel shown no longer has it.
    */
   declare private _settledMerge: string | null;
+  /** The origins that an Undo of one part took out, until the details show it (#51). */
+  declare private _partsGone: ReadonlySet<string>;
 
   /** Counts loads, so that only the latest result is shown. */
   private _request = 0;
@@ -665,6 +690,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._openFolds = new Set();
     this._originNotice = null;
     this._settledMerge = null;
+    this._partsGone = new Set();
     this._originals = new Set();
   }
 
@@ -699,8 +725,12 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     }
   }
 
-  /** Shows another package of the same shipment in the open dialog. */
-  private _switchTo(parcelId: string): void {
+  /**
+   * Shows another package of the same shipment in the open dialog, or the
+   * order or package it rides along with (#46); focus goes to `focus`, else
+   * to the dialog's close button.
+   */
+  private _switchTo(parcelId: string, focus = "[data-current-package]"): void {
     if (this._busy || parcelId === this._parcelId) {
       return;
     }
@@ -718,7 +748,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._checkStatus = null;
     this._resetOrigins();
     void this._load();
-    void this.focusAfterRender("[data-current-package]");
+    void this.focusAfterRender(focus, "[data-autofocus]");
   }
 
   private _resetNumber(): void {
@@ -732,6 +762,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._openFolds = new Set();
     this._originNotice = null;
     this._settledMerge = null;
+    this._partsGone = new Set();
     this._originals = new Set();
   }
 
@@ -867,7 +898,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const busy = this._busy ? "true" : "false";
     return html`<div class="dialog-status" role="status">
       ${notice
-        ? html`<div class="alert" data-origin-notice>
+        ? html`<div class="alert" data-origin-notice tabindex="-1">
             <ha-icon icon="mdi:email-check-outline" aria-hidden="true"></ha-icon>
             <span class="grow">${notice.text}</span>
             ${notice.show
@@ -1011,6 +1042,13 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           </div>`
         : nothing}
       ${!restricted && parcel.auto_merged ? this._renderMergeNotice(parcel) : nothing}
+      ${!restricted && parcel.auto_merged
+        ? this._renderMergeParts(parcel, parcel.auto_merged.parts, false)
+        : nothing}
+      ${!restricted && parcel.hand_merged ? this._renderHandMergeNotice(parcel) : nothing}
+      ${!restricted && parcel.hand_merged
+        ? this._renderMergeParts(parcel, parcel.hand_merged.parts, true)
+        : nothing}
       ${!restricted && parcel.inferred ? this._renderInferredNotice(parcel) : nothing}
       ${!restricted && parcel.delivered_by_hand ? this._renderHandNotice(parcel) : nothing}
       ${!restricted && parcel.not_mine ? this._renderNotMineNotice(parcel) : nothing}
@@ -1242,22 +1280,32 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
    * shown as uncertain, with Merge or "Not this one" for each.
    */
   private _renderPossible(parcel: Parcel): TemplateResult | typeof nothing {
-    const suggestions = this.snapshot?.merge_suggestions;
-    const matches = rankPossible(parcel, possibleMatches(suggestions, parcel.id), this._dayContext());
+    // The orders or packages it rides along with are asked about with them (#46).
+    const riding = new Set(this._riding(parcel).map((item) => item.id));
+    const matches = this._matches(parcel).filter((match) => !riding.has(match.parcel.id));
     if (!matches.length) {
       return nothing;
     }
     const locale = this.locale;
     const busy = this._busy ? "true" : "false";
     const title = parcelTitle(parcel);
-    return html`<section class="possible" aria-labelledby="possible-title">
-      <h3 class="section-title" id="possible-title">${STRINGS.possibleMatches}</h3>
-      ${possibleGroups(matches).map((group, index) => {
+    const groups = possibleGroups(matches);
+    // Once one is answered, focus goes on down the list (#46 review 3).
+    const after = (acted: PossibleMatch | null): (() => void) =>
+      this._focusAfterAnswer(
+        groups.flatMap((group) => group.matches.map((match) => match.parcel.id)),
+        acted?.parcel.id ?? null,
+        (id) => `[data-possible="${CSS.escape(id)}"] button`,
+        `#${POSSIBLE_HEADING}`,
+      );
+    return html`<section class="possible" aria-labelledby=${POSSIBLE_HEADING}>
+      <h3 class="section-title" id=${POSSIBLE_HEADING} tabindex="-1">${STRINGS.possibleMatches}</h3>
+      ${repeat(groups, (group) => group.key, (group, index) => {
         // The hint names its list, and says why to each of its buttons when tabbed to.
         const hintId = `possible-hint-${index}`;
         return html`<p class="hint" id=${hintId}>${group.hint}</p>
           <ul class="possible-list" aria-labelledby=${hintId}>
-            ${group.matches.map((match) => {
+            ${repeat(group.matches, matchKey, (match) => {
               const candidate = candidateLabel(match.parcel, locale);
               return html`<li class="possible-item" data-possible=${match.parcel.id}>
                 ${this._renderCandidateLines(match.parcel, parcel.id)}
@@ -1272,7 +1320,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                     aria-label=${fmt(STRINGS.mergeSuggestedLabel, { candidate, title })}
                     aria-describedby=${hintId}
                     aria-disabled=${busy}
-                    @click=${() => this._acceptPossible(match)}
+                    @click=${() => this._acceptPossible(match, after(match))}
                   >
                     ${STRINGS.mergeSuggested}
                   </button>
@@ -1283,7 +1331,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                     aria-label=${fmt(STRINGS.notThisOneLabel, { candidate, title })}
                     aria-describedby=${hintId}
                     aria-disabled=${busy}
-                    @click=${() => this._dismissPossible(match)}
+                    @click=${() => this._dismissPossible(match, after(match))}
                   >
                     ${STRINGS.notThisOne}
                   </button>
@@ -1297,9 +1345,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
                   type="button"
                   class="btn"
                   data-box-done
-                  aria-label=${fmt(STRINGS.boxDoneLabel, { title })}
+                  aria-label=${fmt(STRINGS.boxDoneLabel, { title: packageName(parcel) })}
                   aria-disabled=${busy}
-                  @click=${() => this._boxDone(group.matches[0]?.suggestionId)}
+                  @click=${() => this._boxDone(group.matches[0]?.suggestionId, after(null))}
                 >
                   ${STRINGS.done}
                 </button>
@@ -1310,21 +1358,50 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   }
 
   /** Done with a box's question: no other order came in it, so they're kept apart (#45). */
-  private _boxDone(suggestionId: string | undefined): void {
+  private _boxDone(suggestionId: string | undefined, focus: () => void): void {
     const hass = this.hass;
     if (!hass || suggestionId === undefined) {
       return;
     }
     void this.runAction(
       () => callParcelsCommand(hass, "suggestion/dismiss", { suggestion_id: suggestionId }),
-      () => void this.focusAfterRender("[data-autofocus]"),
+      focus,
     );
+  }
+
+  /**
+   * Where focus goes once a question is answered, run when the answer is in:
+   * the first button of the line after the one answered (`acted`, of `lines`
+   * by parcel ID, as shown when asked) that's still shown, else of one before
+   * it, else the section's heading, else the Status line; never back up to ✕
+   * (#46 review 3). After Done, `acted` is null and the question goes: the
+   * Undo of a merge still shown, else the Status line (#49 review 5).
+   */
+  private _focusAfterAnswer(
+    lines: readonly string[],
+    acted: string | null,
+    line: (id: string) => string,
+    heading: string,
+  ): () => void {
+    if (acted === null) {
+      return () => this._focusAfterUndo([AUTO_UNDO, HAND_UNDO], false);
+    }
+    const at = lines.indexOf(acted);
+    const near = at < 0 ? [] : [...lines.slice(at + 1), ...lines.slice(0, at).reverse()];
+    const selectors = [
+      ...near.filter((id) => id !== acted).map(line),
+      heading,
+      `#${STATUS_HEADING}`,
+    ];
+    return () => void this.focusFirstAfterRender(selectors);
   }
 
   private _renderMergeNotice(parcel: Parcel): TemplateResult {
     const reason = mergeReasonLabel(parcel.auto_merged?.reason);
     const busy = this._mergeWaits(parcel) ? "true" : "false";
-    const title = parcelTitle(parcel);
+    // Named by its number: a day may bring several of one shop's boxes.
+    const box = packageName(parcel);
+    const all = this._shownParts(parcel, parcel.auto_merged?.parts ?? []).length > 0;
     const differ = this._details?.parcel.id === parcel.id && this._details.merged_items_differ;
     const notice = reason
       ? fmt(differ ? STRINGS.mergedNoticeItems : STRINGS.mergedNotice, { reason })
@@ -1337,20 +1414,114 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       <button
         type="button"
         class="btn"
-        aria-label=${fmt(STRINGS.undoMergeLabel, { title })}
+        data-undo-merge
+        aria-label=${all
+          ? fmt(STRINGS.undoAllMergeLabel, { box })
+          : fmt(STRINGS.undoMergeLabel, { title: box })}
         aria-disabled=${busy}
         @click=${this._undoMerge}
       >
-        ${STRINGS.undo}
+        ${all ? STRINGS.undoAll : STRINGS.undo}
       </button>
       <button
         type="button"
         class="btn"
-        aria-label=${fmt(STRINGS.keepMergeLabel, { title })}
+        aria-label=${fmt(STRINGS.keepMergeLabel, { title: box })}
         aria-disabled=${busy}
         @click=${this._keepMerge}
       >
         ${STRINGS.keep}
+      </button>
+    </div>`;
+  }
+
+  /**
+   * The parts of a merge that leave one by one, once the details are loaded:
+   * none when they all leave together, or with fewer than two left.
+   */
+  private _shownParts(parcel: Parcel, parts: readonly string[][]): string[][] {
+    const left = this._partsLeft(parcel, parts);
+    return left.length > 1 ? left : [];
+  }
+
+  /** The parts of a merge still in the parcel, once the details are loaded. */
+  private _partsLeft(parcel: Parcel, parts: readonly string[][]): string[][] {
+    if (this._details?.parcel.id !== parcel.id) {
+      return [];
+    }
+    const gone = this._partsGone;
+    return parts.filter((part) => !part.some((origin) => gone.has(origin)));
+  }
+
+  /** An Undo for each order or parcel a merge put in, next to Undo for all (#51). */
+  private _renderMergeParts(
+    parcel: Parcel,
+    parts: readonly string[][],
+    byHand: boolean,
+  ): TemplateResult | typeof nothing {
+    const shown = this._shownParts(parcel, parts);
+    if (!shown.length) {
+      return nothing;
+    }
+    const origins = this._details?.origins ?? [];
+    const box = packageName(parcel);
+    const busy = this._busy ? "true" : "false";
+    return html`<ul
+      class="possible-list"
+      data-merge-parts=${byHand ? "hand" : "auto"}
+      aria-label=${STRINGS.mergePartsLabel}
+    >
+      ${shown.map((part, index) => {
+        const label = partLabel(origins, part);
+        return html`<li class="possible-item">
+          <span class="grow">${label}</span>
+          <button
+            type="button"
+            class="btn"
+            data-undo-part=${String(index)}
+            aria-label=${fmt(STRINGS.undoPartLabel, { part: label, box })}
+            aria-disabled=${busy}
+            @click=${() => this._undoPart(part, byHand, label, index)}
+          >
+            ${STRINGS.undo}
+          </button>
+        </li>`;
+      })}
+    </ul>`;
+  }
+
+  /** What the user merged in by hand: Undo takes it apart (#49). */
+  private _renderHandMergeNotice(parcel: Parcel): TemplateResult {
+    const count = parcel.hand_merged?.parcels ?? 0;
+    const busy = this._mergeWaits(parcel, handMergeKey) ? "true" : "false";
+    const box = packageName(parcel);
+    const left = this._partsLeft(parcel, parcel.hand_merged?.parts ?? []);
+    const parts = left.length > 1 ? left.length : 0;
+    const [only] = left;
+    let label = fmt(STRINGS.undoHandMergeLabel, { box });
+    if (parts) {
+      label = fmt(STRINGS.undoAllHandMergeLabel, { count: parts, box });
+    } else if (only !== undefined && left.length === 1) {
+      // The last one is named, as each is in the list of two or more.
+      const part = partLabel(this._details?.origins ?? [], only);
+      label = fmt(STRINGS.undoPartLabel, { part, box });
+    } else if (count > 1) {
+      label = fmt(STRINGS.undoHandMergeManyLabel, { count, box });
+    }
+    return html`<div class="alert" data-hand-merged>
+      <ha-icon icon="mdi:call-merge" aria-hidden="true"></ha-icon>
+      <span class="grow"
+        >${count > 1 ? fmt(STRINGS.handMergedMany, { count }) : STRINGS.handMergedOne}</span
+      >
+      <button
+        type="button"
+        class="btn"
+        data-undo-hand-merge
+        aria-label=${label}
+        aria-disabled=${busy}
+        @click=${this._undoHandMerge}
+      >
+        ${parts ? STRINGS.undoAll : STRINGS.undo}
       </button>
     </div>`;
   }
@@ -1483,8 +1654,10 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     const loaded = this._details?.parcel.id === parcel.id ? this._details.parcel : null;
     const code = parcel.has_code ? (loaded?.pickup_code ?? null) : null;
     const returns = this._returnsOf(parcel);
-    const row = (label: string, value: unknown): TemplateResult =>
-      html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
+    const row = (label: string, value: unknown, heading?: string): TemplateResult =>
+      heading
+        ? html`<div><dt id=${heading} tabindex="-1">${label}</dt><dd>${value}</dd></div>`
+        : html`<div><dt>${label}</dt><dd>${value}</dd></div>`;
     const delivered = deliveredFact(parcel, locale);
     const returnWindow = parcel.restricted ? null : parcel.return_window;
     const today = this.snapshot?.settings.today ?? "";
@@ -1499,7 +1672,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
       : nothing;
     const recipient = this._recipientFact(parcel);
     return html`<dl class="facts">
-      ${row(STRINGS.status, statusFact(parcel, locale, today))}
+      ${row(STRINGS.status, statusFact(parcel, locale, today), STATUS_HEADING)}
+      ${this._renderRiding(parcel, row)}
       ${recipient ? row(STRINGS.recipientLabel, recipient) : nothing}
       ${parcel.customs
         ? row(
@@ -1607,6 +1781,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
             </ul>`,
           )
         : nothing}
+
       ${parcel.merchant ? row(STRINGS.merchant, parcel.merchant) : nothing}
       ${parcel.seller ? row(STRINGS.seller, parcel.seller) : nothing}
       ${name ? row(STRINGS.parcelAppName, name) : nothing}
@@ -1892,10 +2067,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this.dispatchEvent(new CustomEvent<string>(OPEN_RETURN_EVENT, { detail: returnId }));
   }
 
-  /** A package of the shipment: its number, status and date; the others open on a tap. */
-  private _renderPackage(item: Parcel, currentId: string): TemplateResult {
+  /** A package's status and its date, "Delivered · 17 Nov, 12:10", as its row in a list says. */
+  private _statusText(item: Parcel): string {
     const locale = this.locale;
-    const name = item.tracking_number?.trim() || parcelTitle(item);
     const eta = etaRange(item);
     const when = item.delivered_undated
       ? (item.delivered_timeless && formatDayWithoutTime(item.delivered_at, locale, MEDIUM_DATE)) ||
@@ -1905,7 +2079,160 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         : eta
         ? formatDateRange(eta.start, eta.end, locale)
         : "";
-    const text = [parcelStatusLabel(item), when].filter(Boolean).join(" · ");
+    return [parcelStatusLabel(item), when].filter(Boolean).join(" · ");
+  }
+
+  /** The parcel's possible matches, from the merge questions, likeliest first. */
+  private _matches(parcel: Parcel): PossibleMatch[] {
+    return rankPossible(
+      parcel,
+      possibleMatches(this.snapshot?.merge_suggestions, parcel.id),
+      this._dayContext(),
+    );
+  }
+
+  /** The orders riding along with a package, or the packages an order rides along with. */
+  private _riding(parcel: Parcel): Parcel[] {
+    const parcels = this.snapshot?.parcels ?? [];
+    const riders = ridersOf(parcels, parcel);
+    return riders.length ? riders : holdersOf(parcels, parcel);
+  }
+
+  /**
+   * Right after the status, so it's near by keyboard: what a package may
+   * hold, each order with its own status, or the packages an order may be
+   * in (#46). Each opens the other, with focus on the way back, and has
+   * Merge and Not this one where a question asks about it; those aren't
+   * asked again under "Possibly the same package as".
+   */
+  private _renderRiding(
+    parcel: Parcel,
+    row: (label: string, value: unknown, heading?: string) => TemplateResult,
+  ): TemplateResult | typeof nothing {
+    const riding = this._riding(parcel);
+    if (!riding.length) {
+      return nothing;
+    }
+    const matches = new Map(this._matches(parcel).map((match) => [match.parcel.id, match]));
+    const asked = riding.flatMap((item) => matches.get(item.id) ?? []);
+    const others = [...matches.values()].filter((match) => !asked.includes(match));
+    // The box's question moves here when all it still asks about is here.
+    const done = boxDone(asked) && !others.some((match) => match.reason === "box_more");
+    const holds = ridersOf(this.snapshot?.parcels ?? [], parcel).length > 0;
+    // Once one is answered, focus goes on down the list (#46 review 3).
+    const after = (acted: string | null): (() => void) =>
+      this._focusAfterAnswer(
+        riding.map((item) => item.id),
+        acted,
+        (id) => `[${holds ? "data-may-hold" : "data-may-be-in"}] [data-parcel="${CSS.escape(id)}"]`,
+        `#${RIDING_HEADING}`,
+      );
+    const list = html`<ul class="packages" data-may-hold=${holds ? "" : nothing}
+      data-may-be-in=${holds ? nothing : ""}
+      aria-describedby=${holds ? "may-hold-hint" : nothing}
+    >
+      ${repeat(
+        riding,
+        (item) => item.id,
+        (item) =>
+          this._renderRidingItem(parcel, item, holds, matches.get(item.id), () => after(item.id)),
+      )}
+    </ul>`;
+    if (!holds) {
+      return row(
+        riding.length === 1 ? STRINGS.mayBeInPackage : STRINGS.mayBeInPackages,
+        list,
+        RIDING_HEADING,
+      );
+    }
+    return row(
+      parcel.status === "delivered" ? STRINGS.mayHaveHeld : STRINGS.mayHold,
+      html`<p class="hint" id="may-hold-hint" data-may-hold-hint>${STRINGS.mayHoldHint}</p>
+        ${list}
+        ${done
+          ? html`<div class="row-actions">
+              <button
+                type="button"
+                class="btn"
+                data-box-done
+                aria-label=${fmt(STRINGS.boxDoneLabel, { title: packageName(parcel) })}
+                aria-disabled=${this._busy ? "true" : "false"}
+                @click=${() => this._boxDone(asked[0]?.suggestionId, after(null))}
+              >
+                ${STRINGS.done}
+              </button>
+            </div>`
+          : nothing}`,
+      RIDING_HEADING,
+    );
+  }
+
+  /**
+   * An order riding along with this package, by its name, with its own
+   * status and date; or a package this order may be in, "Correos Express
+   * …0011", with its status. Merge and Not this one where a question asks.
+   */
+  private _renderRidingItem(
+    parcel: Parcel,
+    item: Parcel,
+    holds: boolean,
+    match: PossibleMatch | undefined,
+    focus: () => () => void,
+  ): TemplateResult {
+    const name = holds ? (orderLabel(item) ?? parcelTitle(item)) : packageName(item);
+    // The buttons' names start with what they say, the order and the package
+    // as the line names them (#46 review 3).
+    const order = holds ? name : (orderLabel(parcel) ?? parcelTitle(parcel));
+    const box = holds ? packageName(parcel) : name;
+    const text = this._statusText(item);
+    // Focus lands on the way back: this parcel in the other's list.
+    const back = (): string =>
+      `[${holds ? "data-may-be-in" : "data-may-hold"}] [data-parcel="${CSS.escape(parcel.id)}"]`;
+    const busy = this._busy ? "true" : "false";
+    return html`<li>
+      <button
+        type="button"
+        class="link-btn"
+        data-parcel=${item.id}
+        aria-label=${fmt(holds ? STRINGS.showOrder : STRINGS.showPackage, { name })}
+        aria-disabled=${busy}
+        @click=${() => this._switchTo(item.id, back())}
+      >
+        ${name}</button
+      >${text ? ` · ${text}` : ""}
+      ${match
+        ? html`${makesPrivate(parcel, match.parcel)
+              ? html`<p class="hint" data-makes-private>${STRINGS.mergeMakesPrivate}</p>`
+              : nothing}<span class="possible-actions">
+              <button
+                type="button"
+                class="btn"
+                data-accept
+                aria-label=${fmt(STRINGS.mergeIntoBoxLabel, { order, box })}
+                aria-disabled=${busy}
+                @click=${() => this._acceptPossible(match, focus())}
+              >
+                ${STRINGS.mergeSuggested}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                data-dismiss
+                aria-label=${fmt(STRINGS.notInBoxLabel, { order, box })}
+                aria-disabled=${busy}
+                @click=${() => this._dismissPossible(match, focus())}
+              >
+                ${STRINGS.notThisOne}
+              </button>
+            </span>`
+        : nothing}
+    </li>`;
+  }
+
+  /** A package of the shipment: its number, status and date; the others open on a tap. */
+  private _renderPackage(item: Parcel, currentId: string): TemplateResult {
+    const name = item.tracking_number?.trim() || parcelTitle(item);
+    const text = this._statusText(item);
     if (item.id === currentId) {
       return html`<li aria-current="true" tabindex="-1" data-current-package>
         <strong>${name}</strong>${text ? ` · ${text}` : ""}
@@ -2448,8 +2775,8 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
    * Whether an automatic merge's Undo and Keep wait: for the action in
    * progress, or, once one worked, until the parcel shown loses the merge.
    */
-  private _mergeWaits(parcel: Parcel): boolean {
-    return this._busy || (this._settledMerge !== null && this._settledMerge === mergeKey(parcel));
+  private _mergeWaits(parcel: Parcel, key: (parcel: Parcel) => string | null = mergeKey): boolean {
+    return this._busy || (this._settledMerge !== null && this._settledMerge === key(parcel));
   }
 
   /** Undoes an automatic merge, saying so: the Undo button goes with the merge. */
@@ -2460,9 +2787,64 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     }
     const key = mergeKey(parcel);
     this._originNotice = null;
-    this._parcelService("undo_merge", {}, () => {
+    this._parcelService("undo_merge", { by_hand: false }, () => {
       this._settledMerge = key;
       this._originNotice = { text: STRINGS.mergeUndoneNotice, undo: null, show: null };
+      this._focusAfterUndo([HAND_UNDO]);
+    });
+  }
+
+  /**
+   * Takes one order or parcel out of a merge, saying which (#51): the one
+   * shown `index`th, whose place the next one takes.
+   */
+  private _undoPart(part: readonly string[], byHand: boolean, label: string, index = 0): void {
+    if (this._busy) {
+      return;
+    }
+    this._originNotice = null;
+    this._parcelService("undo_merge", { by_hand: byHand, origins: [...part] }, () => {
+      this._partsGone = new Set([...this._partsGone, ...part]);
+      this._originNotice = {
+        text: fmt(STRINGS.mergePartUndoneNotice, { part: label }),
+        undo: null,
+        show: null,
+      };
+      void this._load();
+      const list = `[data-merge-parts="${byHand ? "hand" : "auto"}"]`;
+      this._focusAfterUndo([
+        `${list} [data-undo-part="${index}"]`,
+        ...(index > 0 ? [`${list} [data-undo-part="${index - 1}"]`] : []),
+        byHand ? HAND_UNDO : AUTO_UNDO,
+      ]);
+    });
+  }
+
+  /**
+   * Where focus goes once an Undo, or Done, is in, as what it acted on
+   * goes: the first of `undos` still shown, else the message saying what
+   * was done, else the Status line; never back up to ✕ (#49 review 5).
+   */
+  private _focusAfterUndo(undos: readonly string[], message = true): void {
+    void this.focusFirstAfterRender([
+      ...undos,
+      ...(message ? ["[data-origin-notice]"] : []),
+      `#${STATUS_HEADING}`,
+    ]);
+  }
+
+  /** Takes apart what the user merged in by hand, saying so (#49). */
+  private _undoHandMerge(): void {
+    const parcel = this._parcel;
+    if (!parcel || this._mergeWaits(parcel, handMergeKey)) {
+      return;
+    }
+    const key = handMergeKey(parcel);
+    this._originNotice = null;
+    this._parcelService("undo_merge", { by_hand: true }, () => {
+      this._settledMerge = key;
+      this._originNotice = { text: STRINGS.mergeUndoneNotice, undo: null, show: null };
+      this._focusAfterUndo([AUTO_UNDO]);
     });
   }
 
@@ -2716,7 +3098,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
   }
 
   /** Merges a possible match; the dialog follows the parcel that remains. */
-  private _acceptPossible(match: PossibleMatch): void {
+  private _acceptPossible(match: PossibleMatch, focus: () => void): void {
     const hass = this.hass;
     if (!hass) {
       return;
@@ -2739,13 +3121,13 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
     this._loadPrivate = false;
           void this._load();
         }
-        void this.focusAfterRender("[data-autofocus]");
+        focus();
       },
     );
   }
 
   /** Rules a possible match out: the two parcels are kept apart. */
-  private _dismissPossible(match: PossibleMatch): void {
+  private _dismissPossible(match: PossibleMatch, focus: () => void): void {
     const hass = this.hass;
     if (!hass) {
       return;
@@ -2756,7 +3138,7 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
           suggestion_id: match.suggestionId,
           parcel_id: match.candidateId,
         }),
-      () => void this.focusAfterRender("[data-autofocus]"),
+      focus,
     );
   }
 

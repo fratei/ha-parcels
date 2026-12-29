@@ -196,6 +196,24 @@ describe("the card of a user who isn't an administrator", () => {
     assert.doesNotMatch(html, /> Keep apart </);
   });
 
+  test("keeps a box's \"+1\" when its orders' names are cut (#51)", () => {
+    const box = {
+      ...SAME_ORDER,
+      id: "m4",
+      reason: "box_more",
+      parcel: {
+        ...SAME_ORDER.parcel,
+        name: "3 orders: Escova de dentes elétrica Exemplo; Capa para telemóvel Exemplo, azul; +1",
+        carried_orders: 3,
+      },
+    };
+    const html = renderText(card(true, [box]).render());
+    assert.match(
+      html,
+      /<span class="meta block items-line orders"><span class="items-name">[^<]*;<\/span><span class="items-more">\+1<\/span><\/span>/,
+    );
+  });
+
   test("tells how to settle a shop's news that its order came (#39)", () => {
     const host = card(true);
     host._snapshots.snapshot = normalizeSnapshot({

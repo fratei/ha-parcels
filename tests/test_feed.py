@@ -23,6 +23,7 @@ from custom_components.parcels.feed import FEEDS_KEY, _escape, _fold, feed_count
 from custom_components.parcels.models import PickupRule, ReturnEntry, ReturnOrigin
 from custom_components.parcels.parsers.base import Eta
 
+from . import test_riding as riding
 from .common import OTHER_OWNER, OWNER, add_hub, async_setup_parcels
 from .test_deliveries import TODAY, TOMORROW, nov, on, parcel
 
@@ -221,6 +222,54 @@ async def test_each_feed_shows_what_its_user_may_see(
     await sam_client.close()
     await hass.auth.async_update_user(sam, is_active=False)
     assert (await http.get(sam_feed["path"])).status == HTTPStatus.NOT_FOUND
+
+
+async def test_an_order_riding_along_is_in_its_packages_event(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    hass_ws_client: WebSocketGenerator,
+    hass_client_no_auth: ClientSessionGenerator,
+    hass_admin_user: MockUser,
+    sam: User,
+) -> None:
+    """Today's orders riding along with a package have no event of their
+    own: the package's lists them, by name with the option. Sam's private
+    order rides along in Sam's feed only (#46).
+    """
+    data = engine.data
+    riding.box(data, "box")
+    riding.order(data, "cable", name="Cabo USB-C 2 m")
+    riding.order(
+        data, "gift", items=("Bamboo socks",), private=True, owners=(OTHER_OWNER,)
+    )
+    http = await hass_client_no_auth()
+    alex_feed = await command(
+        await connect(hass, hass_ws_client, hass_admin_user), "calendar_feed/create"
+    )
+    sam_feed = await command(
+        await connect(hass, hass_ws_client, sam), "calendar_feed/create"
+    )
+
+    async def texts() -> tuple[str, str]:
+        alex = await (await http.get(alex_feed["path"])).text()
+        sam_text = await (await http.get(sam_feed["path"])).text()
+        return alex.replace("\r\n ", ""), sam_text.replace("\r\n ", "")
+
+    alex, sam_text = await texts()
+    assert "\\nMay hold 1 Amazon order\r\n" in alex
+    assert "\\nMay hold 2 Amazon orders\r\n" in sam_text
+    for text in (alex, sam_text):
+        assert "UID:cable@" not in text
+        assert "UID:gift@" not in text
+        assert "UID:box@" in text
+
+    hass.config_entries.async_update_entry(
+        engine.entry, options={**engine.entry.options, CONF_ITEM_NAMES: True}
+    )
+    alex, sam_text = await texts()
+    assert "\\nMay hold 1 Amazon order: Cabo USB-C 2 m\r\n" in alex
+    assert "Bamboo socks" not in alex
+    assert "\\nMay hold 2 Amazon orders: Cabo USB-C 2 m\\; Bamboo socks\r\n" in sam_text
 
 
 async def test_a_parcel_not_for_the_home_leaves_the_feed(

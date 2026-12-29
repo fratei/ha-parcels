@@ -690,8 +690,11 @@ async def test_one_alert_per_device_as_a_parcel_goes_out(env: World) -> None:
             [alert] = door(pushes)
             link = alert["data"].get("url") or alert["data"]["clickAction"]
             assert (alert["title"], link) == ("Nobody's home", link_of(parcel))
-            assert alerting(pushes) == [pushes[0]]
-            assert pushes.index(alert) > 0
+            # The other package out for delivery may quietly take the end of
+            # its number first, as the two would read alike (#51).
+            [news] = alerting(pushes)
+            assert news["data"]["tag"].endswith(parcel.id.removeprefix("p_"))
+            assert pushes.index(alert) > pushes.index(news)
     assert iphone.take() == ipad.take() == pixel.take() == []
 
 

@@ -33,6 +33,7 @@ from .statistics import statistics_json
 from .views import NO_PRIVATE_VIEWER, SYSTEM_VIEWER, Viewer, async_viewer
 
 ATTR_ARCHIVED = "archived"
+ATTR_BY_HAND = "by_hand"
 ATTR_CARRIER = "carrier"
 ATTR_DAY = "day"
 ATTR_DEVICE_ID = "device_id"
@@ -132,6 +133,12 @@ UPDATE_SCHEMA = p.Schema(
     }
 )
 PARCEL_SCHEMA = p.Schema({p.Required(ATTR_PARCEL_ID): cv.string})
+UNDO_MERGE_SCHEMA = PARCEL_SCHEMA.extend(
+    {
+        p.Optional(ATTR_BY_HAND): cv.boolean,
+        p.Optional(ATTR_ORIGINS): p.All(_IDS, p.Length(min=1, max=MAX_LIST)),
+    }
+)
 RETURN_SCHEMA = p.Schema({p.Required(ATTR_RETURN_ID): cv.string})
 MERGE_SCHEMA = p.Schema({p.Required(ATTR_PARCEL_IDS): p.All(_IDS, p.Length(min=2))})
 SPLIT_SCHEMA = p.Schema(
@@ -338,6 +345,18 @@ async def _async_merge(call: ServiceCall) -> ServiceResponse:
     return {ATTR_PARCEL_ID: engine.merge(parcel_ids)}
 
 
+async def _async_undo_merge(call: ServiceCall) -> None:
+    engine = _engine(call.hass)
+    viewer = await _caller(call)
+    parcel_id = call.data[ATTR_PARCEL_ID]
+    visible_parcel(engine, viewer, parcel_id)
+    engine.undo_merge(
+        parcel_id,
+        by_hand=call.data.get(ATTR_BY_HAND),
+        origins=call.data.get(ATTR_ORIGINS),
+    )
+
+
 async def _async_split(call: ServiceCall) -> ServiceResponse:
     engine = _engine(call.hass)
     viewer = await _caller(call)
@@ -440,7 +459,9 @@ async def _async_get_deliveries(call: ServiceCall) -> ServiceResponse:
     if persons:
         chosen = ParcelFilter(persons=persons)
         parcels = [parcel for parcel in parcels if chosen.matches(parcel)]
-    found = answer(parcels, viewer, call.data[ATTR_DAY], dt_util.now())
+    found = answer(
+        parcels, viewer, call.data[ATTR_DAY], dt_util.now(), data=engine.data
+    )
     language = speech_language(call.hass, call.data.get(ATTR_LANGUAGE))
     return {
         **answer_json(
@@ -539,8 +560,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
     register(
         DOMAIN,
         SERVICE_UNDO_MERGE,
-        _parcel_service(lambda engine, pid: engine.undo_merge(pid)),
-        PARCEL_SCHEMA,
+        _async_undo_merge,
+        UNDO_MERGE_SCHEMA,
     )
     register(
         DOMAIN,

@@ -36,6 +36,7 @@ from pytest_homeassistant.common import (
 from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.parcels.ai_worker import STAT_KEYS
+from custom_components.parcels.calendar import parcel_event
 from custom_components.parcels.const import (
     CONF_HEADS_UP,
     CONF_INTERVAL_MINUTES,
@@ -67,6 +68,7 @@ from .common import (
 )
 from .factories import contribution
 from .test_notifier import ALEX, Env, Phone
+from .test_riding import box, order
 
 FIXTURES = (
     "carriers/dpd_predict_pt.eml",
@@ -247,6 +249,9 @@ async def test_count_sensors(hass: HomeAssistant, engine: ParcelsEngine) -> None
             "merchant": "Zalando",
             "carrier": "DPD",
             "tracking_number": ZALANDO,
+            "may_hold_orders": 0,
+            "may_hold_out_for_delivery": 0,
+            "may_hold_not_confirmed": 0,
         }
     ]
     assert state.attributes["unit_of_measurement"] == "parcels"
@@ -555,6 +560,9 @@ async def test_private_parcel(hass: HomeAssistant, engine: ParcelsEngine) -> Non
             "window_start": None,
             "window_end": None,
             "private": True,
+            "may_hold_orders": 0,
+            "may_hold_out_for_delivery": 0,
+            "may_hold_not_confirmed": 0,
         }
     ]
     events = await async_get_events(
@@ -577,6 +585,125 @@ async def test_private_parcel(hass: HomeAssistant, engine: ParcelsEngine) -> Non
     states = all_states(hass)
     assert LOCKER not in states
     assert PICKUP_POINT not in states
+
+
+async def test_a_package_counts_once_with_the_orders_it_may_hold(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """Amazon's orders that the day's Correos Express package may hold count
+    and show with it, once: its entry says how many orders it may hold, and
+    its event lists them without their names. Each keeps its status. A
+    private order counts and shows on its own, as before, so nothing in the
+    package's tells of it (#46).
+    """
+    data = engine.data
+    package = box(data, "box")
+    order(data, "lamp", items=("Lumen desk lamp",))
+    order(data, "scarf")
+    order(data, "gift", private=True)
+    engine.async_changed()
+    await hass.async_block_till_done()
+
+    arriving = get(hass, "sensor.parcels_arriving_today")
+    entries = {entry["id"]: entry for entry in arriving.attributes["parcels"]}
+    assert set(entries) == {parcel_with(engine, ZALANDO).id, "box", "gift"}
+    assert arriving.state == "3"
+    assert (entries["box"]["may_hold_orders"], entries["gift"]["may_hold_orders"]) == (
+        2,
+        0,
+    )
+    in_transit = get(hass, "sensor.parcels_in_transit").attributes["parcels"]
+    assert not {"lamp", "scarf"} & {entry["id"] for entry in in_transit}
+    assert get(hass, "binary_sensor.parcels_delivery_today").state == STATE_ON
+    assert data.parcels["lamp"].state.status is ParcelStatus.IN_TRANSIT
+
+    events = await async_get_events(
+        hass, "2026-11-17T00:00:00+00:00", "2026-11-18T00:00:00+00:00"
+    )
+    summaries = [event["summary"] for event in events]
+    assert (summaries.count("Amazon"), summaries.count("Private parcel")) == (1, 1)
+    [held] = [
+        event
+        for event in events
+        if package.state.tracking_number in event.get("description", "")
+    ]
+    assert held["description"].endswith("\nMay hold 2 Amazon orders")
+    assert "Lumen desk lamp" not in str(events)
+
+
+def test_a_package_that_came_may_have_held_its_orders() -> None:
+    """Once the package came, its event says it may have held its orders, as
+    the page does (#46 review 3)."""
+    data = ParcelsData()
+    came = box(
+        data, "box", ParcelStatus.DELIVERED, when=datetime(2026, 11, 17, 9, tzinfo=UTC)
+    )
+    coming = box(data, "other", ParcelStatus.IN_TRANSIT)
+    riders = [order(data, "lamp"), order(data, "scarf")]
+    today = date(2026, 11, 17)
+
+    for package, line in ((came, "May have held"), (coming, "May hold")):
+        event = parcel_event(package, today, riders=riders)
+        assert event is not None
+        assert event.description is not None
+        assert event.description.endswith(f"\n{line} 2 Amazon orders")
+
+
+async def test_a_package_says_how_many_of_its_orders_are_out_for_delivery(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """Amazon says an order riding along is out for delivery while its
+    package is still in transit: the package's entry says so (#46 review)."""
+    data = engine.data
+    box(
+        data, "box", ParcelStatus.IN_TRANSIT, when=datetime(2026, 11, 16, 9, tzinfo=UTC)
+    )
+    order(
+        data,
+        "lamp",
+        ParcelStatus.OUT_FOR_DELIVERY,
+        when=datetime(2026, 11, 17, 8, tzinfo=UTC),
+    )
+    order(data, "scarf")
+    engine.async_changed()
+    await hass.async_block_till_done()
+
+    entries = {
+        entry["id"]: entry
+        for entry in get(hass, "sensor.parcels_arriving_today").attributes["parcels"]
+    }
+    assert "lamp" not in entries
+    assert (
+        entries["box"]["may_hold_orders"],
+        entries["box"]["may_hold_out_for_delivery"],
+    ) == (2, 1)
+
+
+async def test_orders_a_package_that_came_may_have_held_stay_in_transit(
+    hass: HomeAssistant, engine: ParcelsEngine
+) -> None:
+    """A package came, and the orders that may have been in it aren't
+    confirmed: they're no longer arriving today, nor delivered, but stay in
+    transit, as their own status says, so no order is in no count (#46
+    review)."""
+    data = engine.data
+    box(
+        data, "box", ParcelStatus.DELIVERED, when=datetime(2026, 11, 17, 11, tzinfo=UTC)
+    )
+    order(data, "lamp")
+    order(data, "scarf")
+    engine.async_changed()
+    await hass.async_block_till_done()
+
+    def listing(key: str) -> dict[str, dict[str, Any]]:
+        state = get(hass, f"sensor.parcels_{key}")
+        return {entry["id"]: entry for entry in state.attributes["parcels"]}
+
+    assert not {"lamp", "scarf"} & listing("arriving_today").keys()
+    assert {"lamp", "scarf"} <= listing("in_transit").keys()
+    came = listing("delivered_today")["box"]
+    assert (came["may_hold_orders"], came["may_hold_not_confirmed"]) == (2, 2)
+    assert data.parcels["lamp"].state.status is ParcelStatus.IN_TRANSIT
 
 
 async def test_calendar_week(hass: HomeAssistant, engine: ParcelsEngine) -> None:

@@ -67,10 +67,10 @@ describe("the e-mails of a parcel", () => {
     assert.deepEqual(row.facts, [
       "Shop: Example Shop",
       "Sold by Example Seller",
-      "Order …12233",
-      "Order …45566",
+      "Order\u00a0…12233",
+      "Order\u00a0…45566",
       "Shipment 1/2",
-      "DPD No. …67890",
+      "DPD No.\u00a0…67890",
       "Reference …98877",
       "Pickup: Example Locker 12",
     ]);
@@ -95,8 +95,8 @@ describe("the e-mails of a parcel", () => {
 
   test("the carrier and the number show on their own when only one is known", () => {
     assert.deepEqual(one(email({ carrier: "dpd", carrier_name: "DPD" })).facts, ["DPD"]);
-    assert.deepEqual(one(email({ tracking_number: "09981234567890" })).facts, ["No. …67890"]);
-    assert.deepEqual(one(email({ tracking_number: "ABC_1" })).facts, ["No. ABC_1"]);
+    assert.deepEqual(one(email({ tracking_number: "09981234567890" })).facts, ["No.\u00a0…67890"]);
+    assert.deepEqual(one(email({ tracking_number: "ABC_1" })).facts, ["No.\u00a0ABC_1"]);
   });
 
   test("the header names the source", () => {
@@ -191,7 +191,7 @@ describe("the e-mails of a parcel", () => {
     const [order] = rows;
     assert.equal(order!.ai, "part");
     assert.deepEqual(order!.items, ["Lamp", "Bulb"]);
-    assert.deepEqual(order!.facts, ["Order …00001", "UPS No. …56784"]);
+    assert.deepEqual(order!.facts, ["Order\u00a0…00001", "UPS No.\u00a0…56784"]);
     assert.equal(order!.said, `Order confirmation · expected ${formatDate("2026-07-16", GB)}`);
   });
 

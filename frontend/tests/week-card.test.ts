@@ -438,8 +438,84 @@ describe("the stacked week on a narrow card", () => {
   });
 });
 
+describe("a box over several days in the stacked week (#46 review 3)", () => {
+  test("says what it may hold on its orders' day only", () => {
+    const box = expectedOn("box", "2030-03-05", {
+      eta_end: "2030-03-07",
+      merchant: "Amazon",
+      carrier: "correos_express",
+      carrier_name: "Correos Express",
+      tracking_number: "3230000000000011",
+    });
+    const order = expectedOn("order", TODAY, {
+      merchant: "Amazon",
+      order_numbers: ["405-1234567-0000001"],
+      order_label: "Escova",
+      rides_with: ["box"],
+    });
+    const card = weekCard([box, order]);
+    card._narrow = true;
+    const snapshot = card._snapshots.snapshot;
+    assert.ok(snapshot);
+    // The box's question about the order, which "Possibly" would name.
+    card._snapshots.snapshot = {
+      ...snapshot,
+      merge_suggestions: [
+        { id: "m1", reason: "box_more", parcel: box, candidates: [{ ...order, items: ["Escova"] }] },
+      ] as unknown as MergeSuggestion[],
+    };
+    const layout = card._layout();
+    assert.ok(layout);
+    const text = renderText(card._renderStacked(card._snapshots.snapshot, layout, "range"));
+    assert.equal(text.match(/data-parcel-id="box"/g)?.length, 3);
+    assert.equal(text.match(/data-may-hold/g)?.length, 1);
+    const today = text.indexOf('aria-current="date"');
+    const line = text.indexOf("data-may-hold");
+    assert.ok(today < line && line < text.indexOf('<li class="day', today), "on today");
+    // Its other days don't name them as "Possibly" (#49 review 5).
+    assert.doesNotMatch(text, /Possibly/);
+    const alone = weekCard([box]);
+    alone._snapshots.snapshot = {
+      ...card._snapshots.snapshot,
+      parcels: [box],
+    };
+    alone._narrow = true;
+    const without = alone._layout();
+    assert.ok(without);
+    assert.match(
+      renderText(alone._renderStacked(alone._snapshots.snapshot, without, "range")),
+      /Possibly: Escova/,
+    );
+  });
+});
+
+describe("two orders of the same product in the week (#49)", () => {
+  test("each says its order's end; another row doesn't", () => {
+    const twin = (id: string, number: string): Parcel =>
+      expectedOn(id, TODAY, {
+        merchant: "Amazon",
+        order_numbers: [number],
+        items: ["Escova de dentes elétrica Exemplo"],
+      });
+    const card = weekCard([
+      twin("a", "171-0000001-0012345"),
+      twin("b", "171-0000002-0067890"),
+      expectedOn("c", TODAY, { order_numbers: ["4321"] }),
+    ]);
+    card._narrow = true;
+    const snapshot = card._snapshots.snapshot;
+    const layout = card._layout();
+    assert.ok(snapshot && layout);
+    const text = renderText(card._renderStacked(snapshot, layout, "range"));
+    assert.equal(text.match(/data-tag>· Order …12345</g)?.length, 1);
+    assert.equal(text.match(/data-tag>· Order …67890</g)?.length, 1);
+    assert.equal(text.match(/data-tag/g)?.length, 2);
+  });
+});
+
 describe("after the last review decision hides the review card", () => {
-  const CHIP = '.chip[data-parcels~="p2"] button.chip-main';
+  const CHIP =
+    '.chip[data-parcels~="p2"] button.chip-main, .chip[data-riders~="p2"] button.chip-main';
   const HEADING = "h2.title";
   const MERGED: ReviewDone = { parcels: ["p2"], message: "Merged. Nothing else to review." };
 

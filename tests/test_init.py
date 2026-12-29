@@ -2722,7 +2722,8 @@ async def _store_order_news(
     """Read a store's order shipped in ``packages`` packages with DHL, and
     its "delivered" e-mail naming only the order, waiting under review."""
     client = FakeMailClient()
-    for index, number in enumerate(("CE123456785DE", "CE876543216DE")[:packages]):
+    numbers = ("CE123456785DE", "CE876543216DE", "CE111222332DE")
+    for index, number in enumerate(numbers[:packages]):
         client.add(_store_shipped(f"package-{index}", 30 - index, number))
     client.add(_store_mail("done", 1, *STORE_DELIVERED))
     add_hub(hass)
@@ -2844,7 +2845,8 @@ async def test_accepting_order_news_never_guesses_beside_a_package_put_away(
 ) -> None:
     """Accepted while one of the order's packages is on its way and the user
     put the other away before it came, a shop's "delivered" e-mail is
-    refused too: the one put away may be the one that came (#39 round 2)."""
+    refused too: the one put away may be the one that came (#39 round 2).
+    The refusal counts the one put away apart (#51)."""
     engine, item = await _store_order_news(hass)
     [put_away] = [
         parcel.id
@@ -2858,9 +2860,34 @@ async def test_accepting_order_news_never_guesses_beside_a_package_put_away(
     with pytest.raises(ServiceValidationError) as refused:
         engine.review_accept(item.id)
 
-    assert refused.value.translation_key == "order_news_open"
-    assert refused.value.translation_placeholders == {"count": "2"}
+    assert refused.value.translation_key == "order_news_open_one_away"
+    assert refused.value.translation_placeholders == {"away": "1"}
+    assert str(refused.value).startswith(
+        "One package of this order is on its way, and you put away 1 more. "
+        "Select Edit and add the tracking number of the one that came"
+    )
     assert set(_statuses(engine).values()) == {ParcelStatus.SHIPPED}
+
+
+async def test_a_refusal_counts_the_packages_put_away_apart(
+    hass: HomeAssistant,
+) -> None:
+    """With two packages on their way and one put away, the refusal says
+    two are on their way and one was put away (#51)."""
+    engine, item = await _store_order_news(hass, packages=3)
+    [put_away] = [
+        parcel.id
+        for parcel in engine.data.parcels.values()
+        if parcel.state.tracking_number == "CE111222332DE"
+    ]
+    archive_parcel(engine.data, put_away, dt_util.utcnow())
+    engine.async_changed()
+
+    with pytest.raises(ServiceValidationError) as refused:
+        engine.review_accept(item.id)
+
+    assert refused.value.translation_key == "order_news_open_away"
+    assert refused.value.translation_placeholders == {"count": "2", "away": "1"}
 
 
 async def test_accepting_order_news_closes_the_one_package_on_its_way(

@@ -86,10 +86,12 @@ not merged.
 
 :func:`boxes_of_day` tells delivery day which of the day's orders without a
 carrier's number a carrier's package of the day may hold, so it counts
-packages rather than records. That is a guess, never a merge. Amazon's
-tracking narrows it before the link: a shipment goes with the packages
-repeating its times, and not with a delivered package that the Parcel app
-showed while still showing the shipment on its way.
+packages rather than records; :mod:`.riding` makes everything else count
+them so too (#46). That is a guess, never a merge. Amazon's tracking
+narrows it before the link: a shipment goes with the packages repeating its
+times, not with a delivered package that the Parcel app showed while still
+showing the shipment on its way, and once it came, only with a package that
+came within minutes of it.
 """
 
 from __future__ import annotations
@@ -127,6 +129,8 @@ from .models import (
     PARCELAPP_PREFIX,
     TYPED_ORDER_MARK,
     AutoMerge,
+    HandMerge,
+    MergeSide,
     Order,
     Origin,
     Parcel,
@@ -168,6 +172,7 @@ from .parsers.items import (
     loose_same_key,
     same_key,
 )
+from .parsers.lang import fold
 from .parsers.senders import (
     is_free_mail,
     lookup,
@@ -212,6 +217,9 @@ DOMAIN_ABSORB_WINDOW = timedelta(days=7)
 PLACE_ROUNDS = 4
 # A delivery this many days around a parcel's dates counts for inference.
 INFER_MARGIN = timedelta(days=1)
+# An order a day late is still on its way: a delivery is inferred only once
+# this many days after its last expected day have ended (#52).
+INFER_AFTER = timedelta(days=1)
 # How far back the diagnostics count Amazon's shipment IDs, and the kinds of
 # Amazon e-mails that never link a shipment.
 RECENT_AMAZON = timedelta(days=30)
@@ -226,6 +234,20 @@ EARLY_DAYS = timedelta(days=7)
 SELLER_KEY_MIN_LENGTH = 4
 # An order delivered this long before or after a package wasn't in it.
 BOX_DELIVERY_SLACK = timedelta(hours=3)
+# An order Amazon's tracking says came may be in a package of the day only
+# when the package came this close to it: a package that came at another time
+# held other orders, and one Parcels never hears of may hold it (#46).
+RIDE_CAME_GAP = timedelta(minutes=10)
+# A shop ships an order before its carrier scans the package: an order whose
+# shop said it shipped this long after a package was first seen moving isn't
+# in it (#46 review, review 4). For what a package may hold, its day's names,
+# the shorter one: a wrong name is a mix-up (#46 review 3).
+SHIPPED_AFTER_SCAN = timedelta(hours=24)
+RIDE_SHIPPED_AFTER_SCAN = timedelta(hours=6)
+# Amazon sends the "Shipped" e-mails of everything in one package within this
+# long of each other, and those of different packages further apart (#46
+# review 4).
+SENT_TOGETHER = timedelta(minutes=5)
 # Amazon's tracking of a shipment repeats the scans of the carrier's package
 # that holds it, to the minute. One of the package's own events agrees with
 # one of Amazon's this little before or after it: Amazon gives minutes, and
@@ -1261,7 +1283,7 @@ ORDER_NEWS_OPEN = "open"
 
 def accepted_order_news(
     data: ParcelsData, contribution: Contribution
-) -> tuple[str, Parcel | None, int]:
+) -> tuple[str, Parcel | None, int, int]:
     """Return how the user's acceptance of a shop's news that its order's
     package came, or went back, applies, naming no package (#39 round 1).
 
@@ -1270,10 +1292,11 @@ def accepted_order_news(
     closed and one package with a tracking number on its way, it closes
     that one, as the user confirmed (``ORDER_NEWS_CLOSE``, with it). With
     several on their way, or one and another put away before it came,
-    Parcels doesn't guess (``ORDER_NEWS_OPEN``, with how many): the user
-    adds the number of the one that came (#39 round 2). Otherwise, when it
-    names its package or the order has none with a tracking number, it
-    applies as read (``ORDER_NEWS_AS_READ``).
+    Parcels doesn't guess (``ORDER_NEWS_OPEN``, with how many are on their
+    way and how many were put away, #51): the user adds the number of the
+    one that came (#39 round 2). Otherwise, when it names its package or the
+    order has none with a tracking number, it applies as read
+    (``ORDER_NEWS_AS_READ``).
     """
     origin = replace(contribution.origin, confirmed=False)
     _normalise(origin)
@@ -1283,21 +1306,21 @@ def accepted_order_news(
     if not _order_closing(origin, events) or _number_targets(
         data, replace(contribution, origin=origin)
     ):
-        return ORDER_NEWS_AS_READ, None, 0
+        return ORDER_NEWS_AS_READ, None, 0, 0
     tracked, named = _tracked_order_packages(data, origin, events)
     if not tracked or named is not None:
-        return ORDER_NEWS_AS_READ, None, 0
+        return ORDER_NEWS_AS_READ, None, 0, 0
     if _closed_packages(tracked):
-        return ORDER_NEWS_NOTE, None, 0
+        return ORDER_NEWS_NOTE, None, 0, 0
     on_the_way = [
         parcel for parcel in tracked if parcel.archived is None and not parcel.not_mine
     ]
     if len(tracked) == 1 and on_the_way:
-        return ORDER_NEWS_CLOSE, on_the_way[0], 1
+        return ORDER_NEWS_CLOSE, on_the_way[0], 1, 0
     if on_the_way:
         # None is closed: a package put away on its way may be the one.
-        return ORDER_NEWS_OPEN, None, len(tracked)
-    return ORDER_NEWS_AS_READ, None, 0
+        return ORDER_NEWS_OPEN, None, len(on_the_way), len(tracked) - len(on_the_way)
+    return ORDER_NEWS_AS_READ, None, 0, 0
 
 
 def _accept_order_news(data: ParcelsData, contribution: Contribution) -> None:
@@ -1306,7 +1329,7 @@ def _accept_order_news(data: ParcelsData, contribution: Contribution) -> None:
     applies it (#39 round 1): it names the one package of the order on its
     way, or it's read as the shop's news, a note or held, never closing a
     package that may still be on its way."""
-    answer, package, _count = accepted_order_news(data, contribution)
+    answer, package, _count, _away = accepted_order_news(data, contribution)
     origin = contribution.origin
     if answer == ORDER_NEWS_CLOSE and package is not None:
         origin.tracking_number = package.state.tracking_number
@@ -1877,6 +1900,20 @@ def _order_closing(origin: Origin, events: Iterable[ParcelEvent]) -> bool:
             event.status in (ParcelStatus.DELIVERED, ParcelStatus.RETURNED)
             for event in events
         )
+    )
+
+
+def _delivered_unnamed(origin: Origin, events: Iterable[ParcelEvent]) -> bool:
+    """Return True for news that an order was delivered that names no
+    carrier's package, as Amazon's "Delivered" for a shipment whose
+    "Shipped" came late. It never joins a package that hasn't come by the
+    shop and the day: it waits as a parcel of its own, and pairs once the
+    carrier says the package came (see :func:`_pair_by_day`, #51).
+    """
+    return (
+        not origin.tracking_number
+        and not origin.reference
+        and any(event.status is ParcelStatus.DELIVERED for event in events)
     )
 
 
@@ -2461,13 +2498,17 @@ def _heuristic_target(data: ParcelsData, contribution: Contribution) -> str | No
     other items, or another carrier, than the e-mail's isn't a candidate.
     Nor is an Amazon shipment the Parcel app follows for a carrier's e-mail
     about a package its tracking doesn't point to, when it points to some:
-    see :func:`_points_away`.
+    see :func:`_points_away`. News that an order was delivered, naming no
+    package, isn't weighed here: every candidate is still to come (see
+    :func:`_delivered_unnamed`). Nor is a package first scanned over a day
+    before the order shipped (see :func:`_shipped_too_late`).
     """
     origin = contribution.origin
     eta = _contribution_eta(contribution.events)
     wanted = merchant_key(origin.merchant)
     if not wanted or eta is None:
         return None
+    incoming = _as_parcel(contribution)
     candidates = [
         parcel
         for parcel in data.parcels.values()
@@ -2478,6 +2519,8 @@ def _heuristic_target(data: ParcelsData, contribution: Contribution) -> str | No
         and _could_arrive(parcel.state.eta, eta.start, eta.end)
         and _same_carrier(parcel.state.carrier, origin.carrier)
         and not _conflicts(parcel, origin)
+        and not _shipped_too_late(incoming, parcel)
+        and not _shipped_too_late(parcel, incoming)
     ]
     if candidates and (items := _item_keys(origin.items)):
         noise = _noise_items(data.parcels.values())
@@ -2494,6 +2537,19 @@ def _heuristic_target(data: ParcelsData, contribution: Contribution) -> str | No
     return None if _points_away(data, only, contribution) else only.id
 
 
+def _as_parcel(contribution: Contribution) -> Parcel:
+    """Return the parcel an e-mail would make on its own."""
+    origin = contribution.origin
+    return Parcel(
+        id=_INCOMING,
+        created=origin.time,
+        updated=origin.time,
+        origins={origin.id: origin},
+        events=list(contribution.events),
+        private=contribution.private,
+    )
+
+
 def _points_away(
     data: ParcelsData, shipment: Parcel, contribution: Contribution
 ) -> bool:
@@ -2505,15 +2561,7 @@ def _points_away(
     """
     if not _is_shipment(shipment):
         return False
-    origin = contribution.origin
-    package = Parcel(
-        id=_INCOMING,
-        created=origin.time,
-        updated=origin.time,
-        origins={origin.id: origin},
-        events=list(contribution.events),
-        private=contribution.private,
-    )
+    package = _as_parcel(contribution)
     if not _is_box(package):
         return False
     found = _pointed(shipment, [*_boxes(data), package], _apart_checker(data))
@@ -2704,14 +2752,7 @@ def _number_targets(data: ParcelsData, contribution: Contribution) -> set[str]:
     given = orders_as_numbers(origin)
     if not own and not given:
         return set()
-    incoming = Parcel(
-        id=_INCOMING,
-        created=origin.time,
-        updated=origin.time,
-        origins={origin.id: origin},
-        events=list(contribution.events),
-        private=contribution.private,
-    )
+    incoming = _as_parcel(contribution)
     found: dict[str, str] = {}
     for pid, parcel in data.parcels.items():
         if (
@@ -3106,6 +3147,7 @@ def apply_contribution(
         not targets
         and not ambiguous
         and not contribution.attach_only
+        and not _delivered_unnamed(origin, events)
         and (heuristic := _heuristic_target(data, contribution))
         and allowed(heuristic, REASON_SAME_MERCHANT_ETA)
     ):
@@ -3345,6 +3387,10 @@ def merge_parcels(
     others = [data.parcels[pid] for pid in dict.fromkeys(other_ids) if pid != target_id]
     # A private parcel's people stay its own: the others' don't join them.
     private_owners = joined_owners(target, *others)
+    # What the user merged into any of them can still be undone.
+    target.hand_merged = HandMerge.join(
+        target.hand_merged, *(other.hand_merged for other in others)
+    )
     not_mine = [parcel for parcel in (target, *others) if parcel.not_mine]
     if not_mine:
         target.not_mine = True
@@ -3390,12 +3436,271 @@ def merge_by_hand(
     The e-mails that only a shipment's reference or their order placed stay
     where the user put them: reconciling no longer moves them to another
     package. Pairs the user kept apart that this merge joins are forgotten.
+    What each parcel brought is noted, for Undo (see :func:`undo_hand_merge`),
+    with each one's privacy and people.
     """
     groups = _origin_groups(data, (target_id, *other_ids))
+    brought = _brought(data, target_id, other_ids)
+    base = _hand_base(data.parcels[target_id])
     parcel = merge_parcels(data, target_id, other_ids, now)
+    _note_hand_merge(parcel, brought, base, now)
     _keep_where_put(parcel)
     _forget_kept_apart(data, groups)
     return parcel
+
+
+def _brought(
+    data: ParcelsData, target_id: str, other_ids: Iterable[str]
+) -> list[tuple[tuple[str, ...], MergeSide]]:
+    """Return the origins each parcel merged into ``target_id`` brings itself,
+    with its own privacy and people.
+
+    What was merged into it by hand before is noted already, as its own; its
+    own privacy and people are those before its first merge.
+    """
+    brought: list[tuple[tuple[str, ...], MergeSide]] = []
+    for other_id in dict.fromkeys(other_ids):
+        if other_id == target_id or (other := data.parcels.get(other_id)) is None:
+            continue
+        noted = other.hand_merged.all_origins if other.hand_merged else set()
+        if own := tuple(sorted(oid for oid in other.origins if oid not in noted)):
+            brought.append((own, _hand_base(other)[0]))
+    return brought
+
+
+def _hand_base(parcel: Parcel) -> tuple[MergeSide, tuple[str, ...]]:
+    """Return a parcel's own privacy and people before its first merge by
+    hand, with its own origins then (#49 review 5)."""
+    record = parcel.hand_merged
+    if record is not None and record.base is not None:
+        return record.base, record.base_origins
+    noted = record.all_origins if record is not None else set()
+    return MergeSide.of(parcel), tuple(
+        sorted(oid for oid in parcel.origins if oid not in noted)
+    )
+
+
+def _note_hand_merge(
+    parcel: Parcel,
+    brought: Sequence[tuple[tuple[str, ...], MergeSide]],
+    base: tuple[MergeSide, tuple[str, ...]],
+    now: datetime,
+) -> None:
+    """Note what a merge by hand put into a parcel, for Undo: each parcel's
+    origins, privacy and people, the parcel's own before its first merge,
+    and what it shows right after (#49 review 5)."""
+    if not brought:
+        return
+    record = HandMerge.join(
+        parcel.hand_merged,
+        HandMerge(
+            at=now,
+            groups=tuple(origins for origins, _side in brought),
+            sides=tuple(side for _origins, side in brought),
+        ),
+    )
+    assert record is not None
+    parcel.hand_merged = replace(
+        record, base=base[0], base_origins=base[1], after=MergeSide.of(parcel)
+    )
+
+
+def undo_hand_merge(
+    data: ParcelsData,
+    parcel_id: str,
+    now: datetime,
+    origins: Collection[str] | None = None,
+) -> Parcel | None:
+    """Take apart what the user merged into a parcel by hand (#49).
+
+    Each parcel merged in leaves as a parcel of its own, with the e-mails
+    that share its tracking number or shipment, and those that came after
+    the merge naming only its own keys (see :func:`_with_later_news`), and
+    is kept apart from the rest, as an automatic merge's Undo does (see
+    :func:`undo_auto_merge`). Each gets back its privacy and people, and so
+    does the parcel that stays, unless the user changed them after the
+    merge: that choice counts for both (#49 review 5). With ``origins``,
+    only the parcels merged in that hold them leave, and the others can
+    still be undone (#51). Returns the first parcel split off; None when
+    nothing could leave.
+    """
+    parcel = data.parcels[parcel_id]
+    record = parcel.hand_merged
+    if record is None:
+        return None
+    pairs = _hand_pairs(parcel)
+    parts = [part for part, _side in pairs]
+    if origins is not None:
+        chosen = _chosen(parts, origins)
+        pairs = [pair for pair in pairs if any(pair[0] is part for part in chosen)]
+        parts = chosen
+        remaining = record.without(set().union(*parts))
+    else:
+        remaining = None
+    now_side = MergeSide.of(parcel)
+    after = record.after
+    privacy = after is not None and now_side.privacy == after.privacy
+    people = after is not None and now_side.people == after.people
+    parcel.hand_merged = remaining
+    parcel.touch(now)
+    sides = [side for _part, side in pairs]
+    left: set[int] = set()
+
+    def give_back(index: int, new: Parcel) -> None:
+        left.add(index)
+        if after is not None:
+            _give_side(new, sides[index], now_side, privacy=privacy, people=people)
+            new.touch(now)
+
+    first = _undo_split(data, parcel, parts, now, give_back)
+    staying = [record.base]
+    if remaining is not None:
+        staying.extend(remaining.side(index) for index in range(len(remaining.groups)))
+    # A part that couldn't leave, or a side not known, keeps what it has.
+    if after is not None and len(left) == len(parts) and None not in staying:
+        _give_side(
+            parcel,
+            MergeSide.joined(side for side in staying if side is not None),
+            now_side,
+            privacy=privacy,
+            people=people,
+        )
+        parcel.touch(now)
+        if parcel.hand_merged is not None:
+            parcel.hand_merged = replace(parcel.hand_merged, after=MergeSide.of(parcel))
+    return first
+
+
+def _give_side(
+    parcel: Parcel,
+    side: MergeSide | None,
+    now_side: MergeSide,
+    *,
+    privacy: bool,
+    people: bool,
+) -> None:
+    """Give a parcel back its privacy and people from before a merge by
+    hand, or those the user chose for the merged parcel since (#49 review 5).
+
+    Without ``privacy`` (``people``), the user changed them after the merge:
+    the merged parcel's count for both sides. Unknown, a side keeps what it
+    has.
+    """
+    privacy_side = side if privacy else now_side
+    if privacy_side is not None:
+        parcel.private = privacy_side.private
+        parcel.private_owners = privacy_side.owners if privacy_side.private else None
+    people_side = side if people else now_side
+    if people_side is not None:
+        parcel.recipient_yes = people_side.recipient_yes
+        parcel.recipient_no = people_side.recipient_no
+
+
+def auto_parts(parcel: Parcel) -> list[set[str]]:
+    """Return the origins that leave a parcel when its guess is undone, one
+    set per parcel that comes back (see :func:`undo_auto_merge`)."""
+    return _undo_parts(parcel.auto_merged, parcel) if parcel.auto_merged else []
+
+
+def is_hand_part(parcel: Parcel, origins: Collection[str]) -> bool:
+    """Return whether origins are exactly what one merge by hand brought into
+    a parcel, or the part its Undo takes (see :func:`hand_parts`)."""
+    if (record := parcel.hand_merged) is None:
+        return False
+    moving = set(origins)
+    return moving in [
+        set(group) & parcel.origins.keys() for group in record.groups
+    ] or moving in hand_parts(parcel)
+
+
+def hand_parts(parcel: Parcel) -> list[set[str]]:
+    """Return the origins that leave a parcel when the merges the user made
+    are undone, one set per parcel merged in."""
+    return [part for part, _side in _hand_pairs(parcel)]
+
+
+def _hand_pairs(parcel: Parcel) -> list[tuple[set[str], MergeSide | None]]:
+    """Return the origins each parcel merged in by hand takes when undone,
+    with its privacy and people before the merge."""
+    record = parcel.hand_merged
+    if record is None:
+        return []
+    pairs = [
+        (part, record.side(index))
+        for index, group in enumerate(record.groups)
+        if (part := set(group) & parcel.origins.keys())
+    ]
+    parts = [part for part, _side in pairs]
+    _with_later_news(parcel, record, parts)
+    _with_linked(parts, parcel)
+    return pairs
+
+
+def _with_later_news(parcel: Parcel, record: HandMerge, parts: list[set[str]]) -> None:
+    """Add to each part the e-mails that came after the merge and name only
+    its own order numbers, tracking numbers, shipments or references.
+
+    One naming two sides, or none, stays with the parcel (#49 review 5); so
+    do the user's edits, a delivery marked by hand included. Without the
+    parcel's own origins before the merge, nothing is added.
+    """
+    if not record.base_origins:
+        return
+    before = set(record.base_origins) | record.all_origins
+    edits = manual_origin_id(parcel.id)
+    later = [oid for oid in parcel.origins if oid not in before and oid != edits]
+    if not later:
+        return
+    keys = [_keys_of(parcel, part) for part in parts]
+    staying = _keys_of(parcel, record.base_origins)
+    for oid in later:
+        named = _origin_keys(parcel.origins[oid])
+        if not named or named & staying:
+            continue
+        sides = [index for index, part in enumerate(keys) if named & part]
+        if len(sides) == 1:
+            parts[sides[0]].add(oid)
+
+
+def _keys_of(parcel: Parcel, origins: Iterable[str]) -> set[str]:
+    """Return the keys a parcel's origins name (see :func:`_origin_keys`)."""
+    keys: set[str] = set()
+    for oid in origins:
+        if (origin := parcel.origins.get(oid)) is not None:
+            keys |= _origin_keys(origin)
+    return keys
+
+
+def _origin_keys(origin: Origin) -> set[str]:
+    """Return what an origin names its parcel by: order numbers, a tracking
+    number, an Amazon shipment and a reference."""
+    keys = set(origin_order_keys(origin))
+    if number := _number_text(origin):
+        keys.add(f"num:{number}")
+    if origin.amazon_shipment_id:
+        keys.add(f"shp:{shipment_base(origin.amazon_shipment_id)}")
+    if origin.reference and (
+        reference := re.sub(r"[^0-9A-Z]", "", origin.reference.upper())
+    ):
+        keys.add(f"ref:{reference}")
+    return keys
+
+
+def named_keys(parcel: Parcel) -> frozenset[str]:
+    """Return what a parcel's origins name it by (see :func:`_origin_keys`).
+
+    An order or a package that joins or leaves the parcel changes them; news
+    of what it holds already doesn't.
+    """
+    return frozenset(_keys_of(parcel, parcel.origins))
+
+
+def _chosen(parts: list[set[str]], origins: Collection[str]) -> list[set[str]]:
+    """Return the parts that hold some of ``origins``; raise when none does."""
+    chosen = [part for part in parts if not part.isdisjoint(origins)]
+    if not chosen:
+        raise DedupError("unknown_origin")
+    return chosen
 
 
 def split_problem(parcel: Parcel, moving: Collection[str]) -> str | None:
@@ -3429,12 +3734,20 @@ def split_parcel(
 
     The user's edits stay with the original parcel, and the two parcels are
     kept apart, so reconciling doesn't merge them again. Raises DedupError
-    when the split is impossible (see :func:`split_problem`).
+    when the split is impossible (see :func:`split_problem`). Splitting
+    exactly what one merge by hand brought, or the part its Undo takes, is
+    that Undo: the part, and the parcel that stays, get back their privacy
+    and people (#49 review 5).
     """
     parcel = data.parcels[parcel_id]
     moving = set(origin_ids)
     if (problem := split_problem(parcel, moving)) is not None:
         raise DedupError(problem)
+    if (
+        is_hand_part(parcel, moving)
+        and (undone := undo_hand_merge(data, parcel_id, now, moving)) is not None
+    ):
+        return undone
     new = _split(data, parcel, moving, now)
     keep_apart(data, parcel, new)
     return new
@@ -3457,6 +3770,8 @@ def _split(
     parcel.events = [event for event in parcel.events if event.origin not in moving]
     if parcel.auto_merged and parcel.auto_merged.all_origins & set(moving):
         parcel.auto_merged = None
+    if parcel.hand_merged is not None:
+        parcel.hand_merged = parcel.hand_merged.without(moving)
     data.parcels[new.id] = new
     parcel.touch(now)
     new.touch(now)
@@ -3466,33 +3781,88 @@ def _split(
     return new
 
 
-def undo_auto_merge(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel | None:
+def undo_auto_merge(
+    data: ParcelsData,
+    parcel_id: str,
+    now: datetime,
+    origins: Collection[str] | None = None,
+    *,
+    box_stays: bool = False,
+) -> Parcel | None:
     """Undo a heuristic merge, returning the parcel that was split off.
 
     The origins that were linked by the heuristic leave together with every
     origin that shares their tracking number or shipment. When the flag has
     groups, such as Amazon shipments linked one by one to the package that
     carried them, each group leaves as its own parcel, and the first is
-    returned. When nothing would be left behind, only the flag is cleared
-    and None is returned. The parcels are then kept apart, so they aren't
-    merged again.
+    returned; with ``origins``, only the groups that hold them leave, and
+    the others stay to check (#51). With ``box_stays``, as when Parcels takes
+    its own guess apart, the carrier's package keeps the parcel (see
+    :func:`_leaving`). When nothing would be left behind, only the flag is
+    cleared and None is returned. The parcels are then kept apart, so they
+    aren't merged again.
     """
     parcel = data.parcels[parcel_id]
     flag = parcel.auto_merged
-    parcel.auto_merged = None
-    parcel.touch(now)
     if flag is None:
         return None
-    first: Parcel | None = None
     parts = _undo_parts(flag, parcel)
-    # A carrier's box: the orders that leave it may still be in it.
+    if origins is not None:
+        parts = _chosen(parts, origins)
+    parcel.auto_merged = None
+    parcel.touch(now)
+    if box_stays and len(parts) == 1 and origins is None:
+        parts = [_leaving(parcel, parts[0])]
+    first = _undo_split(data, parcel, parts, now)
+    if origins is not None:
+        _shrink_flag(parcel, flag)
+    return first
+
+
+def _leaving(parcel: Parcel, part: set[str]) -> set[str]:
+    """Return what leaves a parcel when Parcels takes its guess apart: the
+    carrier's package keeps the parcel's ID (#51).
+
+    When the guess put the package into an order, the order leaves instead,
+    so devices that were told of the package hear no news of it again, and
+    it isn't a parcel added. The user's edits stay with the ID: a parcel
+    with edits keeps the order there.
+    """
+    rest = set(parcel.origins) - part
+    if (
+        not rest
+        or manual_origin_id(parcel.id) in parcel.origins
+        or not _side(parcel, part).state.tracking_number
+        or _side(parcel, rest).state.tracking_number
+        or split_problem(parcel, rest) is not None
+    ):
+        return part
+    return rest
+
+
+def _undo_split(
+    data: ParcelsData,
+    parcel: Parcel,
+    parts: Sequence[set[str]],
+    now: datetime,
+    made: Callable[[int, Parcel], None] | None = None,
+) -> Parcel | None:
+    """Split each part off a parcel and keep it apart; return the first.
+
+    A part that can't leave stays. When the parcel is a carrier's box, an
+    order that leaves it may still be in it (see :func:`_record_undone`).
+    ``made`` is told of each part that left, by its index, and its parcel.
+    """
+    first: Parcel | None = None
     box = _is_box(parcel)
     staying = frozenset(parcel.origins).difference(*parts)
-    for part in parts:
+    for index, part in enumerate(parts):
         try:
-            new = split_parcel(data, parcel_id, part, now)
+            new = split_parcel(data, parcel.id, part, now)
         except DedupError:
             continue
+        if made is not None:
+            made(index, new)
         if box and staying and not new.state.tracking_number:
             _record_undone(data, staying, new, now)
         first = first or new
@@ -3647,7 +4017,12 @@ def _undo_parts(flag: AutoMerge, parcel: Parcel) -> list[set[str]]:
     grouped = {oid for group in flag.groups for oid in group}
     parts = [set(group) & present for group in flag.groups]
     parts.append(present - grouped)
-    parts = [part for part in parts if part]
+    return _with_linked([part for part in parts if part], parcel)
+
+
+def _with_linked(parts: list[set[str]], parcel: Parcel) -> list[set[str]]:
+    """Add to each part the origins that share its tracking number or
+    shipment, unless another part took them first."""
     taken = set().union(*parts)
     for part in parts:
         pending = [parcel.origins[oid] for oid in part]
@@ -3744,6 +4119,7 @@ def message_shells(data: ParcelsData, message_hash: str) -> tuple[ParcelShell, .
                 recipient_yes=parcel.recipient_yes,
                 recipient_no=parcel.recipient_no,
                 auto_merged=replace(flag) if flag is not None else None,
+                hand_merged=parcel.hand_merged,
                 lost=lost,
                 kept_origins=tuple(
                     Origin.from_dict(origin.as_dict()) for origin in rest
@@ -3853,6 +4229,39 @@ def restore_flag(parcel: Parcel, flag: AutoMerge | None) -> None:
     )
 
 
+def restore_hand_merge(parcel: Parcel, record: HandMerge | None) -> None:
+    """Put back what an e-mail read again took away of a parcel's merges by
+    hand, with the origins the parcel holds again."""
+    if record is None:
+        return
+    held = set(parcel.origins)
+    current = parcel.hand_merged
+    groups = [list(group) for group in current.groups] if current else []
+    sides = [current.side(index) for index in range(len(groups))] if current else []
+    known = {oid for group in groups for oid in group}
+    for index, group in enumerate(record.groups):
+        back = [oid for oid in group if oid in held and oid not in known]
+        if not back:
+            continue
+        known.update(back)
+        joined = next((mine for mine in groups if set(mine) & set(group)), None)
+        if joined is not None:
+            joined.extend(back)
+        else:
+            groups.append(back)
+            sides.append(record.side(index))
+    if groups:
+        kept = current if current is not None and current.base is not None else record
+        parcel.hand_merged = HandMerge(
+            at=max(record.at, current.at) if current else record.at,
+            groups=tuple(tuple(group) for group in groups),
+            sides=tuple(sides) if any(sides) else (),
+            base=kept.base,
+            base_origins=kept.base_origins,
+            after=current.after if current is not None else record.after,
+        )
+
+
 def remove_return_origins(data: ParcelsData, message_hash: str, now: datetime) -> bool:
     """Remove what an e-mail said about customer returns.
 
@@ -3910,6 +4319,8 @@ def remove_origins(
                     if (kept := tuple(oid for oid in group if oid not in removed))
                 ),
             )
+    if parcel.hand_merged is not None:
+        parcel.hand_merged = parcel.hand_merged.without(removed)
     if parcel.origins:
         parcel.touch(now)
         _record_orders(data, parcel, now)
@@ -4764,6 +5175,25 @@ def _news_times(parcel: Parcel) -> list[datetime]:
 def first_news(parcel: Parcel) -> datetime | None:
     """Return when a mailbox, 17TRACK or Parcel first told about a parcel."""
     return min(_news_times(parcel), default=None)
+
+
+def _news_before_delivery(parcel: Parcel) -> datetime | None:
+    """Return when news other than reports of its delivery first told about
+    a parcel: none for an order known only by its "Delivered" (#51)."""
+    reports: dict[str, bool] = {}
+    for event in parcel.events:
+        if event.origin is not None:
+            reports[event.origin] = reports.get(event.origin, True) and (
+                event.status is ParcelStatus.DELIVERED
+            )
+    return min(
+        (
+            origin.time
+            for oid, origin in parcel.origins.items()
+            if origin.source is not Source.MANUAL and not reports.get(oid, False)
+        ),
+        default=None,
+    )
 
 
 _SENT = frozenset({ParcelStatus.SHIPPED, ParcelStatus.IN_TRANSIT})
@@ -5817,6 +6247,24 @@ _INFO_RECEIVED_PHRASES = (
     "informazioni ricevute",
     "zending aangemeld",
 )
+# What carriers write when the sender made the label, before they have the
+# package: no scan, so no time it was seen at. Only for the first real scan
+# (see _real_scans); joins by scans use _INFO_RECEIVED_PHRASES (#46 review 3).
+_LABEL_MADE_PHRASES = (
+    "a informacao sobre o envio foi recebida",
+    "aguarda entrada",
+    "foram introduzidos no sistema",
+    "hemos recibido la informacion",
+    "hemos recibido los datos",
+    "instruction data for this shipment",
+    "shipper created a label",
+    "shipment information sent",
+    "shipment has been registered",
+    "order submitted",
+    "auftragsdaten",
+    "vom absender elektronisch",
+    "is aangemeld",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -5844,6 +6292,8 @@ class _Mark:
     place: str | None = None
     scan: bool = False
     info: bool = False
+    # Any carrier's words for the label made, "information received"'s too.
+    label: bool = False
 
 
 def _info_received(event: ParcelEvent) -> bool:
@@ -5853,6 +6303,35 @@ def _info_received(event: ParcelEvent) -> bool:
         and phrase_regex(_INFO_RECEIVED_PHRASES).search(fold_text(event.label or ""))
         is not None
     )
+
+
+def label_made(event: ParcelEvent) -> bool:
+    """Return whether an event only says the sender made the label."""
+    return _info_received(event) or (
+        bool(event.label)
+        and phrase_regex(_LABEL_MADE_PHRASES).search(fold_text(event.label or ""))
+        is not None
+    )
+
+
+# What the Parcel app's only event of an Amazon order it got no shipment
+# news of says in its languages: "Ordered", "Pedido". With code 8, that
+# order is ordered, not shipped (#40).
+ORDERED_EVENT_RE = re.compile(
+    r"(?:ordered|order placed|pedido(?: (?:realizado|efetuado|efectuado))?"
+    r"|encomenda(?: efetuada)?|encomendado|bestellt|bestellung aufgegeben"
+    r"|commande(?: passee)?|ordinato|ordine effettuato|besteld"
+    r"|bestelling geplaatst)"
+)
+
+
+def ordered_event(info: str | None) -> bool:
+    """Return whether a Parcel app event says only that the order was placed,
+    wherever: "Pedido", "Ordered, Madrid"."""
+    if not info:
+        return False
+    text = fold(info).split(",", 1)[0].strip(" .")
+    return bool(ORDERED_EVENT_RE.fullmatch(text))
 
 
 def _van_out(event: ParcelEvent) -> bool:
@@ -5935,6 +6414,24 @@ def _is_box(parcel: Parcel) -> bool:
         if _amazon_tracking(origin):
             carried |= keys
     return parcel_order_keys(parcel) <= carried
+
+
+def _day_box(parcel: Parcel) -> bool:
+    """Return whether a carrier's package may hold the day's orders, for
+    showing and counting them (see :func:`boxes_of_day`, #46).
+
+    It may while no shop's own e-mail names its number with an order: the
+    orders that joined it, by a guess, a scan or by hand, don't change that,
+    nor does Amazon's e-mail giving a shipment's number (#38). Unlike
+    :func:`_is_box`, it decides no merge and asks no question.
+    """
+    state = parcel.state
+    return bool(state.tracking_number) and not any(
+        origin.tracking_number
+        and origin_order_keys(origin, state.merchant)
+        and not (origin.amazon_shipment_id and _amazon_mail(origin))
+        for origin in parcel.origins.values()
+    )
 
 
 def _own_origin(origin: Origin) -> bool:
@@ -6106,7 +6603,13 @@ def _box_evidence(box: Parcel) -> tuple[list[_Mark], list[_Mark]]:
             delivered.append(_Mark(event.time, _place(event), scan))
         elif scan and not _van_out(event):
             further.append(
-                _Mark(event.time, _place(event), scan=True, info=_info_received(event))
+                _Mark(
+                    event.time,
+                    _place(event),
+                    scan=True,
+                    info=_info_received(event),
+                    label=label_made(event),
+                )
             )
     mails = sorted(
         (origin for origin in own.values() if origin.message is not None),
@@ -6367,7 +6870,7 @@ def _undo_amazon_guesses(
             continue
         if later:
             parcel.auto_merged = _grown(flag, parcel, later)
-        new = undo_auto_merge(data, parcel.id, now)
+        new = undo_auto_merge(data, parcel.id, now, box_stays=True)
         result.changed.add(parcel.id)
         if new is not None:
             result.changed.add(new.id)
@@ -7069,6 +7572,14 @@ def _pair_by_day(
     as one that could be the parcel, so no guess picks another; so does
     one Parcels heard of before the news that was on its way when it was
     sent, though no day is known for it (see :func:`_one_of_order`).
+
+    An order whose shop said it shipped over a day after a package's first
+    scan isn't in it, nor asked about (see :func:`_shipped_too_late`). A
+    parcel news says came pairs only with a package that came: until the
+    carrier says so, it waits as a parcel of its own, only asked about
+    (#51). An order known only by its "Delivered", as when its "Shipped"
+    came late, pairs with a package that came with it, though its news came
+    after the package.
     """
     untracked: list[tuple[Parcel, set[str], date, date, datetime, date | None]] = []
     tracked: list[tuple[Parcel, set[str], date]] = []
@@ -7115,10 +7626,16 @@ def _pair_by_day(
             else set()
         )
         when = parcel.state.delivered_at or parcel.state.status_time
+        came = not waiting and parcel.state.status is ParcelStatus.DELIVERED
+        # Known only by its "Delivered": only a package that came with it.
+        alone = came and _news_before_delivery(parcel) is None
         points = _pointed(parcel, boxes, apart)
         for other, other_keys, day in tracked:
             delivered = _real_delivery(other)
             fit = start <= day <= end
+            # News that it came pairs only once the carrier's says the
+            # package came; until then it's only asked about (#51).
+            waits = came and delivered is None
             if (
                 keys & other_keys
                 and (
@@ -7126,8 +7643,19 @@ def _pair_by_day(
                     or (waiting and _could_arrive(Eta(start=start, end=end), day, day))
                 )
                 and _same_carrier(parcel.state.carrier, other.state.carrier)
-                and (delivered is None or first < delivered)
+                and (
+                    delivered is None
+                    or (
+                        when is not None
+                        and _came_together(
+                            when, _by_hand(parcel), delivered, _by_hand(other)
+                        )
+                        if alone
+                        else first < delivered
+                    )
+                )
                 and (sent is None or sent <= day)
+                and not _shipped_too_late(parcel, other)
                 and not _parcels_conflict(parcel, other)
                 and not apart(parcel, other)
                 and not amazon_contradicts(parcel, other)
@@ -7141,7 +7669,7 @@ def _pair_by_day(
                 pair = frozenset((parcel.id, other.id))
                 if closing & parcel_order_keys(other):
                     of_one_order.add(pair)
-                elif fit:
+                elif fit and not waits:
                     if closing and when is not None:
                         if noise is None:
                             noise = _noise_items(data.parcels.values())
@@ -7219,7 +7747,9 @@ def _box_questions(
 
     After the user merged one order of a box's question into it, the others
     stay asked about as "Merge another order into this box", until each is
-    merged, kept apart (Done), or can't be in the box any more (#45).
+    merged, kept apart (Done), or can't be in the box any more (#45). While
+    the box is put away, its question waits: it's asked again once the box
+    is back (#51).
     """
     questions = data.engine.get(BOX_QUESTIONS_KEY)
     if not isinstance(questions, dict):
@@ -7227,13 +7757,10 @@ def _box_questions(
     for box_id, question in list(questions.items()):
         box = data.parcels.get(box_id)
         day = _question_day(question)
-        if (
-            box is None
-            or box.archived is not None
-            or day is None
-            or not box.state.tracking_number
-        ):
+        if box is None or day is None or not box.state.tracking_number:
             del questions[box_id]
+            continue
+        if box.archived is not None:
             continue
         keys = _shop_keys(box)
         named = [*question.get("candidates", ())]
@@ -8058,7 +8585,11 @@ def _of_day(state: ParcelState, day: date) -> bool:
 
 
 def _box_may_hold(
-    order: Parcel, box: Parcel, apart: Callable[[Parcel, Parcel], bool]
+    order: Parcel,
+    box: Parcel,
+    apart: Callable[[Parcel, Parcel], bool],
+    *,
+    more: bool = False,
 ) -> bool:
     """Return whether a carrier's package may hold an order of the same day.
 
@@ -8067,7 +8598,9 @@ def _box_may_hold(
     delivered order was in a package delivered within a few hours; one the
     user marked delivered had come by then. An order that had news after the
     package came, or none before, wasn't in it, nor was an Amazon shipment
-    whose tracking says it came at another time.
+    whose tracking says it came at another time. With ``more``, the orders
+    and shipments the package carries don't rule out another (see
+    :func:`_day_box`).
     """
     mine, theirs = order.state, box.state
     if box.private and not order.private:
@@ -8077,7 +8610,7 @@ def _box_may_hold(
         return False
     if (
         not _same_carrier(mine.carrier, theirs.carrier)
-        or _parcels_conflict(order, box, carried=True)
+        or _parcels_conflict(order, box, carried=True, box=more)
         or apart(order, box)
         or amazon_contradicts(order, box)
     ):
@@ -8294,6 +8827,17 @@ def boxes_of_day(
     a tie: the shop's, then the carrier's. An order that no package may
     hold, or with a problem, is left out.
 
+    A package that carries orders, joined by a guess, a scan or by hand,
+    may hold more of the day's, while no shop's own e-mail names its number
+    with an order (see :func:`_day_box`). It doesn't hold an order its shop
+    said it shipped over RIDE_SHIPPED_AFTER_SCAN after the package was first
+    seen moving (see :func:`_first_move`), nor one whose tracking has a scan
+    the package lacks and none in common (see :func:`_no_scan_in_common`).
+    An order Amazon said shipped within SENT_TOGETHER of an order a package
+    carries goes only with that package, once Amazon's tracking had its say
+    (see :func:`_sent_together`): for naming only. An order out for delivery
+    goes only with the packages out for delivery, when there is one.
+
     Amazon's tracking of a shipment, which the Parcel app follows, tells
     more before :func:`reconcile` links it. When packages repeat some of
     its times, but the van leaving, only those repeating the most may hold
@@ -8302,12 +8846,14 @@ def boxes_of_day(
     had shown that delivery: see :func:`_shown_elsewhere`. An order an Undo
     took out of a box may still be in it, so only a scan of the way in that
     tracking lets another package hold it: everything on a van comes the
-    same minute (#48, #38 round 2).
+    same minute (#48, #38 round 2). Once that tracking says the shipment
+    came, only a package that came within RIDE_CAME_GAP of it may hold it,
+    by the carrier's own news: one Parcels never hears of may (#46).
     """
     apart = _apart_checker(data)
     undone = _undone_checker(data)
     today = [parcel for parcel in parcels if _of_day(parcel.state, day)]
-    boxes = [parcel for parcel in today if _is_box(parcel)]
+    boxes = [parcel for parcel in today if _day_box(parcel)]
     covered: dict[str, tuple[str, ...]] = {}
     if not boxes:
         return covered
@@ -8316,15 +8862,23 @@ def boxes_of_day(
         state = order.state
         if state.tracking_number or state.status in _PROBLEMS or not _shop_keys(order):
             continue
-        fits = [box for box in boxes if _box_may_hold(order, box, apart)]
+        fits = [
+            box
+            for box in boxes
+            if _box_may_hold(order, box, apart, more=True)
+            and not _shipped_too_late(order, box, RIDE_SHIPPED_AFTER_SCAN)
+            and not _no_scan_in_common(order, box)
+        ]
         if fits and _is_shipment(order):
             marks = _amazon_marks(order)
+            if (came := marks[0]) is not None:
+                fits = [box for box in fits if _came_with(came, box)]
             if undone(order):
                 # Everything on a van comes the same minute: for an order an
                 # Undo took out of a box, only a scan of the way tells.
                 marks = (None, marks[1])
             scores = {box.id: _agreement(marks, box) for box in fits}
-            if top := max(scores.values()):
+            if top := max(scores.values(), default=0):
                 covered[order.id] = tuple(
                     box.id for box in fits if scores[box.id] == top
                 )
@@ -8338,12 +8892,145 @@ def boxes_of_day(
                 if reads is None:
                     reads = _amazon_reads(data)
                 fits = [box for box in fits if not _shown_elsewhere(box, read, reads)]
+        if together := [box for box in fits if _sent_together(order, box)]:
+            fits = together
+        if state.status is ParcelStatus.OUT_FOR_DELIVERY and (
+            out := [
+                box for box in fits if box.state.status is ParcelStatus.OUT_FOR_DELIVERY
+            ]
+        ):
+            fits = out
         if fits and not undone(order):
             best = min(_box_rank(order, box) for box in fits)
             covered[order.id] = tuple(
                 box.id for box in fits if _box_rank(order, box) == best
             )
     return covered
+
+
+def _came_with(came: _Mark, box: Parcel) -> bool:
+    """Return whether a package came within RIDE_CAME_GAP of a shipment, by
+    the carrier's own news of its delivery (#46)."""
+    delivered, _further = _box_evidence(box)
+    return any(abs(mark.time - came.time) <= RIDE_CAME_GAP for mark in delivered)
+
+
+# The zone most carriers that give an entry only its day date it in: Spain's,
+# as France's, Germany's, Italy's and the Netherlands' (#46 review 5).
+_CARRIER_ZONE = dt_util.get_time_zone("Europe/Madrid")
+
+
+def _day_only(time: datetime) -> bool:
+    """Return whether a time gives only its day: local midnight, midnight in
+    most carriers' zone (23:00 in Lisbon), or 23:59 as CTT's tracking dates
+    an entry it gives no time for."""
+    local = dt_util.as_local(time)
+    theirs = time.astimezone(_CARRIER_ZONE) if _CARRIER_ZONE else local
+    return (
+        _midnight(time)
+        or not (theirs.hour or theirs.minute or theirs.second or theirs.microsecond)
+        or (local.hour, local.minute, local.second, local.microsecond) == (23, 59, 0, 0)
+    )
+
+
+def _real_scans(box: Parcel) -> list[_Mark]:
+    """Return a package's own scans but those saying the label was made, in
+    any carrier's words, and the entries that give only their day."""
+    _delivered, further = _box_evidence(box)
+    return [
+        mark
+        for mark in further
+        if mark.scan and not mark.label and not _day_only(mark.time)
+    ]
+
+
+def _shipped_mail(parcel: Parcel) -> datetime | None:
+    """Return when a shop's e-mail first said an order shipped; not an
+    undated one, whose time isn't known."""
+    return min(
+        (
+            event.time
+            for event in parcel.events
+            if event.status is ParcelStatus.SHIPPED
+            and not event.undated
+            and (origin := parcel.origins.get(event.origin or "")) is not None
+            and origin.message is not None
+        ),
+        default=None,
+    )
+
+
+def _shipped_too_late(
+    order: Parcel, box: Parcel, margin: timedelta = SHIPPED_AFTER_SCAN
+) -> bool:
+    """Return whether an order's shop said it shipped over ``margin`` after a
+    package was first seen moving: it isn't in it (#46 review)."""
+    if (sent := _shipped_mail(order)) is None:
+        return False
+    first = _first_move(box)
+    return first is not None and sent > first + margin
+
+
+def _first_move(box: Parcel) -> datetime | None:
+    """Return when a package was first seen moving: its first real scan, or
+    the first entry Amazon's tracking gives of an order it carries, which
+    starts earlier. Not an entry that gives only its day, nor one that only
+    says the order was placed (#46 review 4)."""
+    tracking = _tracking_of(box)
+    carried = [
+        event.time
+        for event in box.events
+        if event.origin in tracking
+        and _exact(event)
+        and event.status not in (ParcelStatus.ORDERED, ParcelStatus.DELIVERED)
+        and not ordered_event(event.label)
+        and not _van_out(event)
+        and not _day_only(event.time)
+    ]
+    return min([mark.time for mark in _real_scans(box)] + carried, default=None)
+
+
+def _sent_times(parcel: Parcel) -> list[datetime]:
+    """Return when Amazon's e-mails said a parcel's orders shipped; not an
+    undated one, whose time isn't known."""
+    return [
+        event.time
+        for event in parcel.events
+        if event.status is ParcelStatus.SHIPPED
+        and not event.undated
+        and (origin := parcel.origins.get(event.origin or "")) is not None
+        and origin.order_numbers
+        and _amazon_mail(origin)
+    ]
+
+
+def _sent_together(order: Parcel, box: Parcel) -> bool:
+    """Return whether Amazon said an order shipped within SENT_TOGETHER of an
+    order a package carries: everything in one package is sent at once, so
+    it's in it (#46 review 4)."""
+    theirs = _sent_times(box)
+    return any(
+        abs(mine - other) <= SENT_TOGETHER
+        for mine in _sent_times(order)
+        for other in theirs
+    )
+
+
+def _no_scan_in_common(order: Parcel, box: Parcel) -> bool:
+    """Return whether Amazon's tracking of an order has a scan, made while
+    a package was being scanned, that the package lacks, and none that
+    agrees with one of its own: it isn't in it (#46 review)."""
+    if not _is_shipment(order):
+        return False
+    _came, extra = _amazon_marks(order)
+    theirs = [mark for mark in extra if not _day_only(mark.time)]
+    own = _real_scans(box)
+    return (
+        bool(theirs)
+        and bool(own)
+        and not any(_agrees(mark, mine) for mark in theirs for mine in own)
+        and _missing_scan(theirs, own)
+    )
 
 
 def _recent(data: ParcelsData, start: datetime) -> list[Parcel]:
@@ -8884,7 +9571,8 @@ def accept_suggestion(
 
     ``box`` is the question about a carrier's box the parcel was suggested
     in: the box may hold another order too, and the question stays for its
-    other orders (see :func:`ask_box_more`, #45).
+    other orders (see :func:`ask_box_more`, #45). A merge by hand: Undo
+    takes it apart (see :func:`undo_hand_merge`).
     """
     if parcel_id == candidate_id:
         raise DedupError("merge_needs_two")
@@ -8896,7 +9584,10 @@ def accept_suggestion(
     ):
         raise DedupError("cannot_merge")
     groups = _origin_groups(data, (parcel_id, candidate_id))
+    brought = _brought(data, parcel_id, (candidate_id,))
+    base = _hand_base(target)
     parcel = merge_parcels(data, parcel_id, (candidate_id,), now, keep_archived=True)
+    _note_hand_merge(parcel, brought, base, now)
     _keep_where_put(parcel)
     _forget_kept_apart(data, groups)
     if box is not None:
@@ -8983,10 +9674,12 @@ def infer_deliveries(data: ParcelsData, now: datetime) -> set[str]:
     dates have passed, with no news since, counts as delivered when an
     e-mail or 17TRACK reported another parcel of the same merchant delivered
     within a day of its dates, unless that delivery may have been another
-    package (see :func:`_may_hold`). It only starts the day after its last
-    expected day. The parcels aren't
-    merged, and the delivery is shown as inferred until the user keeps or
-    undoes it. Returns the IDs of the changed parcels.
+    package (see :func:`_may_hold`), or the parcel had news after it came.
+    It only starts once the day after its last expected day has ended: an
+    order a day late is still on its way, and its news that day keeps it so
+    (#52). The parcels aren't merged, and the delivery is shown as inferred
+    until the user keeps or undoes it. Returns the IDs of the changed
+    parcels.
     """
     apart = _apart_checker(data)
     today = local_date(now)
@@ -9002,7 +9695,7 @@ def infer_deliveries(data: ParcelsData, now: datetime) -> set[str]:
             or state.tracking_number
             or parcel.delivery_rejected
             or eta is None
-            or today <= eta.end
+            or today <= eta.end + INFER_AFTER
             or any(event.inferred for event in parcel.events)
         ):
             continue

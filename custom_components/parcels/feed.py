@@ -36,6 +36,7 @@ from .const import CONF_ITEM_NAMES
 from .customer_returns import linked_parcels, order_index
 from .engine import ParcelsEngine, get_engine
 from .models import ParcelsData, dt_from_str, dt_to_str
+from .riding import day_rides
 from .views import Viewer, viewer_for
 
 FEEDS_KEY: Final = "calendar_feeds"
@@ -242,10 +243,20 @@ def calendar_text(
         f"X-PUBLISHED-TTL:{REFRESH}",
     ]
     events: list[tuple[Any, str, str | None]] = []
-    for parcel in data.parcels.values():
-        if not viewer.can_see(parcel):
+    visible = [parcel for parcel in data.parcels.values() if viewer.can_see(parcel)]
+    # An order riding along today is in its package's event (#46).
+    rides = day_rides(data, visible, today)
+    for parcel in visible:
+        if rides.rides(parcel.id):
             continue
-        event = parcel_event(parcel, today, named=True, items=items, number=False)
+        event = parcel_event(
+            parcel,
+            today,
+            named=True,
+            items=items,
+            number=False,
+            riders=[data.parcels[pid] for pid in rides.holds(parcel.id)],
+        )
         if event is None:
             continue
         link = notifier.parcel_url(parcel.id) if notifier and base else None

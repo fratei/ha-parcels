@@ -499,7 +499,12 @@ export abstract class ParcelsChipCard extends ParcelsCardBase {
   };
 
   protected readonly undoMerge = (parcel: Parcel): void => {
-    void this._parcelAction(parcel.id, "undo_merge", { parcel_id: parcel.id }, STRINGS.undoFailed);
+    void this._parcelAction(
+      parcel.id,
+      "undo_merge",
+      { parcel_id: parcel.id, by_hand: false },
+      STRINGS.undoFailed,
+    );
   };
 
   protected readonly keepMerge = (parcel: Parcel): void => {

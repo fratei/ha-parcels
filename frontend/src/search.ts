@@ -52,19 +52,20 @@ export function parcelDay(parcel: Parcel, timeZone: string): string | null {
 
 /**
  * What tells a result apart from others of its shop and day, as the page's
- * rows do: its items, else its tracking number's end. Null for someone
+ * rows do: its items, else its tracking number's end; then ``tag``, when
+ * another result reads the same (#49, see twins.ts). Null for someone
  * else's private parcel, or when nothing is known.
  */
-export function resultDetail(parcel: Parcel): string | null {
+export function resultDetail(parcel: Parcel, tag: string | null = null): string | null {
   if (parcel.restricted) {
     return null;
   }
-  const items = itemsSummary(parcel);
-  if (items) {
-    return items;
-  }
   const tail = numberTail(parcel.tracking_number);
-  return tail ? fmt(STRINGS.numberTail, { tail }) : null;
+  const detail = itemsSummary(parcel) ?? (tail ? fmt(STRINGS.numberTail, { tail }) : null);
+  if (!tag || detail === tag) {
+    return detail ?? tag;
+  }
+  return detail ? `${detail} · ${tag}` : tag;
 }
 
 /** "Archived", "Not for this home", "Private": the badges the page shows. */

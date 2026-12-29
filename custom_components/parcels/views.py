@@ -20,12 +20,17 @@ The link to an e-mail in its mailbox (see :func:`.links.email_url`) goes
 only to the mailbox's owner, or to administrators when it has none, among
 those who may see the parcel: no one else could open that account, and the
 link names it. Parcels keeps no e-mail text.
+
+An order riding along with a carrier's package that may hold it (see
+:mod:`.riding`) names the packages, worked out on the parcels the viewer may
+see in full: someone else's private order never rides along, so nothing
+about it shows in a package's row (#46).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import re
@@ -53,13 +58,16 @@ from .dedup import (
     amazon_disagree,
     amazon_elsewhere,
     amazon_evidence,
+    auto_parts,
     first_news,
     hand_delivery_events,
+    hand_parts,
     is_shop_sender,
     items_differ,
     manual_origin_id,
     order_parcels,
     ordered_at,
+    origin_order_keys,
     parcel_order_keys,
     shipped_at,
     split_problem,
@@ -85,6 +93,7 @@ from .models import (
     local_date,
     merchant_key,
     one_day,
+    order_label,
     shown_items,
     time_to_str,
 )
@@ -105,6 +114,7 @@ from .return_window import (
     open_return_window,
     return_window_json,
 )
+from .riding import week_rides
 
 if TYPE_CHECKING:
     from .engine import ParcelsEngine
@@ -362,6 +372,7 @@ def parcel_json(
     return_reminder: bool = False,
     workdays: WorkingDaysLike | None = None,
     translated: int = 0,
+    rides_with: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Return a parcel as the page shows it.
 
@@ -375,6 +386,8 @@ def parcel_json(
     has its typical last day when no e-mail gave one (see :mod:`.pickups`).
     ``translated`` counts its trackers' texts the details show translated
     (see :mod:`.translate`), so that open details load again when it changes.
+    ``rides_with`` are the packages it rides along with on its day, with
+    what a package's row calls it (see :mod:`.riding`, #46).
     """
     state = parcel.state
     eta = state.eta
@@ -476,7 +489,21 @@ def parcel_json(
         "source": state.source.value,
         "ai": state.ai,
         "ai_filled": state.ai_filled,
-        "auto_merged": parcel.auto_merged.as_dict() if parcel.auto_merged else None,
+        "auto_merged": (
+            {**parcel.auto_merged.as_dict(), "parts": _parts(auto_parts(parcel))}
+            if parcel.auto_merged
+            else None
+        ),
+        # What the user merged in by hand, for Undo (#49).
+        "hand_merged": (
+            {
+                "at": dt_to_str(parcel.hand_merged.at),
+                "parcels": len(parcel.hand_merged.groups),
+                "parts": _parts(hand_parts(parcel)),
+            }
+            if parcel.hand_merged
+            else None
+        ),
         "provisional": state.provisional,
         "archived": parcel.archived is not None,
         # Archived with a notification's Not mine: Undo brings it back.
@@ -486,6 +513,9 @@ def parcel_json(
         "name": state.name,
         # A box with several orders is named by them (#48).
         "carried_orders": state.carried_orders,
+        # The packages it may be in, that day, and what their rows call it (#46).
+        "rides_with": list(rides_with),
+        "order_label": order_label(parcel) if rides_with else None,
         "eta_source": state.eta_source.value if state.eta_source else None,
         "senders": parcel_senders(parcel),
         "ordered_at": dt_to_str(ordered_at(parcel)),
@@ -559,6 +589,7 @@ def parcel_json(
             ai=False,
             ai_filled=False,
             auto_merged=None,
+            hand_merged=None,
             inferred=False,
             inferred_reason=None,
             delivered_by_hand=False,
@@ -566,6 +597,8 @@ def parcel_json(
             shipment_group=None,
             name=None,
             carried_orders=0,
+            rides_with=[],
+            order_label=None,
             eta_source=None,
             senders=[],
             ordered_at=None,
@@ -871,13 +904,13 @@ def snapshot(engine: ParcelsEngine, viewer: Viewer) -> dict[str, Any]:
         filtered = [
             filtered_json(item) for item in _newest_first(list(data.filtered.values()))
         ]
-    groups = shipment_groups(
-        parcel for parcel in data.parcels.values() if viewer.can_see(parcel)
-    )
+    visible = [parcel for parcel in data.parcels.values() if viewer.can_see(parcel)]
+    groups = shipment_groups(visible)
     index = order_index(data)
     now = dt_util.utcnow()
     today = local_date(now)
     estimator = Estimator(data.parcels.values(), engine.workdays)
+    rides = week_rides(data, visible, today)
     return {
         "parcels": [
             parcel_json(
@@ -891,6 +924,7 @@ def snapshot(engine: ParcelsEngine, viewer: Viewer) -> dict[str, Any]:
                 return_reminder=has_return_reminder(data, parcel),
                 workdays=engine.workdays,
                 translated=engine.translator.translated(parcel),
+                rides_with=rides.with_(parcel.id),
             )
             for parcel in data.parcels.values()
         ],
@@ -1040,9 +1074,8 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
                 ],
             }
         )
-    groups = shipment_groups(
-        other for other in data.parcels.values() if viewer.can_see(other)
-    )
+    visible = [other for other in data.parcels.values() if viewer.can_see(other)]
+    groups = shipment_groups(visible)
     contradicted = sorted(
         other.id
         for other in data.parcels.values()
@@ -1064,6 +1097,7 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
             return_window=open_return_window(parcel, local_date(now), data),
             return_reminder=has_return_reminder(data, parcel),
             workdays=engine.workdays,
+            rides_with=week_rides(data, visible, local_date(now)).with_(parcel.id),
         ),
         "timeline": timeline,
         "orders": orders,
@@ -1078,20 +1112,36 @@ def details(engine: ParcelsEngine, parcel: Parcel, viewer: Viewer) -> dict[str, 
     }
 
 
+def _parts(parts: Iterable[set[str]]) -> list[list[str]]:
+    """Return what each Undo of one part takes out, as origin IDs (#51)."""
+    return [sorted(part) for part in parts]
+
+
 def _merged_items_differ(engine: ParcelsEngine, parcel: Parcel) -> bool:
     """Return True when an automatic merge's e-mails list other items.
 
-    What the local AI filled in for an e-mail goes with that e-mail.
+    What the local AI filled in for an e-mail goes with that e-mail. Only
+    what the automatic merge joined counts: not the parcels the user merged
+    in by hand, unless it joined one of those (#49 review 5).
     """
     if (flag := parcel.auto_merged) is None:
         return False
     merged = flag.all_origins
     parts = _email_parts(parcel)
+    by_hand = hand_parts(parcel)
+    # The parcel merged in by hand that the automatic merge joined, if any.
+    within = next((part for part in by_hand if part & merged), None)
     joined: list[str] = []
     rest: list[str] = []
     for origin_id, origin in parcel.origins.items():
-        lead = parts.get(origin_id, origin_id)
-        (joined if lead in merged or origin_id in merged else rest).extend(origin.items)
+        ids = {origin_id, parts.get(origin_id, origin_id)}
+        if ids & merged:
+            joined.extend(origin.items)
+        elif within is not None:
+            if ids & within:
+                rest.extend(origin.items)
+        elif not any(ids & part for part in by_hand):
+            rest.extend(origin.items)
     return items_differ(joined, rest, engine.data.parcels.values())
 
 
@@ -1116,32 +1166,46 @@ def _origin_news(
 def _shipment_numbers(
     engine: ParcelsEngine, parcel: Parcel, viewer: Viewer
 ) -> dict[str, list[int]]:
-    """Number the Amazon shipments of a parcel's orders: [1, 2], [2, 2]…
+    """Number the Amazon shipments of each of a parcel's orders: [1, 2], [2, 2]…
 
-    Shipments are numbered by when they were first seen, across the parcel
-    and the other parcels of its orders the viewer may see. Orders of one
-    shipment aren't numbered.
+    An order sent in several shipments numbers them by when each was first
+    seen, across the parcel and the other parcels of the order the viewer
+    may see. An order sent in one isn't numbered, and neither are the
+    shipments of different orders, as a carrier's box holds (#49). A
+    shipment whose e-mails name no order belongs to its parcel's, when it
+    has only one.
     """
+    keys = parcel_order_keys(parcel)
     parcels = {parcel.id: parcel}
-    for key in parcel_order_keys(parcel):
+    for key in keys:
         parcels |= {
             other.id: other
             for other in order_parcels(engine.data, key)
             if viewer.can_see(other)
         }
     first: dict[str, datetime] = {}
+    orders: dict[str, set[str]] = defaultdict(set)
     for each in parcels.values():
+        own = parcel_order_keys(each)
         for origin in each.origins.values():
             shipment = origin.amazon_shipment_id
-            if shipment and (shipment not in first or origin.time < first[shipment]):
+            if not shipment:
+                continue
+            if shipment not in first or origin.time < first[shipment]:
                 first[shipment] = origin.time
-    if len(first) < 2:
-        return {}
-    ordered = sorted(first, key=lambda shipment: (first[shipment], shipment))
-    return {
-        shipment: [number, len(ordered)]
-        for number, shipment in enumerate(ordered, start=1)
-    }
+            named = origin_order_keys(origin, each.state.merchant)
+            orders[shipment] |= named or (own if len(own) == 1 else set())
+    numbers: dict[str, list[int]] = {}
+    for key in sorted(keys):
+        ordered = sorted(
+            (shipment for shipment in first if key in orders[shipment]),
+            key=lambda shipment: (first[shipment], shipment),
+        )
+        if len(ordered) < 2:
+            continue
+        for number, shipment in enumerate(ordered, start=1):
+            numbers.setdefault(shipment, [number, len(ordered)])
+    return numbers
 
 
 def _sender_name(origin: Origin) -> str | None:

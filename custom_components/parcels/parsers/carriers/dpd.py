@@ -25,4 +25,12 @@ SPEC: Final = CarrierSpec(
         "numero de parcel",
         "pakketnr",
     ),
+    # "está disponível no DPD Pickup Papelaria Sol, …, até 17/12", not a
+    # footer's "disponível no DPD Pickup mais próximo" (#50).
+    pickup_phrases=(
+        "disponivel no dpd pickup",
+        "disponivel num dpd pickup",
+        "disponible en el dpd pickup",
+        "disponible en la tienda dpd pickup",
+    ),
 )

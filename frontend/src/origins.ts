@@ -176,6 +176,25 @@ function facts(origin: OriginInfo): string[] {
 }
 
 /** One row per e-mail or source, in the given order (oldest first); the local AI's reads join their e-mail. */
+/**
+ * What one part of a merge holds, for its own Undo (#51): its first item
+ * and its order, "Cabo USB-C 2 m · Order …12345", else its tracking
+ * number's end, else "Another parcel".
+ */
+export function partLabel(origins: readonly OriginInfo[], part: readonly string[]): string {
+  const rows = origins.filter((origin) => part.includes(origin.id));
+  const item = rows.flatMap((row) => row.items).find((name) => name.trim() !== "");
+  const order = numberTail(rows.flatMap((row) => row.order_numbers)[0]);
+  const shown = [item?.trim(), order ? fmt(STRINGS.orderTail, { tail: order }) : null].filter(
+    (value): value is string => Boolean(value),
+  );
+  if (shown.length) {
+    return shown.join(" · ");
+  }
+  const number = numberTail(rows.map((row) => row.tracking_number).find((value) => value));
+  return number ? fmt(STRINGS.numberTail, { tail: number }) : STRINGS.mergePartUnknown;
+}
+
 export function originRows(origins: readonly OriginInfo[], locale: LocaleOptions): OriginRow[] {
   const ids = new Set(origins.map((origin) => origin.id));
   const fills = new Map<string, OriginInfo[]>();

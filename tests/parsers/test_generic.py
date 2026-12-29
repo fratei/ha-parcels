@@ -413,6 +413,153 @@ def test_out_for_delivery_without_date_is_today(tz: ZoneInfo) -> None:
     assert result.shipments[0].eta == Eta(date(2026, 7, 15), date(2026, 7, 15))
 
 
+def test_shop_says_when_the_customer_receives_it(tz: ZoneInfo) -> None:
+    """A shop's e-mail that says when the customer receives the parcel, as
+    Zara's range of days under "Receberá o seu envio:", gives them (#50)."""
+    message = _message(
+        "O seu pedido 51234567890 foi enviado",
+        "Olá ALEX,\nO seu pedido 51234567890 já foi enviado.\nReceberá o seu envio:\n"
+        "quarta-feira 30 de dezembro - segunda-feira 4 de janeiro\n"
+        "Pode seguir o seu envio na secção A minha conta.",
+        sender="noreply@zara.example",
+        name="ZARA",
+        sent=datetime(2026, 12, 28, 9, 0, tzinfo=UTC),
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert result.kind is MailKind.SHIPPED
+    assert [shipment.eta for shipment in result.shipments] == [
+        Eta(date(2026, 12, 30), date(2027, 1, 4))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "first", "second"),
+    [
+        ("Produto Quantidade Preço", "T-shirt Exemplo - Azul, M", "Caneca Exemplo"),
+        ("Producto Cantidad Precio", "Camiseta Ejemplo - Azul, M", "Taza Ejemplo"),
+        ("Product Quantity Price", "Example T-shirt - Blue, M", "Example Mug"),
+        ("Produkt Anzahl Preis", "Beispiel T-Shirt - Blau, M", "Beispiel Tasse"),
+        ("Produit Quantité Prix", "T-shirt Exemple - Bleu, M", "Tasse Exemple"),
+        ("Prodotto Quantità Prezzo", "Maglietta Esempio - Blu, M", "Tazza Esempio"),
+        ("Product Aantal Prijs", "Voorbeeld T-shirt - Blauw, M", "Voorbeeld Mok"),
+    ],
+    ids=["pt", "es", "en", "de", "fr", "it", "nl"],
+)
+def test_shop_s_items_table(header: str, first: str, second: str, tz: ZoneInfo) -> None:
+    """A shop's table of the order's items, as WooCommerce's in its
+    languages, gives each row's name, size and colour included (#50)."""
+    message = _message(
+        "Encomenda #4521",
+        f"[Encomenda #4521] (17 de Novembro de 2026)\n{header}\n{first} 1 19,90 €\n"
+        f"{second} 2 29,90 €\nSubtotal: 49,80 €\nTotal: 53,79 €\n"
+        "Número de seguimento: RR123456785PT",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert result.items == (first, second)
+
+
+def test_shop_s_items_table_without_its_codes_or_recommendations(tz: ZoneInfo) -> None:
+    """A code column's value isn't the item's name, and a table of
+    recommended products holds no items (#50)."""
+    message = _message(
+        "A sua encomenda foi enviada",
+        "Número de seguimento: RR123456785PT\nProduto Ref. Quantidade Preço\n"
+        "T-shirt Exemplo TS-001 1 19,90 €\nTotal: 19,90 €\n\nRecomendados para si\n"
+        "Produto Quantidade Preço\nCaneca Exemplo 1 9,90 €",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert result.items == ("T-shirt Exemplo",)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "Poster Exemplo 30 \u00d7 40, moldura preta.",
+        "Portes de envio \u00d7 1 = 3,99 \u20ac\nDesconto de boas-vindas \u00d7 1 = -5,00 \u20ac\n"
+        "Cupão \u00d7 1 = -2,00 \u20ac\nTotal \u00d7 1 = 53,79 \u20ac",
+        "Produto Quantidade Preço\nPortes de envio 1 4,99 \u20ac\nDesconto 1 -5,00 \u20ac\n"
+        "Total 1 53,79 \u20ac",
+        "Produto Quantidade Preço\nRua Exemplo 12 1 2840",
+        "Item Qty Valor\nEntidade 1 11249\nReferência 1 123 456 789\n"
+        "Montante 1 53,79 \u20ac",
+        "Também lhe pode interessar\nProduto Quantidade Preço\nCalças Exemplo 1 29,90 \u20ac\n"
+        "Sapatos Exemplo \u00d7 1",
+    ],
+    ids=["size", "fees-written", "fees-table", "address", "payment", "recommended"],
+)
+def test_no_items_from_sizes_fees_payments_or_recommendations(
+    lines: str, tz: ZoneInfo
+) -> None:
+    """A size, a fee, a discount, a total, a payment's details, an address
+    and what a shop recommends are no items (#50)."""
+    message = _message(
+        "A sua encomenda 4521 foi enviada",
+        f"A sua encomenda 4521 foi enviada com CTT (RR123456785PT).\n{lines}",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert result.items == ()
+
+
+def test_items_written_with_how_many(tz: ZoneInfo) -> None:
+    """ "T-shirt Exemplo \u00d7 1" and "Caderno A5 \u00d7 1" name items; "30 \u00d7 40 cm"
+    is a size (#50)."""
+    message = _message(
+        "A sua encomenda #4521 foi enviada (1 de 2)",
+        "Olá Alex,\nParte da sua encomenda #4521 foi enviada: T-shirt Exemplo \u00d7 1.\n"
+        "Caderno A5 \u00d7 1\nQuadro Exemplo 30 \u00d7 40 cm, a enviar em breve.\n"
+        "Número de seguimento CTT: RR123456785PT",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert result.items == ("T-shirt Exemplo", "Caderno A5")
+
+
+def test_a_line_naming_two_packages_gives_neither_its_items(tz: ZoneInfo) -> None:
+    """ "07123456789025 sustituye al envío 07123456789012 (Gorra Ejemplo \u00d7 1)"
+    tells neither package's items (#50)."""
+    message = _message(
+        "Tu pedido #4521 ha sido enviado",
+        "Hola Alex,\nTu pedido #4521 ha sido enviado.\n"
+        "Paquete 1: 07123456789012 (Camiseta Ejemplo \u00d7 1)\n"
+        "Paquete 2: 07123456789025 (Taza Ejemplo \u00d7 2)\n"
+        "Resumen: 07123456789025 sustituye al envío 07123456789012 (Gorra Ejemplo \u00d7 1)\n",
+        language="es",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert [
+        (shipment.tracking_number, shipment.items) for shipment in result.shipments
+    ] == [
+        ("07123456789012", ("Camiseta Ejemplo",)),
+        ("07123456789025", ("Taza Ejemplo",)),
+    ]
+
+
+def test_each_package_s_items_on_its_own_line(tz: ZoneInfo) -> None:
+    """Items written on a package's line are that package's: what tells the
+    order's packages apart (#50)."""
+    message = _message(
+        "Tu pedido #4521 ha sido enviado",
+        "Hola Alex,\nTu pedido #4521 ha sido enviado.\n"
+        "Paquete 1: 07123456789012 (Camiseta Ejemplo \u00d7 1)\n"
+        "Paquete 2: 07123456789025 (Taza Ejemplo \u00d7 2)\n",
+        language="es",
+    )
+    result = _parse(message, tz)
+    assert result is not None
+    assert result.items == ("Camiseta Ejemplo", "Taza Ejemplo")
+    assert [
+        (shipment.tracking_number, shipment.items) for shipment in result.shipments
+    ] == [
+        ("07123456789012", ("Camiseta Ejemplo",)),
+        ("07123456789025", ("Taza Ejemplo",)),
+    ]
+
+
 def test_no_eta_for_delivered_or_unanchored_dates(tz: ZoneInfo) -> None:
     """Delivered e-mails have no ETA; order and footer dates are not ETAs."""
     delivered = _message(

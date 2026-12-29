@@ -6,7 +6,8 @@ or Parcel may follow one number while the others get no news of their own.
 Once a package of a shipment is reported delivered, its other packages that
 were due by that day, with no news since, most likely came with it. They are
 shown as probably delivered, until the user keeps or undoes it, and news about
-a package takes it back.
+a package takes it back. One whose carrier told about it, beyond that it
+shipped, waits until the day after its last expected day.
 
 The packages of a shipment are those :func:`.views.shipment_groups` finds, the
 ones the page and the persistent notification already show as one box: one
@@ -22,7 +23,7 @@ from collections.abc import Iterable
 from datetime import datetime
 
 from .const import MailKind, ParcelStatus
-from .dedup import reported_delivery_event
+from .dedup import INFER_AFTER, label_made, reported_delivery_event
 from .models import (
     INFERRED_SHIPMENT,
     Parcel,
@@ -69,6 +70,23 @@ def _waiting(parcel: Parcel) -> bool:
     )
 
 
+def _news_of_its_own(parcel: Parcel) -> bool:
+    """Return whether a package had news of its own beyond that it was
+    ordered, shipped or its label made, by e-mail or tracker, on any day:
+    its carrier tells about it (#46 review 5)."""
+    return any(
+        not event.inferred
+        and event.source is not Source.MANUAL
+        and (
+            event.status is not None
+            or bool(event.label)
+            or event.kind not in (None, MailKind.ORDER, MailKind.SHIPPED)
+        )
+        and not label_made(event)
+        for event in parcel.events
+    )
+
+
 def _closing(parcel: Parcel, deliveries: Iterable[ParcelEvent]) -> ParcelEvent | None:
     """Return the first delivery of another package that closes this one.
 
@@ -97,6 +115,11 @@ def infer_shipment_deliveries(data: ParcelsData, now: datetime) -> set[str]:
     user marked or kept doesn't say which package came, and an inferred one
     proves nothing. A package that had news of its own after that delivery
     stays, and so does one that is expected later or without an expected day.
+    One with news of its own beyond that it shipped, on any day, by e-mail
+    or tracker, isn't closed before the day after its last expected day has
+    ended, as an order is (see :func:`.dedup.infer_deliveries`): its carrier
+    tells about it, so it will tell its delivery too. One without news since
+    it shipped is closed at once, as Leroy Merlin's packages are.
     Private packages count only for packages whose people may all see them, so
     that nobody learns about a parcel they may not see. Returns the IDs of the
     changed parcels.
@@ -129,6 +152,13 @@ def infer_shipment_deliveries(data: ParcelsData, now: datetime) -> set[str]:
             if group is None or group not in deliveries:
                 continue
             if (event := _closing(parcel, deliveries[group])) is None:
+                continue
+            eta = parcel.state.eta
+            if (
+                eta is not None
+                and local_date(now) <= eta.end + INFER_AFTER
+                and _news_of_its_own(parcel)
+            ):
                 continue
             # A delivery known only by its day gives the others that day too.
             parcel.events.append(

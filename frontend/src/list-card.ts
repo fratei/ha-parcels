@@ -15,9 +15,16 @@ import { FILTER_LABELS, type ParcelFilter } from "./filter.ts";
 import { shipmentBoxes, type ShipmentBox } from "./groups.ts";
 import { undatedParcels } from "./parcels.ts";
 import { defineElement, registerCard } from "./register.ts";
+import { foldRiders, isRider } from "./riders.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, chipStyles, plainStyles } from "./styles.ts";
-import type { Snapshot } from "./types.ts";
+import { twinTags } from "./twins.ts";
+import type { Parcel, Snapshot } from "./types.ts";
+
+/** A row of the list: a box, and the orders riding along that it may hold (#46). */
+interface ListBox extends ShipmentBox {
+  riders: Parcel[];
+}
 
 export class ParcelsListCard extends ParcelsChipCard {
   static override properties: PropertyDeclarations = {
@@ -53,7 +60,7 @@ export class ParcelsListCard extends ParcelsChipCard {
   private _listCache: {
     snapshot: Snapshot;
     filter: ParcelFilter;
-    boxes: ShipmentBox[];
+    boxes: ListBox[];
     /** Undated parcels the filter hides. */
     hidden: number;
   } | null = null;
@@ -88,8 +95,11 @@ export class ParcelsListCard extends ParcelsChipCard {
     );
   }
 
-  /** The undated parcels the filter shows, packages of one shipment in one box. */
-  private _list(): { boxes: ShipmentBox[]; hidden: number } | null {
+  /**
+   * The undated parcels the filter shows, packages of one shipment in one
+   * box; an order riding along today with one of them is in its row.
+   */
+  private _list(): { boxes: ListBox[]; hidden: number } | null {
     const snapshot = this.snapshot;
     if (!snapshot) {
       return null;
@@ -101,10 +111,20 @@ export class ParcelsListCard extends ParcelsChipCard {
     }
     const undated = undatedParcels(snapshot.parcels);
     const shown = this.filterParcels(snapshot, undated);
+    const { today, time_zone: timeZone } = snapshot.settings;
+    const own = shipmentBoxes(shown.filter((parcel) => !isRider(parcel)));
+    const riding = shown.filter(isRider);
+    const { riders, folded } = foldRiders(own, riding, (_box, day) => day === today, today, timeZone);
     this._listCache = {
       snapshot,
       filter,
-      boxes: shipmentBoxes(shown),
+      boxes: [
+        ...own.map((box, index) => ({ ...box, riders: riders[index] ?? [] })),
+        ...shipmentBoxes(riding.filter((parcel) => !folded.has(parcel.id))).map((box) => ({
+          ...box,
+          riders: [],
+        })),
+      ],
       hidden: undated.length - shown.length,
     };
     return this._listCache;
@@ -141,18 +161,19 @@ export class ParcelsListCard extends ParcelsChipCard {
     this.setFilter("all");
   };
 
-  private _renderList(boxes: readonly ShipmentBox[], hidden: number): TemplateResult {
+  private _renderList(boxes: readonly ListBox[], hidden: number): TemplateResult {
     if (!boxes.length) {
       return html`${this._renderFilterNote(hidden)}
         <p class="empty">${hidden > 0 ? STRINGS.noUndatedMatch : STRINGS.noUndatedParcels}</p>`;
     }
     const locale = this.locale;
+    const tags = twinTags(boxes);
     return html`${this._renderFilterNote(hidden)}
       <ul class="list">
       ${repeat(
         boxes,
         (box) => box.parcel.id,
-        ({ parcel, members }) =>
+        ({ parcel, members, riders }) =>
           html`<li>
             ${renderChip(parcel, {
               locale,
@@ -160,7 +181,9 @@ export class ParcelsListCard extends ParcelsChipCard {
               showEstimate: true,
               statusIcon: this._config.appearance === "plain",
               members,
+              riders,
               possibly: this.possiblyFor(members),
+              tag: tags.get(parcel.id) ?? null,
               busy: members.some((member) => this._busyParcels.has(member.id)),
               onOpen: this.openDetails,
               onUndoMerge: this.undoMerge,

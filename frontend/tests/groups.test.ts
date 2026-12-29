@@ -5,7 +5,7 @@ import { boxParcel, groupItems, shipmentBoxes, shipmentPackages } from "../src/g
 import type { Parcel } from "../src/types.ts";
 import { makeParcel } from "./helpers.ts";
 
-const MERGED = { origin: "o2", at: "2026-07-14T10:00:00Z", reason: "same_order" };
+const MERGED = { origin: "o2", at: "2026-07-14T10:00:00Z", reason: "same_order", parts: [] };
 
 function pkg(id: string, number: string, overrides: Partial<Parcel> = {}): Parcel {
   return makeParcel({

@@ -51,6 +51,7 @@ from custom_components.parcels.dedup import (
     REASON_SAME_ORDER,
     Contribution,
     apply_contribution,
+    merge_by_hand,
 )
 from custom_components.parcels.engine import RELIST_KEY, ParcelsEngine
 from custom_components.parcels.estimates import Estimate
@@ -94,6 +95,7 @@ from custom_components.parcels.views import (
 )
 from custom_components.parcels.websocket import OVERRIDES_SCHEMA, UPDATE_DELAY
 
+from . import test_riding as riding
 from .common import (
     ADDRESS,
     EMAIL_FIXTURES,
@@ -493,6 +495,43 @@ async def test_private_parcels(
     unowned = await result(ws, "parcels/get", parcel_id=system_parcel)
     assert unowned["parcel"]["tracking_number"] == OTHER_DHL_NUMBER
     assert no_errors_logged(caplog)
+
+
+async def test_orders_riding_along_name_their_package(
+    hass: HomeAssistant,
+    engine: ParcelsEngine,
+    ws: MockHAClientWebSocket,
+    sam_ws: MockHAClientWebSocket,
+) -> None:
+    """The page gets the packages each of the day's orders rides along with,
+    and what their rows call it. Sam's private order rides along for Sam
+    only: Alex gets nothing that tells of it, in it or in the package (#46).
+    """
+    data = engine.data
+    riding.box(data, "box")
+    riding.order(data, "cable", items=("USB-C cable",), name="Cabo USB-C 2 m")
+    riding.order(data, "gift", items=("Wool hat",), private=True, owners=(OTHER_OWNER,))
+    engine.async_changed()
+    await hass.async_block_till_done()
+
+    alex = {p["id"]: p for p in (await result(ws, "parcels/list"))["parcels"]}
+    sam = {p["id"]: p for p in (await result(sam_ws, "parcels/list"))["parcels"]}
+
+    for seen in (alex, sam):
+        assert (seen["cable"]["rides_with"], seen["cable"]["order_label"]) == (
+            ["box"],
+            "Cabo USB-C 2 m",
+        )
+        assert (seen["box"]["rides_with"], seen["box"]["order_label"]) == ([], None)
+    assert (sam["gift"]["rides_with"], sam["gift"]["order_label"]) == (
+        ["box"],
+        "Wool hat",
+    )
+    assert (alex["gift"]["rides_with"], alex["gift"]["order_label"]) == ([], None)
+    assert alex["box"] == sam["box"]
+    shown = await result(sam_ws, "parcels/get", parcel_id="gift")
+    assert shown["parcel"]["rides_with"] == ["box"]
+    assert data.parcels["gift"].state.status is ParcelStatus.IN_TRANSIT
 
 
 async def test_delivery_code_mail(
@@ -1595,6 +1634,64 @@ async def test_get_origin_rows(
     assert [(row["shipment"], row["split_blocked"]) for row in other] == [
         ([2, 2], "nothing_left")
     ]
+
+
+async def test_a_box_s_orders_are_not_numbered_as_shipments(
+    engine: ParcelsEngine, ws: MockHAClientWebSocket
+) -> None:
+    """Orders merged into one box aren't numbered as one order's shipments
+    ("Shipment 1/3"); an order sent in two shipments still is (#49)."""
+    data = engine.data
+    now = dt_util.utcnow()
+    box = apply_contribution(
+        data,
+        contribution(
+            "msg:box#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            time=now - timedelta(hours=1),
+            carrier="correos_express",
+            number="3230007200000101",
+            merchant="Amazon",
+        ),
+        now,
+    ).parcel_id
+    assert box is not None
+    orders = []
+    for index, (order, shipment) in enumerate(
+        (
+            ("405-1111111-1111111", "SHIPMENTA"),
+            ("405-2222222-2222222", "SHIPMENTB"),
+            ("405-3333333-3333333", "SHIPMENTC"),
+            ("405-3333333-3333333", "SHIPMENTD"),
+        )
+    ):
+        applied = apply_contribution(
+            data,
+            contribution(
+                f"msg:az{index}#0",
+                time=now - timedelta(days=1, hours=index),
+                merchant="Amazon",
+                orders=[order],
+                shipment_id=shipment,
+                label="amazon.es",
+            ),
+            now,
+        )
+        assert applied.parcel_id is not None
+        orders.append(applied.parcel_id)
+    for order_id in dict.fromkeys(orders):
+        if order_id in data.parcels and order_id != box:
+            merge_by_hand(data, box, [order_id], now)
+
+    rows = (await result(ws, "parcels/get", parcel_id=box))["origins"]
+
+    assert {row["id"]: row["shipment"] for row in rows} == {
+        "msg:box#0": None,
+        "msg:az0#0": None,
+        "msg:az1#0": None,
+        "msg:az2#0": [2, 2],
+        "msg:az3#0": [1, 2],
+    }
 
 
 async def test_list_senders_and_dates(

@@ -374,6 +374,12 @@
     "order_news_open": {
       "message": "{count} packages of this order are on their way. Select Edit and add the tracking number of the one that came."
     },
+    "order_news_open_away": {
+      "message": "{count} packages of this order are on their way, and you put away {away} more. Select Edit and add the tracking number of the one that came."
+    },
+    "order_news_open_one_away": {
+      "message": "One package of this order is on its way, and you put away {away} more. Select Edit and add the tracking number of the one that came."
+    },
     "cannot_trust_free_mail": {
       "message": "{domain} is a free e-mail service that anyone can send from, so it can't be trusted."
     },
@@ -655,11 +661,19 @@
     },
     "undo_merge": {
       "name": "Undo merge",
-      "description": "Splits a parcel that Parcels merged automatically back into the parcels it came from.",
+      "description": "Splits a parcel that Parcels merged automatically, or that you merged by hand, back into the parcels it came from. The parcels are then kept apart.",
       "fields": {
         "parcel_id": {
           "name": "Parcel ID",
           "description": "The ID of the parcel, from the parcel's details on the Parcels page or the parcels attribute of a Parcels sensor."
+        },
+        "by_hand": {
+          "name": "Merged by hand",
+          "description": "On: undo the merges made by hand (Merge, or a suggestion's Merge). Off: undo the automatic merge. Without it, the automatic merge if there's one, else the merges made by hand."
+        },
+        "origins": {
+          "name": "Only these",
+          "description": "IDs of e-mails or entries from the parcel's details: only the orders or parcels merged in that hold them leave, and the rest of the merge can still be undone. Without it, all of them."
         }
       }
     },

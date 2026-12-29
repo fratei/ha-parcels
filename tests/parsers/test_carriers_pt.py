@@ -5,13 +5,15 @@ from __future__ import annotations
 import pytest
 
 from custom_components.parcels.const import MailKind
-from custom_components.parcels.parsers.base import CustomsDue
+from custom_components.parcels.parsers.base import CustomsDue, SenderVerdict
 from custom_components.parcels.parsers.carriers import parse_carrier
 
 from .test_carriers_common import (
+    LISBON,
     Case,
     Loader,
     VerdictFor,
+    _message,
     check_case,
     check_negative,
     eta,
@@ -128,3 +130,48 @@ def test_ctt_email_about_an_expresso_parcel(
     assert result is not None
     assert result.parser == "ctt"
     assert [shipment.carrier for shipment in result.shipments] == ["ctt_expresso"]
+
+
+_CTT_VERDICT = SenderVerdict(domain="ctt.pt", authenticated=True, known=True)
+
+
+@pytest.mark.parametrize(
+    ("line", "kind", "shop"),
+    [
+        (
+            "O seu objeto RR123456785PT, enviado por Loja Exemplo, está em trânsito.",
+            MailKind.IN_TRANSIT,
+            "Loja Exemplo",
+        ),
+        (
+            "Su envío RR123456785PT, enviado por Loja Exemplo, está en tránsito.",
+            MailKind.IN_TRANSIT,
+            "Loja Exemplo",
+        ),
+        (
+            "Your item RR123456785PT, sent by Casa Exemplo, is in transit.",
+            MailKind.IN_TRANSIT,
+            "Casa Exemplo",
+        ),
+        (
+            "O seu objeto RR123456785PT, enviado por Loja Exemplo, está disponível "
+            "para levantamento no Ponto CTT Papelaria Sol, até 24-11-2026.",
+            MailKind.READY_FOR_PICKUP,
+            "Loja Exemplo",
+        ),
+        (
+            "O seu objeto RR123456785PT, enviado por CTT, está em trânsito.",
+            MailKind.IN_TRANSIT,
+            None,
+        ),
+    ],
+    ids=["pt", "es", "en", "pickup", "carrier"],
+)
+def test_ctt_names_the_shop_that_sent_it(
+    line: str, kind: MailKind, shop: str | None
+) -> None:
+    """CTT's "enviado por Loja Exemplo" or "sent by …" names the shop, in each
+    of the e-mail's languages and states; CTT itself is none (#50)."""
+    result = parse_carrier(_message(f"Olá,\n{line}\n"), _CTT_VERDICT, LISBON, "ctt")
+    assert result is not None
+    assert (result.kind, result.merchant) == (kind, shop)

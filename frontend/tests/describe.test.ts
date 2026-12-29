@@ -50,6 +50,7 @@ const MERGED = {
   origin: "o2",
   at: "2026-07-14T10:00:00Z",
   reason: "same_tracking",
+  parts: [],
 };
 
 function on(kind: Placement["kind"]): Placement {
@@ -683,14 +684,14 @@ describe("merge candidates", () => {
     assert.deepEqual(candidateLines(kettle, GB), {
       title: "Example Shop",
       when: `In transit · ${range}`,
-      carrier: "DHL · No. …12345 · Order …04321",
+      carrier: "DHL · No.\u00a0…12345 · Order\u00a0…04321",
       items: "2 items · Blue kettle, Tea towel",
       emails: null,
       noItems: "Items not known yet",
     });
     assert.equal(
       candidateLabel(kettle, GB),
-      `Example Shop · 2 items · Blue kettle, Tea towel · DHL · No. …12345 · Order …04321 · In transit · ${range}`,
+      `Example Shop · 2 items · Blue kettle, Tea towel · DHL · No.\u00a0…12345 · Order\u00a0…04321 · In transit · ${range}`,
     );
   });
 
@@ -889,14 +890,14 @@ describe("merge candidates", () => {
     assert.deepEqual(candidateLines(bare, GB), {
       title: "Unknown seller",
       when: "Ordered",
-      carrier: "Carrier not known yet · No. …T0002",
+      carrier: "Carrier not known yet · No.\u00a0…T0002",
       items: null,
       emails: null,
       noItems: "Items not known yet",
     });
     assert.equal(
       candidateLabel(bare, GB),
-      "Unknown seller · Carrier not known yet · No. …T0002 · Ordered",
+      "Unknown seller · Carrier not known yet · No.\u00a0…T0002 · Ordered",
     );
   });
 });
@@ -1103,14 +1104,14 @@ describe("packageLine", () => {
     });
     assert.equal(packageLine(ctt, GB, DAY), "CTT …721PT, delivered today");
     const order = makeParcel({ carrier: "dpd", order_numbers: ["171-0000001-0000012"] });
-    assert.equal(packageLine(order, GB, DAY), "DPD · Order …00012");
+    assert.equal(packageLine(order, GB, DAY), "DPD · Order\u00a0…00012");
   });
 
   test("without a carrier, says only the number or the order (#45)", () => {
     const number = makeParcel({ tracking_number: "XQ72740001" });
     assert.equal(packageLine(number, GB, DAY), "…40001");
     const order = makeParcel({ order_numbers: ["171-0000001-0000012"] });
-    assert.equal(packageLine(order, GB, DAY), "Order …00012");
+    assert.equal(packageLine(order, GB, DAY), "Order\u00a0…00012");
   });
 });
 

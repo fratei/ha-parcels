@@ -893,6 +893,60 @@ def test_receive_phrase_needs_the_customer_and_the_parcel(
 @pytest.mark.parametrize(
     ("text", "lang"),
     [
+        (
+            "Receberá o seu envio:\nquarta-feira 30 de dezembro - segunda-feira 4 de janeiro",
+            "pt",
+        ),
+        ("Recibirás tu envío:\nmiércoles 30 de diciembre - lunes 4 de enero", "es"),
+        (
+            "You will receive your order:\nWednesday 30 December - Monday 4 January",
+            "en",
+        ),
+        (
+            "Sie erhalten Ihre Sendung:\nMittwoch, 30. Dezember - Montag, 4. Januar",
+            "de",
+        ),
+        ("Vous recevrez votre colis :\nmercredi 30 décembre - lundi 4 janvier", "fr"),
+        ("Riceverai il tuo ordine:\nmercoledì 30 dicembre - lunedì 4 gennaio", "it"),
+        (
+            "Je ontvangt je bestelling:\n\nwoensdag 30 december - maandag 4 januari",
+            "nl",
+        ),
+    ],
+)
+def test_receive_label_has_its_days_on_the_next_line(
+    text: str, lang: str, tz: ZoneInfo
+) -> None:
+    """A sentence saying the customer receives the parcel that ends in a
+    colon, as a label, has its days on the next line, over the new year
+    too (#50)."""
+    sent = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
+    assert _dates(find_delivery_eta(text, sent, tz, lang)) == (
+        _day(30, 12),
+        _day(4, 1, 2027),
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # No label.
+        "Receberá o seu envio em breve.\nquarta-feira 30 de dezembro",
+        # Something else is received.
+        "Receberá um SMS:\nquarta-feira 30 de dezembro",
+        # The line after the label isn't the next one with words.
+        "Receberá o seu envio:\nPode segui-lo na sua conta.\nquarta-feira 30 de dezembro",
+    ],
+)
+def test_receive_label_takes_only_its_next_line(text: str, tz: ZoneInfo) -> None:
+    """Only a label's next line gives its days (#50)."""
+    sent = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
+    assert find_delivery_eta(text, sent, tz, "pt") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "lang"),
+    [
         # The order verb before the date.
         ("Encomende hoje e receberá a sua encomenda amanhã.", "pt"),
         ("Compre hoje e receberá a sua encomenda amanhã.", "pt"),

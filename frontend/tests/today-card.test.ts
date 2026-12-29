@@ -296,6 +296,20 @@ describe("parcels-today-card", () => {
     });
   });
 
+  test("tells two orders of the same product apart by their order's end (#49)", () => {
+    const twin = (id: string, number: string): Parcel =>
+      on(id, TODAY, {
+        merchant: "Amazon",
+        order_numbers: [number],
+        items: ["Escova de dentes elétrica Exemplo"],
+      });
+    const text = renderText(
+      card([twin("a", "171-0000001-0012345"), twin("b", "171-0000002-0067890")]).render(),
+    );
+    assert.match(text, /data-tag>· Order …12345</);
+    assert.match(text, /data-tag>· Order …67890</);
+  });
+
   test("plain: marked for its frameless look, with each status as an icon", () => {
     const parcels = [
       on("out", TODAY, { status: "out_for_delivery" }),

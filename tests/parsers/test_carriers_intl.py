@@ -31,6 +31,7 @@ from .test_carriers_common import (
     Case,
     Loader,
     VerdictFor,
+    _message,
     check_case,
     check_negative,
     eta,
@@ -6136,6 +6137,9 @@ def test_gls_portugal_s_order_is_never_a_second_tracking_number(
         ("Pedido: 12345678901\nNúmero de seguimento GLS: 1234567890", "12345678901"),
         ("Número de seguimento GLS 1234567890\nEncomenda 123456789011", "123456789011"),
         ("Encomenda 123456789011\nN.º de seguimento GLS 1234567890", "123456789011"),
+        ("Envio: 123456789011\nNúmero de seguimento: 1234567890", "123456789011"),
+        ("Pedido: 123456789011\nN.º de seguimento: 1234567890", "123456789011"),
+        ("N.º de seguimento 1234567890\nPedido 12345678901", "12345678901"),
     ],
     ids=[
         "tracking-first",
@@ -6143,13 +6147,17 @@ def test_gls_portugal_s_order_is_never_a_second_tracking_number(
         "pedido",
         "no-colons",
         "no-colons-order-first",
+        "envio-without-gls",
+        "pedido-without-gls",
+        "without-gls-or-colons",
     ],
 )
 def test_gls_portugal_s_labelled_order_is_never_a_second_tracking_number(
     fields: str, order: str
 ) -> None:
-    """With the tracking number's field, the "Encomenda:" or "Pedido:" field's
-    11 or 12 digits are the order: one shipment (#37 round 1)."""
+    """With the tracking number's field, the "Encomenda:", "Envio:" or
+    "Pedido:" field's 11 or 12 digits are the order: one shipment (#37 round
+    1). In GLS's own e-mails, its label needn't say "GLS" (#50)."""
     result = _gls(
         "Encomenda em distribuição!",
         f"Olá Alex,\n{fields}\nA sua encomenda já está em distribuição.",
@@ -6158,6 +6166,19 @@ def test_gls_portugal_s_labelled_order_is_never_a_second_tracking_number(
     assert result.kind is MailKind.OUT_FOR_DELIVERY
     assert result.order_numbers == (order,)
     assert [s.tracking_number for s in result.shipments] == ["1234567890"]
+
+
+def test_gls_portugal_s_own_number_after_the_label_without_gls() -> None:
+    """GLS's 11-digit number after "Número de seguimento" alone is still the
+    tracking number: only 10 digits are the label's own shape (#50)."""
+    result = _gls(
+        "Encomenda em distribuição!",
+        "Olá Alex,\nA sua encomenda já está em distribuição.\n"
+        "Número de seguimento: 12345678901",
+    )
+    assert result is not None
+    assert result.order_numbers == ()
+    assert [s.tracking_number for s in result.shipments] == ["12345678901"]
 
 
 def test_gls_portugal_s_countdown_keeps_its_number_beside_a_track_id() -> None:
@@ -6604,3 +6625,106 @@ def test_a_carriers_point_is_no_hand_over(lang: str, line: str) -> None:
     result = _carrier_mail(lang, line, label=False, hour=16)
     assert result is not None
     assert result.kind is not MailKind.IN_TRANSIT
+
+
+@pytest.mark.parametrize(
+    ("line", "subject"),
+    [
+        (
+            "A sua encomenda 09981234567890 de Loja Exemplo está disponível no DPD "
+            "Pickup Papelaria Sol, Rua Exemplo 1, 2840-123 Quintela, até 24/11/2026.",
+            "A sua encomenda está disponível num DPD Pickup",
+        ),
+        (
+            "Tu paquete 09981234567890 de Tienda Ejemplo está disponible en el DPD "
+            "Pickup Papelaria Sol, Rua Exemplo 1, 2840-123 Quintela, hasta el 24/11/2026.",
+            "Tu paquete está disponible en un DPD Pickup",
+        ),
+    ],
+    ids=["pt", "es"],
+)
+def test_dpd_pickup_says_where_and_until_when(line: str, subject: str) -> None:
+    """DPD's notice that a parcel waits at a DPD Pickup is ready for pickup,
+    with the point and the last day (#50)."""
+    message = _message(
+        f"Olá Alex,\n{line}\n",
+        subject,
+        sender="noreply@dpd.pt",
+        sender_name="DPD Portugal",
+    )
+    verdict = SenderVerdict(domain="dpd.pt", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "dpd")
+    assert result is not None
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    [shipment] = result.shipments
+    assert shipment.eta is not None
+    assert (shipment.tracking_number, shipment.pickup_point, shipment.eta.end) == (
+        "09981234567890",
+        "DPD Pickup Papelaria Sol, Rua Exemplo 1, 2840-123 Quintela",
+        date(2026, 11, 24),
+    )
+
+
+# DHL eCommerce's real notice sticks two words together, "receberáo".
+_DHL_ECOMMERCE_REAL = (
+    "Olá Ana Exemplo,\nBrevemente receberáo seu envio de Loja Exemplo Express "
+    "Ltd.(Not Sel! Pode fazer o seguimento do seu envio aqui.\nConfirme a morada de "
+    "entrega. Se não estiver correta, pode alterá-la aqui.\nDados de entrega\n"
+    "Data prevista de entrega: Segunda-feira, 28 de Dezembro de 26\n"
+    "Numero de envio: CE123456785DE .\nMorada de entrega: Rua Exemplo 1\n"
+    "Cidade de entrega: 1000001, lisboa\n\n"
+    "Não vai estar em casa? Altere agora a entrega do seu envio.\n"
+)
+_DHL_ECOMMERCE_SPELT = (
+    "Olá,\n\nBrevemente receberá o seu envio de Loja Exemplo! Pode acompanhá-lo "
+    "em dhl.com.\n\nData prevista de entrega: Segunda-feira, 28 de Dezembro de "
+    "2026\n\nNumero de envio: CE123456785DE .\n\nObrigado,\nDHL eCommerce\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "shop"),
+    [
+        (_DHL_ECOMMERCE_REAL, "Loja Exemplo Express Ltd"),
+        (_DHL_ECOMMERCE_SPELT, "Loja Exemplo"),
+    ],
+    ids=["real", "spelt"],
+)
+def test_dhl_ecommerce_portugal_notice_applies(text: str, shop: str) -> None:
+    """DHL eCommerce's Portuguese notice says the parcel is on its way, with
+    its day and the shop, confidently enough to apply by itself, also with
+    its template's two words stuck together (#50)."""
+    message = _message(
+        text,
+        "DHL-Notif. Entrega CE123456785DE",
+        sender="noreply@dhl.com",
+        sender_name="DHL",
+    )
+    message.date = datetime(2026, 12, 24, 3, 31, tzinfo=UTC)
+    verdict = SenderVerdict(domain="dhl.com", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "dhl")
+    assert result is not None
+    assert result.kind is MailKind.IN_TRANSIT
+    assert result.confidence >= CONFIDENCE_APPLY
+    assert result.merchant == shop
+    [shipment] = result.shipments
+    assert (shipment.tracking_number, shipment.eta) == (
+        "CE123456785DE",
+        Eta(date(2026, 12, 28), date(2026, 12, 28)),
+    )
+
+
+def test_dpd_pickup_footer_isnt_a_pickup() -> None:
+    """A delivery's footer, "disponível no DPD Pickup mais próximo", leaves it
+    delivered (#50)."""
+    message = _message(
+        "Olá Alex,\nA sua encomenda 09981234567890 foi entregue hoje às 10:12.\n"
+        "Serviço disponível no DPD Pickup mais próximo.\n",
+        "A sua encomenda foi entregue",
+        sender="noreply@dpd.pt",
+        sender_name="DPD Portugal",
+    )
+    verdict = SenderVerdict(domain="dpd.pt", authenticated=True, known=True)
+    result = parse_carrier(message, verdict, LISBON, "dpd")
+    assert result is not None
+    assert result.kind is MailKind.DELIVERED

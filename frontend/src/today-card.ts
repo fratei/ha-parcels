@@ -23,6 +23,7 @@ import { defineElement, registerCard } from "./register.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, chipStyles, plainStyles } from "./styles.ts";
 import { isEmptyView, isTomorrow, todayView, type NextDelivery, type TodayView } from "./today.ts";
+import { twinTags } from "./twins.ts";
 import type { Snapshot } from "./types.ts";
 
 /** Asks Home Assistant's card wrapper to look at `hidden` again. */
@@ -248,6 +249,7 @@ export class ParcelsTodayCard extends ParcelsChipCard {
     const locale = this.locale;
     const nothingToday = view.boxes.length === 0 && view.returns.length === 0;
     const editing = this._settingUp();
+    const tags = twinTags(view.boxes);
     return html`${
       nothingToday
         ? html`<p class="empty">${STRINGS.todayNothing}</p>`
@@ -255,7 +257,7 @@ export class ParcelsTodayCard extends ParcelsChipCard {
             ${repeat(
               view.boxes,
               (box) => box.parcel.id,
-              ({ parcel, members, placement }) =>
+              ({ parcel, members, placement, riders }) =>
                 html`<li>
                   ${renderChip(parcel, {
                     locale,
@@ -263,7 +265,9 @@ export class ParcelsTodayCard extends ParcelsChipCard {
                     showStatus: true,
                     statusIcon: this._config.appearance === "plain",
                     members,
+                    riders,
                     possibly: this.possiblyFor(members),
+                    tag: tags.get(parcel.id) ?? null,
                     busy: members.some((member) => this._busyParcels.has(member.id)),
                     onOpen: this.openDetails,
                     onUndoMerge: this.undoMerge,

@@ -49,6 +49,11 @@ export class ParcelsDialogBase extends LitElement {
   private _returnFocus: ReturnFocus | null = null;
   private _pressedBackdrop = false;
   private _hadFocus = false;
+  /**
+   * Where focus went after the last action (see focusFirstAfterRender): it
+   * goes there again when a later render removes what has it.
+   */
+  private _focusPlan: readonly string[] = [];
   /** Counts openings, so that a late result isn't shown in a later dialog. */
   private _session = 0;
 
@@ -100,6 +105,7 @@ export class ParcelsDialogBase extends LitElement {
   protected async showDialog(returnFocus: ReturnFocus | null): Promise<void> {
     this._session += 1;
     this._returnFocus = returnFocus;
+    this._focusPlan = [];
     this._open = true;
     this._busy = false;
     this._error = null;
@@ -127,6 +133,19 @@ export class ParcelsDialogBase extends LitElement {
     const element = this.renderRoot.querySelector<HTMLElement>(`dialog ${selector}`);
     element?.focus();
     return element !== null;
+  }
+
+  /**
+   * Once rendered, focuses the first element that matches one of the
+   * selectors, in their order; so does a later render that removes it, as
+   * an update after an action can (#49 review 5).
+   */
+  protected async focusFirstAfterRender(selectors: readonly string[]): Promise<void> {
+    this._focusPlan = selectors;
+    await this.updateComplete;
+    if (this._open) {
+      selectors.some((selector) => this.focusInDialog(selector));
+    }
   }
 
   /** Once rendered, focuses the first match of the selector, else of the fallback. */
@@ -187,9 +206,10 @@ export class ParcelsDialogBase extends LitElement {
 
   protected override updated(_changed: PropertyValues): void {
     // Keep focus in the dialog when this render removed the focused element
-    // (e.g. "Mark delivered" once the parcel is delivered).
+    // (e.g. "Mark delivered" once the parcel is delivered): where the last
+    // action sent it, else ✕.
     if (this._hadFocus && this._open && !this.shadowRoot?.activeElement) {
-      this.focusInDialog("[data-autofocus]");
+      [...this._focusPlan, "[data-autofocus]"].some((selector) => this.focusInDialog(selector));
     }
     this._hadFocus = false;
   }
@@ -208,6 +228,7 @@ export class ParcelsDialogBase extends LitElement {
     this._busy = false;
     this._error = null;
     this._pressedBackdrop = false;
+    this._focusPlan = [];
     this.dialogClosed();
     if (restoreFocus) {
       returnFocus?.();

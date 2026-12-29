@@ -39,8 +39,10 @@ import {
 } from "./placement.ts";
 import { defineElement, registerCard } from "./register.ts";
 import { reviewCount, showReview } from "./review-state.ts";
+import { ridingDay } from "./riders.ts";
 import { STRINGS, fmt } from "./strings.ts";
 import { baseStyles, chipStyles } from "./styles.ts";
+import { twinTags } from "./twins.ts";
 import type { Snapshot } from "./types.ts";
 
 /** Below this card width the days are stacked; back side by side from WIDE_FROM. */
@@ -271,6 +273,8 @@ export class ParcelsWeekCard extends ParcelsChipCard {
     showArchived: boolean;
     filter: ParcelFilter;
     layout: WeekLayout;
+    /** What tells rows that read the same apart (#49). */
+    tags: Map<string, string>;
   } | null = null;
   private _attentionCache: { snapshot: Snapshot; count: number } | null = null;
 
@@ -375,7 +379,12 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       { showArchived },
       this.filterReturns(snapshot, snapshot.returns),
     );
-    this._layoutCache = { snapshot, monday, showArchived, filter, layout };
+    const tags = twinTags(
+      layout.items.flatMap((item) =>
+        item.type === "parcel" ? [{ parcel: item.parcel, members: item.members }] : [],
+      ),
+    );
+    this._layoutCache = { snapshot, monday, showArchived, filter, layout, tags };
     return layout;
   }
 
@@ -724,7 +733,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
         const late = all.filter(isLateItem);
         const items = late.length ? all.filter((item) => !isLateItem(item)) : all;
         const isToday = day === today;
-        return html`${late.length ? this._renderLateGroup(late, column) : nothing}<li
+        return html`${late.length ? this._renderLateGroup(late, column, day) : nothing}<li
           class="day ${items.length ? "" : "compact"} ${isToday ? "today" : ""}"
           aria-current=${isToday ? "date" : nothing}
         >
@@ -738,7 +747,7 @@ export class ParcelsWeekCard extends ParcelsChipCard {
                 ${repeat(
                   items,
                   itemKey,
-                  (item) => html`<li>${this._chip(item, true, undefined, column)}</li>`,
+                  (item) => html`<li>${this._chip(item, true, undefined, column, day)}</li>`,
                 )}
               </ul>`
             : html`<span class="muted">${STRINGS.noDeliveriesThisDay}</span>`}
@@ -748,11 +757,15 @@ export class ParcelsWeekCard extends ParcelsChipCard {
   }
 
   /** The narrow card's "Late" group, just before today. */
-  private _renderLateGroup(late: readonly WeekItem[], column: number): TemplateResult {
+  private _renderLateGroup(late: readonly WeekItem[], column: number, day: string): TemplateResult {
     return html`<li class="day late-group">
       <p class="day-label">${STRINGS.lateGroup}</p>
       <ul class="day-chips">
-        ${repeat(late, itemKey, (item) => html`<li>${this._chip(item, true, undefined, column)}</li>`)}
+        ${repeat(
+          late,
+          itemKey,
+          (item) => html`<li>${this._chip(item, true, undefined, column, day)}</li>`,
+        )}
       </ul>
     </li>`;
   }
@@ -760,13 +773,15 @@ export class ParcelsWeekCard extends ParcelsChipCard {
   /**
    * A chip in the grid (one per parcel or shipment box, spanning its days) or
    * in a stacked day (one per day; the continuation marks only on its first and
-   * last day). A customer return is a chip on its pickup day.
+   * last day, the orders it may hold only on their `day`). A customer return
+   * is a chip on its pickup day.
    */
   private _chip(
     item: LayoutItem,
     stacked: boolean,
     position?: Record<string, string>,
     column?: number,
+    day?: string,
   ): TemplateResult {
     if (item.type === "return") {
       return renderReturnChip(item.ret, {
@@ -778,6 +793,12 @@ export class ParcelsWeekCard extends ParcelsChipCard {
     }
     const continuesBefore = item.continuesBefore && (!stacked || column === item.startCol);
     const continuesAfter = item.continuesAfter && (!stacked || column === item.endCol);
+    const settings = this.snapshot?.settings;
+    // A box over several days says what it may hold on their day only (#46 review 3).
+    const riders =
+      day === undefined || !settings
+        ? item.riders
+        : item.riders.filter((rider) => ridingDay(rider, settings.today, settings.time_zone) === day);
     return renderChip(item.parcel, {
       locale: this.locale,
       placement: item.placement,
@@ -785,7 +806,10 @@ export class ParcelsWeekCard extends ParcelsChipCard {
       continuesAfter,
       showRange: stacked,
       members: item.members,
-      possibly: this.possiblyFor(item.members),
+      riders,
+      // Nor, on its other days, "Possibly" with the orders that ride along (#49 review 5).
+      possibly: item.riders.length ? null : this.possiblyFor(item.members),
+      tag: this._layoutCache?.tags.get(item.parcel.id) ?? null,
       busy: item.members.some((member) => this._busyParcels.has(member.id)),
       position,
       onOpen: this.openDetails,

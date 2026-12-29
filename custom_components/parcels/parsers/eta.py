@@ -2623,8 +2623,19 @@ def _received_on(
     form: _ReceiveForm,
     lang: str | None,
 ) -> Eta | None:
-    """Return the day a receive verb says the customer receives the parcel."""
+    """Return the day a receive verb says the customer receives the parcel.
+
+    A sentence that ends in a colon, as a label, has its date on the next
+    line ("Receberá o seu envio:\nquarta-feira 30 de dezembro - segunda-feira
+    4 de janeiro").
+    """
     start, end = _receive_clause(s, text, verb.start())
+    if (
+        s.startswith("\n", end)
+        and s[start:end].rstrip().endswith(":")
+        and (following := _next_line(s, end))
+    ):
+        end = following[1]
     before = s[start : verb.start()]
     words = _WORD_RE.findall(before)
     if (

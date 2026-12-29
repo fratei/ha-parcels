@@ -45,7 +45,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
   wrappers deep; links are read, never opened.
 - **Languages**: Portuguese, Spanish, English, German, French, Italian and
   Dutch. Delivery dates such as "amanhã, entre as 13:00 e as 14:00" or
-  "übermorgen" are read relative to the day the e-mail was sent.
+  "übermorgen" are read relative to the day the e-mail was sent, and so are
+  days under a label, as "Receberá o seu envio:" over "quarta-feira 30 de
+  dezembro - segunda-feira 4 de janeiro".
 - **Each parcel once**: e-mails about the same order or shipment are merged,
   also across mailboxes, so a parcel appears once however many e-mails you
   get. An order e-mail creates a provisional parcel that the shipping e-mail
@@ -114,6 +116,12 @@ api.parcel.app, which Parcels contacts itself with your API key.
   suggest it with that same package, as for any delivery whose items fit
   none of the order's packages.
   A package shows the items its shipment's e-mails list, else its order's.
+  A shop's e-mail lists them in its table of the order's items, as
+  WooCommerce's "Produto Quantidade Preço", or as "T-shirt Exemplo × 1"; one
+  that gives each package's number with what it holds gives each package
+  its own, unless the line names another package too. Fees, discounts,
+  totals, payment details, addresses and sizes ("30 × 40") aren't items,
+  nor is what the shop recommends below them.
   What a parser read comes before what the local AI read, and the AI's
   reading of a carrier's own e-mail gives the items only when no other
   e-mail has any: it may take the shipper's name for an item.
@@ -201,7 +209,14 @@ api.parcel.app, which Parcels contacts itself with your API key.
   delivery made on a day before the shop's package was shipped is another
   package, and isn't suggested either, nor is one that Amazon's tracking
   says came at another time, or that it points away from because other
-  packages repeat its times.
+  packages repeat its times. News that an order came that names no package,
+  as Amazon's "Delivered" for an order whose "Shipped" came late, is never
+  guessed onto a package of the shop that hasn't come: it stays a parcel of
+  its own, only suggested, until the carrier says the package came, and it
+  joins that package by the shop and the day only when they came within
+  three hours of each other. An order the shop said it shipped more than a
+  day after a package was first seen moving isn't in that package: it's
+  neither guessed onto it nor suggested with it.
   Parcels undoes a guess when the shop's e-mail says the order is out for
   delivery on a later day than the package came, at least six hours after
   it, and, with the [Parcel app](#parcel-app), a guess about an Amazon
@@ -409,8 +424,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - **Parcels without a tracking number**: when a carrier delivers another
   parcel from the same shop around the expected day, and no e-mail says
   otherwise, the parcel is marked as probably delivered, unless that delivery
-  belongs to another order or another carrier. You can undo that.
-  One with no news a week after its expected day is archived.
+  belongs to another order or another carrier. You can undo that. It waits
+  until the day after the expected day has ended, as an order a day late
+  is still on its way, and news of the parcel since that delivery keeps it
+  on its way. One with no news a week after its expected day is archived.
 - **Shipped without a tracking number**: some shops show the number only
   on their order page, once you're signed in. Parcels never signs in to
   shops: it keeps the e-mail's link to that page, reminds the parcel's
@@ -438,7 +455,10 @@ api.parcel.app, which Parcels contacts itself with your API key.
   Portugal, can't be followed on 17TRACK without a postcode. So once one
   package is delivered, the others of its shipment that were expected that
   day or earlier, still show as on their way and have had no news since are
-  marked as probably delivered, at the same time. Only a delivery that
+  marked as probably delivered, at the same time, when they had no news of
+  their own since they shipped. One whose carrier told more, on any day, by
+  e-mail or in its tracking, isn't until the day after its last expected
+  day has passed: its carrier will tell its delivery too. Only a delivery that
   everyone who can see a package can also see counts. You can undo that, and
   later news about a package takes it back.
 - **Shop and carrier apart**: shops such as Amazon often hand their parcels to
@@ -1032,6 +1052,15 @@ add a resource.
   status, delivered parcels show ✓ on their delivery day, and parcels found
   by the AI carry an "AI" badge until you confirm them. Packages of one
   shipment that arrive on the same day share a box with a package count.
+  An order that rides along with a package of its day (see
+  [How the day is counted](#how-the-day-is-counted)) has no box of its own
+  that day: the package's box says what it may hold, "May hold 3 orders:
+  Cabo USB-C 2 m; Capa; +1", with the "+1" always there, or, in a narrow
+  column, only how many. Two boxes that would read the same, as two orders
+  of the same product, end with their order number's last digits, else
+  their tracking number's, as "Escova de dentes · Order …54321"; so do the
+  **Parcels today** and **Parcels without a date** cards, and the search
+  results.
   A parcel still on its way after its expected day is late: it moves to the
   top of today, marked "Late · expected Tue 24", or "Late · since Tue 24"
   after a missed delivery or a problem with no new date, and earlier weeks
@@ -1076,7 +1105,23 @@ add a resource.
   8 Dec 2026 and isn't delivered yet."
   When the e-mail about a missed attempt doesn't say when it happened, its
   status gives the e-mail's time as "reported …". Merges and deliveries
-  that Parcels guessed are marked there, to keep or undo. **Undo** and
+  that Parcels guessed are marked there, to keep or undo. So are the
+  parcels you merged in yourself, with **Merge** or a suggestion's
+  **Merge**: "You merged 2 parcels into this one.", with **Undo**, which
+  takes each of them out as it was, with the e-mails that came since with
+  its tracking number, or that name only its own order number, shipment or
+  reference, and keeps them apart. An e-mail that names two of them, or
+  none, stays, and so does a delivery you marked by hand. Each gets back
+  whether it was private, whose it was, and who you said it is for, and so
+  does the parcel that stays; when you changed the merged parcel's privacy
+  after the merge, your choice counts for both. A merge that put in several
+  orders or parcels, yours or a guess, lists each under the notice, by its
+  first item and order, as "Cabo USB-C 2 m · Order …12345", with its own
+  **Undo**, next to **Undo all**; the others stay to check. **Split…**
+  still moves single e-mails, and splitting exactly what one merge brought
+  is its **Undo**. Merges made before 0.7.3 have no **Undo**: use
+  **Split…**. A merge you make, or its Undo, isn't news: it fires no event or
+  trigger, sends no alert, and devices get it silently. **Undo** and
   **Keep** on a merge ignore further clicks until the parcel shows the
   change, and after **Undo** the details say "Merge undone.". A delivery
   marked by hand, or kept, has **Undo** there too, which brings back the
@@ -1088,8 +1133,9 @@ add a resource.
   other sources, oldest first: where each came from (the sender, 17TRACK,
   the Parcel app or your edits) and when, what it said, such as a status
   with its date or time window, and what it added: items, order numbers,
-  carrier and tracking number, shop, seller, pickup point, and Amazon's
-  shipments, or the packages of one, as "Shipment 1/2". A carrier's e-mail
+  carrier and tracking number, shop, seller, pickup point, and the Amazon
+  shipments of an order sent in several, as "Shipment 1/2". The orders of
+  a box, each sent on its own, aren't numbered. A carrier's e-mail
   that names someone other than the parcel's shop, such as the shop's
   agent, says "Sent by" them. E-mails from one
   sender that add nothing new share a line, such as "3 more from FedEx". It
@@ -1153,14 +1199,18 @@ add a resource.
   lists the shop's orders that have shipped and were expected on its day or
   before; once you merge one, it asks for the others as **Merge another
   order into this box?**, which takes the focus, until you merge them or
-  select **Done**. Merging a private parcel with one that isn't says that it
-  makes the merged parcel private. A shop's e-mail that its order came,
-  or went back, naming no package, waits here while all the order's
+  select **Done**; archived, the box asks nothing until you bring it back,
+  then asks again. Its orders' names keep the "+1" of the others when the
+  line is cut, as on a phone. Merging a private parcel with one that isn't
+  says that it makes the merged parcel private. A shop's e-mail that its
+  order came, or went back, naming no package, waits here while all the order's
   packages with a tracking number are on their way, and leaves by itself
   when a carrier says one came: **Accept** closes the package when the
   order has one on its way; with several, or one and another you put away
   before it came, select **Edit** and add the tracking number of the one
-  that came. After a refusal, focus stays on that e-mail. While
+  that came. The refusal counts those on their way and those you put away
+  apart, as "One package of this order is on its way, and you put away 1
+  more.". After a refusal, focus stays on that e-mail. While
   e-mails wait for the local AI, it says how many and, after the AI's first
   answer, about how long they'll take. When Parcels gave up on e-mails it
   couldn't download or read, it says how many and from which senders, where
@@ -1779,7 +1829,30 @@ packages that may hold it:
   order you marked may be in a package delivered earlier that day, and a
   package you marked may hold an order that came earlier. An order whose
   first news came after the package was delivered, or that had news since,
-  wasn't in it.
+  wasn't in it. An Amazon shipment that Amazon's tracking says came rides
+  along only with a package that came within ten minutes of it, by the
+  carrier's own news: their times agree to the minute, so a package that
+  came at another time didn't hold it, though one Parcels never hears of
+  may have;
+- not a package first seen moving more than six hours before the shop said
+  the order shipped: shops ship before carriers scan. A package is seen
+  moving at its carrier's first scan, or earlier in Amazon's tracking of an
+  order it carries, but not when that tracking says only that the order was
+  placed. Entries a tracking gives only a day for, at midnight, at
+  midnight in Spain's time as most carriers' (23:00 in Lisbon) or at 23:59
+  as CTT's does, aren't scans, and neither are those that only say a label
+  was made, as "Shipper created a label" or "Hemos recibido la
+  información". Pairing an order with a package by its shop and day allows
+  a day;
+- not a package missing a scan of the order's that Amazon's tracking shows
+  while the package was being scanned, when none of the order's scans
+  agrees with the package's;
+- for an order out for delivery, only the packages out for delivery too,
+  when one is;
+- for an Amazon order whose "Shipped" e-mail came within five minutes of
+  that of an order a package carries, only that package: Amazon sends
+  those of everything in one package at once. Amazon's tracking still
+  comes first, and this joins, asks and marks nothing.
 
 One package may hold several orders, since shops pack orders together. An
 order that rides along doesn't count, and starts no Live Activity or
@@ -1787,15 +1860,84 @@ notification of its own. Instead, the package's Live Activity or
 notification says, last, how many orders it may hold, with their shop when
 they're all from one: "0 of 1 delivered · Paack out for delivery · may hold
 8 Amazon orders", "may hold 1 Amazon order", or "may hold 3 orders" from
-several shops. A shared activity counts each order once, even when several
-of its packages may hold it. Only orders the device may show count: another
+several shops; once the package came, or every package of a shared
+activity, "may have held". A shared activity counts each order once, even
+when several of its packages may hold it. Only orders the device may show count: another
 person's private orders don't, and their shop isn't named. With **Show item
 names on the lock screen** on, the package also says what it may hold, such
-as "Possibly: Desk lamp (+2)". Both are guesses: on the Parcels page the
-order stays as it is. An order that no package may hold counts on its own, as
-"Expected today", and so does one with a failed attempt or a problem. When an
-order stops riding along, for example after **Not this one**, it counts on its
-own again.
+as "Possibly: Desk lamp (+2)". Both are guesses: the order keeps its own
+status, and nothing marks it delivered. An order that no package may hold
+counts on its own, as "Expected today", and so does one with a failed attempt
+or a problem. When an order stops riding along, for example after **Not this
+one**, it counts on its own again.
+
+The rest of Parcels counts the day the same way, so that each package counts
+once:
+
+- On the [Parcels page](#the-parcels-page), an order riding along has no
+  box of its own that day. The package's box says what it may hold, as
+  "May hold 3 orders: Cabo USB-C 2 m; Capa; +1": each order by its name in
+  the Parcel app, else its first item. In a narrow column, as the week on
+  an iPad, it says only "May hold 3 orders", or "May hold 3 · 1 out" and
+  "May have held 2 · 1 not confirmed" where their status matters. A package
+  over several days says it on the day its orders ride along only. A
+  package that carries orders,
+  joined by a guess, by Amazon's tracking or by you, still may hold the
+  day's others, under its own: "3 orders: A; B; +1", then "May hold 4 more:
+  C; D; +2". Where an order's own status matters, the line says so. While
+  one is out for delivery and the package isn't yet: "May hold 3 orders, 1
+  out for delivery: …", and when only that package may hold it, every card
+  shows the package as out for delivery: in doubt, it's coming now. An
+  order that several packages may hold leaves them as they are. Once the
+  package came, the orders whose own news didn't say they came read "May
+  have held 2 orders, not confirmed: …", muted: in doubt, not delivered.
+  Once one of them says it came, the line names only the others: "May have
+  held 2 orders, 1 not confirmed: Mochila". The package's details
+  list each order under **May hold**, right after the status, with its own
+  status, and open its details: "Due the same day, so they may be in this
+  package. They keep their own status." The order's details say "May be in
+  this package: Correos Express …0011", which opens the package's. Where
+  the package's question asks about an order, **Merge** and **Not this
+  one** are on its line there, not again under **Possibly the same package
+  as**. Once you answer, focus moves to the next line, or to the section's
+  heading when none is left. Search still finds each order. The week keeps a delivered order in
+  the box of a package that came with it, on that day.
+- `sensor.parcels_arriving_today`, `sensor.parcels_delivered_today` and
+  `sensor.parcels_in_transit` count the package once, and each entry of
+  their `parcels` attribute has `may_hold_orders`, how many orders riding
+  along it may hold, `may_hold_out_for_delivery`, how many of them are out
+  for delivery, and `may_hold_not_confirmed`, once it came, how many of them
+  didn't say they came. Once the package came, an order it may have held isn't
+  arriving today, nor delivered unless its own news says so, but it's in
+  transit, as its own status says: no order is in no count. The binary
+  sensor and the **Expected today** condition answer as before: the
+  package is there.
+- [Assist](#assist), the LLM tool and `parcels.get_deliveries` tell the
+  package once, with `may_hold_orders`, `may_hold_out_for_delivery` and
+  `may_hold_not_confirmed`, and `may_hold` with the orders' names where
+  item names are allowed. A
+  package only expected that alone may hold an order out for delivery is
+  told as out for delivery. Asked what's coming, an order its package may
+  have held, not confirmed, is on its way, as the sensors count it.
+- Parcels' **Out for delivery** and **Delivered** triggers don't run for an
+  order riding along: the package's do, so an announcement speaks once. The
+  events still fire for each order, with `rides_with` (see
+  [Events](#events)).
+- The [calendar](#calendar-on-your-phone) has no event for an order riding
+  along today: the package's event says "May hold 2 Amazon orders", or
+  "May have held 2 Amazon orders" once it came, and a calendar feed names
+  them where item names are allowed.
+
+Only today's orders ride along, and on the page a delivered one on the day
+it came: tomorrow's stay on their own, as no package is out for them yet.
+The next day, an order that didn't come has its own box again, late. An
+order shows in a package's box only where that package shows: with a filter
+that hides the package, on a Today card of a person it isn't for, or for a
+package without a date, which **No date yet** lists, the order keeps its own
+box. A private order rides along only for its owners. Everyone else, and
+what everyone sees, as the sensors, the events, the triggers, the calendar
+and the persistent notification, count it on its own, as before, and
+nothing in a package's box, count or event tells of it.
 
 **Amazon's shipments.** With the [Parcel app](#parcel-app), Parcels knows
 when Amazon's tracking says each shipment reached the carrier and was
@@ -1857,9 +1999,9 @@ USB-C 2 m; Capa; +1", on the page, its Live Activity and its alerts; on
 the lock screen the name fits in whole words, with the count of the other
 orders always there. A private order never joins a package that isn't
 private by itself, nor the reverse: only its owners are asked, and the
-question says that merging makes the package private. **Undo** on a
-package takes out every shipment that joined it by itself; to take out one,
-use **Split…**. A shipment that **Undo** took out was told as part of the
+question says that merging makes the package private. **Undo all** on a
+package takes out every shipment that joined it by itself; each one's own
+**Undo** takes out only it. A shipment that **Undo** took out was told as part of the
 package: that day, it starts no Live Activity and sends no alert of its own
 until it has news of its own, from a carrier, Amazon or you. Its date, which
 the Parcel app gives back after the Undo, is no news while it still
@@ -1901,7 +2043,10 @@ came. A guess about any shop's order, with Amazon's tracking or without, is
 undone too when the shop's own e-mail says the order is out for delivery on
 a later day than the package came, at least six hours after it; the e-mails
 that name only that order leave with it. The two are then kept apart, and
-the shipment joins, rides along or is suggested as above. Your own merges,
+the shipment joins, rides along or is suggested as above. The package
+keeps its parcel and ID, the order leaving it, so devices told of the
+package hear nothing new of it, and no `parcels_parcel_added` fires for
+it. Your own merges,
 merges of one order's e-mails, archived parcels and parcels you typed a
 tracking number on stay as they are. While Amazon's tracking ties a package
 to a shipment without joining them, as above, whether you're asked about it
@@ -1952,6 +2097,19 @@ How they behave:
   [How the day is counted](#how-the-day-is-counted)); so does a package's own
   activity. Return pickups count, and the text counts them: "2 of 3
   delivered · 1 return pickup · next: Amazon via DPD 13–14h".
+- Two packages of one shop and carrier that would read alike, as two
+  Correos Express boxes for Amazon out for delivery together, end with the
+  last five characters of their tracking numbers, as "Out for delivery ·
+  Correos Express …00101", as the Parcels page writes them; so do iPad and
+  Android notifications, the first package's replaced quietly when the
+  second comes, and the persistent notification, where packages of one
+  shipment delivered the same minute do too. The rest of a number never
+  shows. Once they read apart, an activity drops it quietly.
+- When an order joins a package or leaves it, by Parcels' guess, by your
+  merge or by **Undo**, the package's notification on iPads and Android
+  phones is replaced quietly with what it holds now, as an iPhone's
+  activity updates. A change in how many orders it may hold waits for its
+  next news.
 - A parcel moved to a later day says so on its activity, which ends 30
   minutes later. Its news after that comes to the iPhone as a notification,
   as on an iPad, with the same text and sound, once; so does the news of a
@@ -2132,8 +2290,11 @@ status share a line, with their count ("4 packages"); delivered
 ones keep their own line, with the time when it's known. Orders that ride
 along with a package aren't in the count: a shop's orders that the same
 packages may hold share a line, such as "Amazon · 2 orders · Possibly in a
-package from CTT Expresso". Private parcels are only counted, and private
-orders that ride along aren't mentioned. Parcels ready for pickup stay in it
+package from CTT Expresso". Private parcels are only counted, private
+orders too: those don't ride along there, so nothing tells of them.
+A parcel that your merge moved to another day leaves it, as one that new
+rules of a release moved: nothing was delayed, so it doesn't read "Moved
+to tomorrow". Parcels ready for pickup stay in it
 for up to a week, and so does a missed delivery the carrier took to a point:
 on the day of the miss it's that day's news, "Delivery attempted 14:09, taken
 to Loja CTT Exemplo, collect by Mon 28 Dec"; the following days, while it
@@ -2656,7 +2817,17 @@ ended (or a tracker's first news after it): its Live Activity told it. A delay n
 expected only when the notice gives that day; one without a new day
 drops the parcel's time window, which the delay put off. A delay notice for
 a parcel that was out for delivery that day isn't alerted: its Live
-Activity already steps back. A private parcel alerts its owners only, and
+Activity already steps back. Orders of one shop late since the same day,
+without tracking numbers, and packages of one shipment, share one alert,
+"3 Amazon orders late: They were expected yesterday and haven't been
+confirmed.", adding "They may have come in yesterday's package." when a
+package that came may have held them: each phone counts only those it may
+show, and the alert shrinks without a sound as they come, or goes. With
+**Show item names on the lock screen** on, it names two of them, by their
+items or what the Parcel app calls them: "Cabo USB-C 2 m, Capa +1. They
+were expected yesterday …". A merge you make, or its **Undo**, alerts
+nothing: a parcel late since before isn't alerted again because it joined
+another. A private parcel alerts its owners only, and
 [muted](#muted-shops-and-carriers) parcels alert no one.
 
 ## Estimated delivery days
@@ -2912,7 +3083,9 @@ private parcel. Waiting for pickup: CTT at Cacifo Saldanha." A parcel
 counts on a day as `sensor.parcels_arriving_today` counts it: on the last
 of the days it's expected, on its next attempt after a missed delivery, or
 today once it's out for delivery. Packages of one shipment count once, as
-"Amazon (2 packages)". Estimates never count, and neither does the day a
+"Amazon (2 packages)", and an order riding along with a package of the day
+counts with it (see [How the day is counted](#how-the-day-is-counted)).
+Estimates never count, and neither does the day a
 shop handed a parcel to its carrier. Asked about today, Assist also says
 what was delivered today and what waits for pickup, a missed delivery the
 carrier took to a point included: it's no longer expected.
@@ -2957,7 +3130,13 @@ the sentence Assist would say, in `language` (`en`, `pt`, `es`, `de`,
 `fr`, `it` or `nl`; Home Assistant's language by default, else English):
 it never says item names or tracking numbers, and only counts private
 parcels. `private_parcels` counts the private parcels, and
-`private_by_kind` counts them by kind. A parcel waiting for pickup, also
+`private_by_kind` counts them by kind. Today's orders riding along with a
+package that answers too are no lines of their own: the package's line has
+`may_hold_orders`, how many it may hold, `may_hold_out_for_delivery`, how
+many of them are out for delivery, which makes a package only expected of
+kind `out_for_delivery`, `may_hold_not_confirmed`, once it came, how many of
+them didn't say they came, and with item names `may_hold`, the names of
+those that aren't private, as the LLM tool has. A parcel waiting for pickup, also
 after a missed delivery the carrier took to a point, is of kind
 `ready_for_pickup`, with its `pickup_point` and its last day to collect it,
 `collect_by`, the e-mail's or with `collect_by_typical` the typical one (see
@@ -3009,7 +3188,12 @@ time window, and the pickup point. Item names come only with **Show item
 names on the lock screen and in calendars**, and tracking numbers and PINs
 never, so a parcel without a shop or carrier is called "Parcel". Before you make a link, the dialog says whether item names are
 included. Your own private parcels show with their details; other people's
-aren't in your calendar.
+aren't in your calendar. Today's orders riding along with a package (see
+[How the day is counted](#how-the-day-is-counted)) have no event of their
+own: the package's event ends with "May hold 2 Amazon orders", with their
+names, as "May hold 2 Amazon orders: Cabo USB-C 2 m; Capa", when item
+names are included. `calendar.parcels` counts them as everyone sees them:
+a private order there keeps its own event, "Private parcel".
 
 Anyone with the link can read your deliveries without signing in, as
 calendar apps can't sign in, so keep it to yourself. **New link** makes
@@ -3551,8 +3735,8 @@ entities, so they have no target.
 
 | Trigger | When it fires |
 | --- | --- |
-| **Parcel out for delivery** (`parcels.out_for_delivery`) | Its news says it's out for delivery. |
-| **Parcel delivered** (`parcels.delivered`) | Once per delivery report; never for a delivery Parcels only inferred. |
+| **Parcel out for delivery** (`parcels.out_for_delivery`) | Its news says it's out for delivery. Not for an order riding along with a package of the day (see [How the day is counted](#how-the-day-is-counted)): the package's own news fires it. |
+| **Parcel delivered** (`parcels.delivered`) | Once per delivery report; never for a delivery Parcels only inferred, nor for an order riding along with a package that came. |
 | **Parcel ready for pickup** (`parcels.ready_for_pickup`) | It waits at a pickup point, also after a missed delivery the carrier took it to a point it names, without a next attempt: with the point's name and its last day to collect it, the e-mail's or typical. Once per parcel and point: the carrier's ready notice for the point a missed delivery went to doesn't fire it again, and another point does. When the missed delivery's notice says it can be collected only from a later day ("a partir de amanhã"), it fires that day at the start time, 08:00 by default, or with the carrier's ready notice if that comes first. |
 | **Parcel delivery day changed** (`parcels.delivery_day_changed`) | Its expected day or time window changed, as `parcels_eta_changed`: at most once every 10 minutes per parcel, the newest change after that. Not while it's out for delivery, which its own news tells, nor while it waits at a pickup point, which has no delivery day; not for a new window on the day it was out for delivery, nor for a day you set. |
 | **Parcel needs attention** (`parcels.needs_attention`) | It newly needs attention, for any reason or those you choose: late, delivery window missed, no news, delayed, or a problem (a missed delivery, or a problem other than customs). Once per situation, when an alert would go, whether alerts are on or not: not a late parcel the phones were told of as a missed delivery, a window Parcels first saw once it had ended, or a parcel late on the day of a missed window that was told. |
@@ -3740,7 +3924,7 @@ your templates may read.
 | Entity | What it shows |
 | --- | --- |
 | `binary_sensor.parcels_delivery_today` | On when a parcel is expected today. |
-| `sensor.parcels_arriving_today` | Parcels expected today. |
+| `sensor.parcels_arriving_today` | Parcels expected today. An order riding along with a package of the day counts with it (see [How the day is counted](#how-the-day-is-counted)), here and in the two sensors below. |
 | `sensor.parcels_in_transit` | Parcels on their way, not those waiting at a pickup point. |
 | `sensor.parcels_ready_for_pickup` | Parcels waiting at a pickup point or locker, also after a missed delivery the carrier took to a point, without a next attempt. They're neither in transit nor expected. |
 | `sensor.parcels_delivered_today` | Parcels delivered today. |
@@ -3755,7 +3939,9 @@ your templates may read.
 | `switch.parcels_daily_notification` | The persistent notification. |
 
 The count sensors have a `parcels` attribute with each parcel's ID, shop,
-carrier, status and dates. None of the sensors' attributes holds PINs, and
+carrier, status and dates, and `may_hold_orders`, how many of today's
+orders riding along it may hold: 0 for most, so a template can add them
+up. None of the sensors' attributes holds PINs, and
 only the community cards' lists hold item names, with the option that shows
 them on the lock screen. No sensor has a `deliveries` attribute, which a
 card would take for another integration's. When what the sensors show changes, Parcels asks the Home Assistant
@@ -3778,7 +3964,7 @@ downloaded or read, headers included, doesn't turn it on.
 | `parcels.unarchive` | Brings an archived parcel back, also one archived with **Not mine** (see [Buttons on notifications](#buttons-on-notifications)). Its delivery codes don't come back. |
 | `parcels.merge` | Merges parcels that are the same delivery. |
 | `parcels.split` | Moves e-mails or entries of a parcel to a new parcel. |
-| `parcels.undo_merge` | Splits a parcel that Parcels merged automatically. |
+| `parcels.undo_merge` | Splits a parcel that Parcels merged automatically, or takes out the parcels you merged into it (`by_hand`); without `by_hand`, the automatic merge first. With `origins`, IDs of e-mails or entries from the parcel's details, only the orders or parcels that hold them leave. The parcels are then kept apart. |
 | `parcels.undo_delivery` | Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. A parcel that only the mark was left of, after a re-read found that its e-mails weren't about a parcel, shows no owner or shop, and taking the mark back removes it. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. A delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back. |
 | `parcels.mark_return_picked_up` | Marks a return picked up now (see [Return pickups](#return-pickups)). Its `return_id` is in the return's details on the Parcels page. |
 | `parcels.undo_return_picked_up` | Takes back marking a return picked up. |
@@ -3798,9 +3984,16 @@ downloaded or read, headers included, doesn't turn it on.
 `parcels_delivered` and `parcels_eta_changed` carry `parcel_id`, `status`,
 `carrier`, `eta_start`, `eta_end`, `private` and `owners`, and for shared
 parcels also `merchant` and `tracking_number`. They never carry item names.
+`parcels_parcel_added`, `parcels_status_changed` and `parcels_delivered`
+also carry `rides_with`: the IDs of the packages of the day an order rides
+along with (see [How the day is counted](#how-the-day-is-counted)), or an
+empty list, as for a private order, which rides along with nothing there.
+They fire for each order as before, while Parcels' **Parcel out for
+delivery** and **Parcel delivered** triggers don't fire for one riding
+along.
 `parcels_eta_changed` fires when news changes a parcel's expected date or
-time window, or when a merge, split or Undo changes it, while the parcel's
-news is recent, with `window_start` and `window_end`, and the date and window
+time window, or when a split, an automatic merge or its Undo changes it,
+while the parcel's news is recent, with `window_start` and `window_end`, and the date and window
 it had before as `previous_eta_start`, `previous_eta_end`,
 `previous_window_start` and `previous_window_end`. A parcel's changes fire it
 at most every 10 minutes: the first at once, then the newest. A new
@@ -3844,12 +4037,16 @@ the devices were told.
 parcel and the carrier's package that Parcels joins as the shop's relay
 (see [What it does](#what-it-does)) are two deliveries until they join, so
 each fires it when it's told before then. Parcels may
-place a delivery's e-mail again: a release's new rules, a join, a split, a
-merge, an accepted suggestion or an undone guess. The parcels whose status
-that changes fire `parcels_parcel_added` or `parcels_status_changed`, but
-the delivery doesn't fire `parcels_delivered` again. What you do never
-fires it again: a split, a merge, **Merge** on a suggestion, or **Undo** on
-a guess, even when the parcel that leaves stays delivered on its own news.
+place a delivery's e-mail again: a release's new rules, a join, a split or
+an undone guess. The parcels whose status that changes fire
+`parcels_parcel_added` or `parcels_status_changed`, but the delivery
+doesn't fire `parcels_delivered` again. A merge you make, with **Merge** or
+on a suggestion, and its **Undo**, fire nothing for the parcel that stays: a
+merge isn't news. A parcel that the Undo takes out has a new ID, and fires
+`parcels_parcel_added` while its news is recent. What you do never fires
+`parcels_delivered` again: a split, a merge, **Merge** on a suggestion, or
+**Undo** on a guess, even when the parcel that leaves stays delivered on
+its own news.
 What Parcels does fires it again in one case only: when it moves a shop's
 delivery to the package it belongs to, as when the order's other package
 turns up, while the package the delivery leaves stays delivered on its
@@ -4752,8 +4949,9 @@ actions:
   (`amazon_shipment_ids`, such as `len9:Aa0` for nine capitals, small
   letters and digits), and the links Amazon's tracking made
   (`amazon_links`).
-- **A parcel was merged into the wrong package.** Select **Undo** on a merge
-  Parcels made, or **Split…** on one you made. With the Parcel app, Parcels
+- **A parcel was merged into the wrong package.** Select **Undo** on the
+  merge in the parcel's details, whether Parcels or you made it, or
+  **Split…** to move single e-mails. With the Parcel app, Parcels
   undoes by itself a guess about an Amazon shipment that Amazon's tracking
   proves wrong (see [How the day is counted](#how-the-day-is-counted)).
   Before you merge, check

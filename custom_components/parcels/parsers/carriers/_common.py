@@ -571,7 +571,12 @@ class CarrierSpec:
     besides the tracking number one of its labels gives, as GLS Portugal's
     "A sua encomenda <encomenda> da <loja>, com o número de seguimento GLS
     <número>": an order then, never a tracking number; alone, it's the
-    tracking number (see ``_slot_orders``).
+    tracking number (see ``_slot_orders``). ``pickup_phrases`` are a pickup
+    network's notices that a parcel waits at one of its points, as SEUR's
+    "disponible en la tienda Pickup …": ready for pickup only with the
+    point's name right after them, a number in their clause or a last day
+    after them, never before an offer's words, "que elijas" or "más
+    cercana" (see ``_pickup_named``, #50).
     """
 
     carrier: str
@@ -583,6 +588,7 @@ class CarrierSpec:
     link_words_ok: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()
     phrases: tuple[tuple[MailKind, str], ...] = ()
+    pickup_phrases: tuple[str, ...] = ()
     collected: tuple[str, ...] = ()
     reject: tuple[str, ...] = ()
     strip_slash: bool = False
@@ -4061,6 +4067,12 @@ def _kind_matches(
                     kind, match.start(), match.end(), decisive=decisive, guarded=guarded
                 )
             )
+    if spec.pickup_phrases:
+        found += [
+            _KindMatch(MailKind.READY_FOR_PICKUP, match.start(), match.end())
+            for match in phrase_regex(spec.pickup_phrases).finditer(s)
+            if _pickup_named(s, text, match.start(), match.end(), lang)
+        ]
     collected = phrase_regex(
         (*COLLECTED_PHRASES, *spec.collected)
         if subject
@@ -4431,6 +4443,40 @@ def _plural_deliveries(s: str, text: str, lang: str | None) -> list[tuple[int, i
         ):
             found.append(match.span())
     return found
+
+
+# What follows a pickup network's name in an offer: "na tienda Pickup que
+# elijas", "más cercana", "à sua escolha", "mais próximo", folded.
+_PICKUP_OFFER_WORDS = frozenset(
+    {
+        *("que", "mas", "mais", "a", "de", "da", "do", "del", "cercana", "cercano"),
+        *("proximo", "proxima", "perto", "escolha", "eleccion", "elegida"),
+        *("preferida", "preferido", "favorita", "favorito", "your", "nearest"),
+    }
+)
+_NEXT_WORD_RE = re.compile(r"[^\S\n]*([a-z]+)")
+_DEADLINE_DAY_RE = re.compile(
+    rf"(?<![a-z0-9])(?:{_alternation(DEADLINE_WORDS)})(?![a-z0-9])[^\n]{{0,24}}?\d"
+)
+# How far after a pickup notice its last day may be: its sentence and the next.
+PICKUP_DAY_CHARS = 200
+
+
+def _pickup_named(s: str, text: str, start: int, end: int, lang: str | None) -> bool:
+    """Return whether a pickup network's notice is about a parcel at a point.
+
+    The point's name follows ("en la tienda Pickup Estanco Sol"), its clause
+    gives a number, or a last day follows ("Tienes hasta el 17/12"); never
+    when an offer's words follow ("en la tienda Pickup que elijas", #50).
+    """
+    if (word := _NEXT_WORD_RE.match(s, end)) and word.group(1) in _PICKUP_OFFER_WORDS:
+        return False
+    after = text[end : end + 3].lstrip(" ")
+    if after[:1].isupper() or after[:1].isdigit():
+        return True
+    if _has_number(s, *_clause(s, text, start, end, lang)):
+        return True
+    return bool(_DEADLINE_DAY_RE.search(s, end, end + PICKUP_DAY_CHARS))
 
 
 def _about_this_parcel(s: str, start: int, end: int, *, points: bool) -> bool:
@@ -7623,6 +7669,8 @@ _POINT_PREP_RE = re.compile(
 )
 
 _ROW_GAP_RE = re.compile(r"[ ]*(?:[:\-][ ]*)?")
+# The shop a pickup network's point is, before its name: "tienda Pickup".
+_STORE_WORDS = frozenset({"tienda", "loja"})
 _NAME_ABBREVIATIONS = frozenset(POINT_ABBREVIATIONS)
 _COMPANY_SUFFIXES = frozenset(COMPANY_INITIALS)
 _UNIT_WORDS = frozenset(POINT_UNIT_WORDS)
@@ -7790,7 +7838,12 @@ def _pickup_point(doc: _Doc, kind: MailKind) -> str | None:
             continue
         line_end = doc.line(doc.line_index(name.start()))[1]
         words = _point_words(doc, name.end(), line_end)
-        if value := _clean_point(doc.text[name.start() : name.end()] + words):
+        start = name.start()
+        # "en la tienda Pickup Estanco Sol" names "Pickup Estanco Sol" (#50).
+        label = name.group(0).split()
+        if label[0] in _STORE_WORDS and label[-1] == "pickup":
+            start = name.end() - len("pickup")
+        if value := _clean_point(doc.text[start : name.end()] + words):
             return value
     return _partner_point(doc)
 
@@ -7862,6 +7915,9 @@ _MERCHANT_PHRASE_RE = re.compile(
     rf"(?:de{_G}|d'|(?:passee{_G})?chez{_G}|aupres{_G}de{_G})"
     rf"|(?:il{_G}tuo|il{_G}suo){_G}(?:pacco|ordine){_G}(?:di|da)"
     rf"|(?:je|uw){_G}(?:pakket|bestelling|zending){_G}(?:van|bij)"
+    # CTT: "O seu objeto RR…, enviado por Loja Exemplo, está em trânsito",
+    # "Your item RR…, sent by Loja Exemplo, is in transit" (#50).
+    rf"|(?<=,){_G}(?:enviad[oa]|sent){_G}(?:por|by)"
     rf"){_SHOP_SLOT}(?:{_G})?"
 )
 _SHOP_WORD = (

@@ -11,6 +11,7 @@ import { byId, groupItems, shipmentKey } from "./groups.ts";
 import { parcelTitle } from "./labels.ts";
 import { etaRange, isActiveParcel, isWaiting } from "./parcels.ts";
 import { returnTitle } from "./returns.ts";
+import { foldRiders, isRider } from "./riders.ts";
 import type { CustomerReturn, Parcel } from "./types.ts";
 
 /** Why a parcel is on the days it's on. */
@@ -89,6 +90,8 @@ export interface WeekItem {
   parcel: Parcel;
   /** The packages in the box, by ID; just the parcel when it's alone. */
   members: Parcel[];
+  /** The orders riding along that it may hold (#46); none for most. */
+  riders: Parcel[];
   placement: Placement;
   /** First and last day column (0 = Monday … 6 = Sunday) after clipping to the week. */
   startCol: number;
@@ -181,12 +184,35 @@ function compareItems(a: LayoutItem, b: LayoutItem): number {
   return a.type === "return" && b.type === "return" ? compareReturns(a, b) : 0;
 }
 
+/** Whether an item covers a day. */
+function coversDay(item: WeekItem, day: string): boolean {
+  return compareYmd(item.placement.from, day) <= 0 && compareYmd(item.placement.to, day) >= 0;
+}
+
+/** Packages of one shipment with the same status on the same days share one box. */
+function boxItems(placed: readonly WeekItem[]): WeekItem[] {
+  return groupItems(placed, (item) =>
+    shipmentKey(
+      item.parcel,
+      item.placement.kind,
+      item.placement.from,
+      item.placement.to,
+      item.placement.expected ?? "",
+      item.placement.since ? "since" : "",
+    ),
+  ).map((box): WeekItem => {
+    const first = box.reduce((min, item) => (byId(item.parcel, min.parcel) < 0 ? item : min));
+    return { ...first, members: box.map((item) => item.parcel).sort(byId) };
+  });
+}
+
 /**
  * Places parcels on the week that starts on the Monday `weekStart` and packs
  * them into lanes. Packages of one shipment with the same status on the same
- * days (and, when late, expected on the same day) share one box. Late
- * parcels take the top lanes of today. Customer returns go on their day,
- * after its parcels.
+ * days (and, when late, expected on the same day) share one box. An order
+ * riding along with a box placed on its day is in that box's row, not on
+ * the days itself (see riders.ts). Late parcels take the top lanes of today.
+ * Customer returns go on their day, after its parcels.
  */
 export function layoutWeek(
   parcels: readonly Parcel[],
@@ -221,22 +247,23 @@ export function layoutWeek(
       endCol: Math.min(6, diffDays(weekStart, placement.to)),
       continuesBefore: compareYmd(placement.from, weekStart) < 0,
       continuesAfter: compareYmd(placement.to, weekEnd) > 0,
+      riders: [],
       lane: 0,
     });
   }
-  const items: LayoutItem[] = groupItems(placed, (item) =>
-    shipmentKey(
-      item.parcel,
-      item.placement.kind,
-      item.placement.from,
-      item.placement.to,
-      item.placement.expected ?? "",
-      item.placement.since ? "since" : "",
-    ),
-  ).map((box): WeekItem => {
-    const first = box.reduce((min, item) => (byId(item.parcel, min.parcel) < 0 ? item : min));
-    return { ...first, members: box.map((item) => item.parcel).sort(byId) };
-  });
+  const boxes = boxItems(placed.filter((item) => !isRider(item.parcel)));
+  const riding = placed.filter((item) => isRider(item.parcel));
+  const { riders, folded } = foldRiders(
+    boxes,
+    riding.map((item) => item.parcel),
+    coversDay,
+    context.today,
+    context.timeZone,
+  );
+  const items: LayoutItem[] = [
+    ...boxes.map((box, index) => ({ ...box, riders: riders[index] ?? [] })),
+    ...boxItems(riding.filter((item) => !folded.has(item.parcel.id))),
+  ];
   for (const ret of returns) {
     if (
       (ret.archived && !options.showArchived) ||

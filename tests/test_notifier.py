@@ -55,11 +55,14 @@ from custom_components.parcels.customer_returns import mark_return_picked_up
 from custom_components.parcels.dedup import (
     archive_parcel,
     mark_delivered,
+    merge_by_hand,
     merge_parcels,
     repair_store,
+    split_parcel,
     unarchive_parcel,
     undo_auto_merge,
     undo_delivery,
+    undo_hand_merge,
     update_parcel,
 )
 from custom_components.parcels.engine import AddedParcel, add_by_hand
@@ -159,6 +162,18 @@ def quiet_keys(data: dict[str, Any]) -> set[str]:
     if data.get("push") == {"interruption-level": "passive"}:
         keys.add("push")
     return keys
+
+
+def replaced_quietly(data: dict[str, Any]) -> bool:
+    """Return whether a notification replaces one silently: passive on iOS,
+    on Android's quiet channel, so even when the user swiped it away."""
+    if data.get("push") == {"interruption-level": "passive"}:
+        return True
+    return (data.get("channel"), data.get("importance"), data.get("alert_once")) == (
+        QUIET_CHANNEL,
+        "low",
+        True,
+    )
 
 
 def at(hour: int, minute: int = 0, day: date = DAY) -> datetime:
@@ -267,10 +282,13 @@ def note(
     *,
     quiet: bool = False,
     urgent: bool | None = None,
+    replaced: bool = False,
 ) -> dict[str, Any]:
     """Return the payload of an iPad's or an Android phone's notification.
 
     News of a parcel out for delivery is time-sensitive unless it's quiet.
+    One ``replaced`` as what the parcel holds changed goes, on Android, on
+    the quiet channel.
     """
     data: dict[str, Any]
     urgent = (icon == OUT) if urgent is None else urgent
@@ -281,13 +299,15 @@ def note(
             "notification_icon": icon,
             "color": COLOURS[icon],
         }
-        if quiet:
+        if quiet or replaced:
             data["alert_once"] = True
+            if replaced:
+                data["channel"], data["importance"] = QUIET_CHANNEL, "low"
         elif urgent:
             data["priority"] = "high"
     else:
         data = {"tag": tag, "url": link}
-        if quiet:
+        if quiet or replaced:
             data["push"] = {"interruption-level": "passive"}
         elif urgent:
             data["push"] = {"interruption-level": "time-sensitive"}
@@ -2978,7 +2998,7 @@ async def test_a_relay_join_into_a_package_told_delivered(env: Env) -> None:
     await env.settle()
     for phone in phones.values():
         assert summary(phone.take()) == [
-            (tag_of(package), f"Delivered {CHECK} 10:00{rides}")
+            (tag_of(package), f"Delivered {CHECK} 10:00{SEP}may have held 1 Loja order")
         ]
 
     await env.goto(at(10, 10))
@@ -3182,6 +3202,36 @@ async def test_a_join_the_start_made_keeping_the_title_only_clears(
         assert phone.take() == [end(tag_of(shop))]
 
 
+async def test_two_packages_of_one_shop_and_carrier_are_told_apart(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """Two packages of one shop and carrier say the end of their numbers,
+    on every device and in the persistent notification; one of another
+    carrier doesn't (#51)."""
+    phones = relay_phones(env)
+    # Two boxes, not one shipment: their numbers are far apart.
+    for number in ("3230007200000101", "3230007209900202"):
+        box = env.parcel(S.OUT_FOR_DELIVERY, on(), carrier="correos_express")
+        for origin in box.origins.values():
+            origin.tracking_number = number
+        box.touch(dt_util.utcnow())
+    env.parcel(S.OUT_FOR_DELIVERY, on(), carrier="ctt")
+    await env.start()
+    await env.goto(at(8))
+
+    for phone in phones:
+        assert sorted(message for _, message in summary(phone.take())) == [
+            f"Out for delivery{SEP}CTT",
+            f"Out for delivery{SEP}Correos Express …00101",
+            f"Out for delivery{SEP}Correos Express …00202",
+        ]
+    message = persistent(hass) or ""
+    assert f"- Amazon{SEP}Correos Express …00101{SEP}Out for delivery" in message
+    assert f"- Amazon{SEP}Correos Express …00202{SEP}Out for delivery" in message
+    assert f"- Amazon{SEP}CTT{SEP}Out for delivery" in message
+    assert "3230007200000101" not in message
+
+
 async def test_a_merge_of_two_running_activities(env: Env) -> None:
     """Of two activities showing the same news, the merged-into parcel's stays.
 
@@ -3194,16 +3244,24 @@ async def test_a_merge_of_two_running_activities(env: Env) -> None:
     await env.start()
     await env.goto(at(8))
     for phone in phones.values():
+        # They read alike: each says the end of its number (#51).
         assert summary(phone.take()) == [
-            (tag_of(first), f"Out for delivery{SEP}DPD"),
-            (tag_of(second), f"Out for delivery{SEP}DPD"),
+            (tag_of(first), f"Out for delivery{SEP}DPD …00001"),
+            (tag_of(second), f"Out for delivery{SEP}DPD …00002"),
         ]
 
     await env.goto(at(8, 10))
     relay_join(env, second, first)
     await env.settle()
-    for phone in phones.values():
-        assert phone.take() == [end(tag_of(first))]
+    for kind, phone in phones.items():
+        pushes = phone.take()
+        assert pushes[0] == end(tag_of(first))
+        # Alone again, the package's activity quietly drops the end of its
+        # number; a notification stays as it is.
+        assert summary(pushes[1:]) == (
+            [(tag_of(second), f"Out for delivery{SEP}DPD")] if kind == "iphone" else []
+        )
+        assert all(quiet_keys(push["data"]) for push in pushes[1:])
     await env.goto(at(8, 20))
     for phone in phones.values():
         assert phone.take() == []
@@ -3362,6 +3420,7 @@ async def test_a_merged_parcel_merged_again_clears_the_tag_it_took(env: Env) -> 
             link_of(other),
             OUT,
             quiet=True,
+            replaced=True,
         ),
     ]
 
@@ -4033,7 +4092,7 @@ async def test_private_parcels_and_item_names(env: Env, hass: HomeAssistant) -> 
             f"Expected today{SEP}CTT{SEP}Winter coat",
             f"Expected today{SEP}DPD{SEP}Blue scarf",
         ),
-        (False, f"Expected today{SEP}CTT", f"Expected today{SEP}DPD"),
+        (False, f"Expected today{SEP}CTT", f"Expected today{SEP}DPD …00002"),
     ],
 )
 async def test_parcel_app_names_go_with_item_names(
@@ -4041,7 +4100,8 @@ async def test_parcel_app_names_go_with_item_names(
 ) -> None:
     """A parcel's Parcel app name shows when it has no items, like item names.
 
-    It's left out when it repeats the title, and for private parcels.
+    It's left out when it repeats the title, and for private parcels. Without
+    item names, two packages that read alike say the end of their numbers.
     """
     phone = env.phone("Alex iPhone", ALEX)
     env.hub(**{CONF_ITEM_NAMES: item_names, CONF_COLLAPSE_THRESHOLD: 9})
@@ -4055,7 +4115,7 @@ async def test_parcel_app_names_go_with_item_names(
         (tag_of(coat), named),
         (tag_of(scarf), plain),
         (tag_of(same), f"Expected today{SEP}GLS"),
-        (tag_of(gift), f"Expected today{SEP}DPD"),
+        (tag_of(gift), f"Expected today{SEP}DPD" + ("" if item_names else " …00004")),
     ]
 
 
@@ -4426,6 +4486,31 @@ async def test_persistent_notification_one_line_per_shipment(
         f"- Zalando{SEP}CTT{SEP}Expected today",
         f"- Loja Exemplo{SEP}GLS{SEP}Delivered 10:42 {CHECK}",
         f"- Loja Exemplo{SEP}GLS{SEP}Delivered 11:05 {CHECK}",
+        "",
+        f"[Open Parcels]({PATH})",
+    )
+
+
+async def test_delivered_packages_of_a_shipment_that_read_alike_say_their_ends(
+    env: Env, hass: HomeAssistant
+) -> None:
+    """Two packages of a shipment delivered the same minute keep a line each,
+    told apart by the end of their numbers, as on the phones (#51 review)."""
+    env.hub()
+    packages = [
+        env.parcel(eta=on(), merchant="Loja Exemplo", carrier="gls") for _ in range(3)
+    ]
+    await env.start()
+    await env.goto(at(18, 22))
+    env.change(packages[0], S.DELIVERED)
+    env.change(packages[1], S.DELIVERED)
+    await env.settle()
+    assert persistent(hass) == lines(
+        "**3 parcels today**",
+        "",
+        f"- Loja Exemplo{SEP}GLS{SEP}Expected today",
+        f"- Loja Exemplo{SEP}GLS …00001{SEP}Delivered 18:22 {CHECK}",
+        f"- Loja Exemplo{SEP}GLS …00002{SEP}Delivered 18:22 {CHECK}",
         "",
         f"[Open Parcels]({PATH})",
     )
@@ -5580,7 +5665,7 @@ async def test_delivery_day_counts_packages(env: Env, hass: HomeAssistant) -> No
         activity(
             COMBINED,
             "Parcels today",
-            f"3 of 3 delivered {CHECK}{SEP}may hold 2 Amazon orders",
+            f"3 of 3 delivered {CHECK}{SEP}may have held 2 Amazon orders",
             "3/3",
             3,
             DONE,
@@ -5601,8 +5686,8 @@ async def test_delivery_day_counts_packages(env: Env, hass: HomeAssistant) -> No
         "**3 parcels today**",
         "",
         f"- Amazon{SEP}CTT Expresso{SEP}Delivered 11:10 {CHECK}",
-        f"- Paack{SEP}Delivered 14:20 {CHECK}",
-        f"- Paack{SEP}Delivered 14:20 {CHECK}",
+        f"- Paack …00002{SEP}Delivered 14:20 {CHECK}",
+        f"- Paack …00003{SEP}Delivered 14:20 {CHECK}",
         f"- Amazon{SEP}2 orders{SEP}Possibly in a package from CTT Expresso",
         "",
         f"[Open Parcels]({PATH})",
@@ -5703,7 +5788,7 @@ async def test_orders_wait_for_their_package(env: Env) -> None:
         activity(
             COMBINED,
             "Parcels today",
-            f"2 of 2 delivered {CHECK}{SEP}may hold 1 Amazon order",
+            f"2 of 2 delivered {CHECK}{SEP}may have held 1 Amazon order",
             "2/2",
             2,
             DONE,
@@ -5793,7 +5878,9 @@ async def test_package_shows_the_orders_it_may_hold(
     await env.goto(at(10, 42))
     env.change(box, S.DELIVERED)
     await env.settle()
-    delivered = f"Delivered {CHECK} 10:42{SEP}{possibly}"
+    # Once it came, it may have held them, as the page says.
+    held = possibly.replace("may hold", "may have held")
+    delivered = f"Delivered {CHECK} 10:42{SEP}{held}"
     assert iphone.take() == [
         activity(tag_of(box), "Amazon", delivered, f"{CHECK} 10:42", 4, DONE, 0.2)
     ]
@@ -5812,14 +5899,207 @@ async def test_package_shows_the_orders_it_may_hold(
     await env.goto(at(11, 13))
     assert iphone.take() == [end(tag_of(box))]
     assert ipad.take() == []
+    # Everyone sees it: the private order counts on its own, as the sensors
+    # count it, and nothing ties it to the package (#46).
     assert persistent(hass) == lines(
-        "**1 parcel today**",
+        "**2 parcels today**",
         "",
         f"- Amazon{SEP}CTT{SEP}Delivered 10:42 {CHECK}",
         f"- Amazon{SEP}2 orders{SEP}Possibly in a package from CTT",
+        "- +1 private parcel",
         "",
         f"[Open Parcels]({PATH})",
     )
+
+
+async def test_orders_still_ride_along_after_one_is_merged_into_their_package(
+    env: Env,
+) -> None:
+    """The user merges one of the day's orders into the package that may
+    hold them, as answering its question does: the others still ride along
+    with it, so none starts an activity or alerts, and the package isn't
+    told again (#46 review)."""
+    phone = env.phone("Alex iPhone", ALEX)
+    box = env.parcel(S.OUT_FOR_DELIVERY, on(), carrier="correos_express")
+    orders = [
+        env.parcel(eta=on(), carrier=None, order_numbers=(f"40{n}-1234567-1234567",))
+        for n in range(1, 4)
+    ]
+    await env.start()
+    await env.goto(at(8))
+    assert [payload["data"]["tag"] for payload in phone.take()] == [tag_of(box)]
+
+    await env.goto(at(11))
+    merge_parcels(env.host.data, box.id, (orders[0].id,), dt_util.utcnow())
+    env.changed()
+    await env.settle()
+
+    assert all(
+        payload["data"]["tag"] == tag_of(box) and payload["data"].get("silent")
+        for payload in phone.take()
+    )
+
+
+async def test_an_order_moving_between_boxes_replaces_their_notifications(
+    env: Env,
+) -> None:
+    """An order taken out of a box it was guessed to be in, and found in
+    another, moves on the iPad and Android notifications too: both are
+    replaced quietly, as the iPhone's activities are updated (#51 review)."""
+    iphone, ipad, android = relay_phones(env)
+    env.hub(**{CONF_ITEM_NAMES: True, CONF_COLLAPSE_THRESHOLD: 9})
+    first = env.parcel(S.OUT_FOR_DELIVERY, on(), merchant=None, carrier="seur")
+    second = ctt_package(env)
+    lamp = env.parcel(
+        eta=on(), carrier=None, items=("Desk lamp",), order_numbers=("402-1-1",)
+    )
+    merge_parcels(env.host.data, first.id, [lamp.id], dt_util.utcnow())
+    await env.start()
+    await env.goto(at(8))
+    for phone in (ipad, android):
+        assert summary(phone.take()) == [
+            (tag_of(first), f"Out for delivery{SEP}SEUR{SEP}Desk lamp"),
+            (tag_of(second), "Out for delivery"),
+        ]
+    iphone.take()
+
+    await env.goto(at(10))
+    order = split_parcel(env.host.data, first.id, set(lamp.origins), dt_util.utcnow())
+    merge_parcels(env.host.data, second.id, [order.id], dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    for phone in (ipad, android):
+        pushes = phone.take()
+        assert [
+            (push["title"], push["data"]["tag"], push["message"]) for push in pushes
+        ] == [
+            ("SEUR", tag_of(first), "Out for delivery"),
+            (
+                "Amazon",
+                tag_of(second),
+                f"Out for delivery{SEP}CTT Expresso{SEP}Desk lamp",
+            ),
+        ]
+        assert all(replaced_quietly(push["data"]) for push in pushes)
+    assert all(push["data"].get("silent") for push in iphone.take())
+
+    await env.goto(at(10, 30))
+    for phone in (iphone, ipad, android):
+        assert phone.take() == []
+
+
+@pytest.mark.parametrize("how", ["merge", "undo"])
+async def test_an_order_joining_or_leaving_a_box_by_hand_replaces_it(
+    env: Env, how: str
+) -> None:
+    """An order merged into a box by hand, or taken out by its Undo, changes
+    what the box's notification names: it's replaced quietly (#49 review)."""
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    android = env.phone("Sam Pixel", SAM, "android")
+    env.hub(**{CONF_ITEM_NAMES: True, CONF_COLLAPSE_THRESHOLD: 9})
+    box = env.parcel(S.OUT_FOR_DELIVERY, on(), carrier="ctt")
+    case, socks = (
+        env.parcel(eta=on(), carrier=None, name=name, order_numbers=(number,))
+        for name, number in (("Phone case", "403-1-1"), ("Wool socks", "403-1-2"))
+    )
+    if how == "undo":
+        merge_by_hand(env.host.data, box.id, [case.id], dt_util.utcnow())
+    await env.start()
+    await env.goto(at(8))
+    for phone in (ipad, android):
+        assert len(phone.take()) == 1
+
+    await env.goto(at(11))
+    if how == "merge":
+        merge_by_hand(env.host.data, box.id, [case.id], dt_util.utcnow())
+        expected = (
+            f"Out for delivery{SEP}CTT{SEP}Phone case{SEP}may hold 1 Amazon order"
+        )
+    else:
+        undo_hand_merge(env.host.data, box.id, dt_util.utcnow())
+        expected = f"Out for delivery{SEP}CTT{SEP}may hold 1 Amazon order"
+    env.changed()
+    await env.settle()
+    for phone in (ipad, android):
+        (push,) = phone.take()
+        assert (push["data"]["tag"], push["message"]) == (tag_of(box), expected)
+        assert replaced_quietly(push["data"])
+    assert socks.id in env.host.data.parcels
+
+
+async def test_what_a_box_may_hold_doesnt_replace_its_notification(env: Env) -> None:
+    """How many orders a package may hold changes its notification with its
+    next news only, and so does an order that joins it unseen: only what the
+    notification reads matters."""
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    box = env.parcel(S.OUT_FOR_DELIVERY, on(), carrier="ctt")
+    env.parcel(eta=on(), carrier=None)
+    later = env.parcel(eta=on(NEXT_DAY), carrier=None, order_numbers=("404-1-1",))
+    tomorrow = env.parcel(eta=on(NEXT_DAY), carrier=None, order_numbers=("404-1-2",))
+    await env.start()
+    await env.goto(at(8))
+    assert summary(ipad.take()) == [
+        (tag_of(box), f"Out for delivery{SEP}CTT{SEP}may hold 1 Amazon order")
+    ]
+
+    await env.goto(at(9))
+    env.change(later, eta=on())
+    await env.settle()
+    await env.goto(at(10))
+    merge_parcels(env.host.data, box.id, [tomorrow.id], dt_util.utcnow())
+    env.changed()
+    await env.settle()
+    assert ipad.take() == []
+
+    await env.goto(at(11))
+    env.change(box, S.DELIVERED)
+    await env.settle()
+    assert summary(ipad.take()) == [
+        (
+            tag_of(box),
+            f"Delivered {CHECK} 11:00{SEP}CTT{SEP}may have held 2 Amazon orders",
+        )
+    ]
+
+
+async def test_a_twins_tail_replaces_the_first_boxs_notification(env: Env) -> None:
+    """A second box of the same shop and carrier makes both say the end of
+    their numbers: the first box's notification is replaced quietly (#51)."""
+    ipad = env.phone("Alex iPad", ALEX, "ipad")
+    android = env.phone("Sam Pixel", SAM, "android")
+    boxes = []
+    for number in ("3230007200000101", "3230007209900202"):
+        box = env.parcel(eta=on(), carrier="correos_express")
+        for origin in box.origins.values():
+            origin.tracking_number = number
+        box.touch(dt_util.utcnow())
+        boxes.append(box)
+    await env.start()
+    await env.goto(at(9))
+    env.change(boxes[0], S.OUT_FOR_DELIVERY)
+    await env.settle()
+    for phone in (ipad, android):
+        assert summary(phone.take()) == [
+            (tag_of(boxes[0]), f"Out for delivery{SEP}Correos Express")
+        ]
+
+    await env.goto(at(10))
+    env.change(boxes[1], S.OUT_FOR_DELIVERY)
+    await env.settle()
+    for phone in (ipad, android):
+        pushes = phone.take()
+        assert summary(pushes) == [
+            (tag_of(boxes[0]), f"Out for delivery{SEP}Correos Express …00101"),
+            (tag_of(boxes[1]), f"Out for delivery{SEP}Correos Express …00202"),
+        ]
+        assert [replaced_quietly(push["data"]) for push in pushes] == [True, False]
+
+    # Alone again, the first box's notification stays as it is.
+    await env.goto(at(11))
+    env.change(boxes[1], S.DELIVERED)
+    await env.settle()
+    for phone in (ipad, android):
+        assert [tag for tag, _ in summary(phone.take())] == [tag_of(boxes[1])]
 
 
 async def test_one_package_may_hold_the_days_orders(env: Env) -> None:
@@ -5873,7 +6153,7 @@ async def test_one_package_may_hold_the_days_orders(env: Env) -> None:
         activity(
             COMBINED,
             "Parcels today",
-            f"1 of 1 delivered {CHECK}{SEP}{holds}",
+            f"1 of 1 delivered {CHECK}{SEP}may have held 8 Amazon orders",
             "1/1",
             1,
             DONE,
@@ -8147,7 +8427,7 @@ async def test_news_after_a_dismissal_names_what_a_package_may_hold(
     await env.goto(at(10, 42))
     env.change(box, S.DELIVERED)
     await env.settle()
-    possibly = f"CTT{SEP}Possibly: Desk lamp (+2){SEP}may hold 2 Amazon orders"
+    possibly = f"CTT{SEP}Possibly: Desk lamp (+2){SEP}may have held 2 Amazon orders"
     assert phone.take() == [
         {
             "title": "Amazon",

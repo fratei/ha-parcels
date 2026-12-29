@@ -11,24 +11,31 @@ from typing import Any
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.util import dt as dt_util
 import pytest
 
-from custom_components.parcels.alerts import STATE_KEY, TAG_PREFIX, AttentionAlerts
+from custom_components.parcels.alerts import (
+    GROUPS_KEY,
+    STATE_KEY,
+    TAG_PREFIX,
+    AttentionAlerts,
+)
 from custom_components.parcels.attention import concerns
 from custom_components.parcels.const import (
     CONF_ATTENTION_ALERTS,
+    CONF_ITEM_NAMES,
     CONF_MUTED_SHOPS,
     SIGNAL_DATA_UPDATED,
     MailKind,
     ParcelStatus,
 )
-from custom_components.parcels.dedup import update_parcel
+from custom_components.parcels.dedup import merge_by_hand, update_parcel
 from custom_components.parcels.models import Parcel, ParcelEvent, Source
 from custom_components.parcels.notifier import Notifier, sounds
 from custom_components.parcels.workdays import WorkingDays
 
 from .test_buttons import add_buttons, amazon_parcel, titles
-from .test_notifier import ALEX, DAY, SAM, Env, Phone, at, on, window
+from .test_notifier import ALEX, DAY, PATH, SAM, Env, Phone, at, on, quiet_keys, window
 
 S = ParcelStatus
 YESTERDAY = DAY - timedelta(days=1)
@@ -167,6 +174,223 @@ async def test_alert_taken_off_once_the_parcel_needs_nothing(world: World) -> No
     off = taken_off(world, parcel)
     assert world.take() == [[off], [off], [off]]
     assert world.env.host.data.engine[STATE_KEY][parcel.id]["cleared"] is True
+
+
+def group_token(world: World) -> str:
+    """Return the token of the one grouped alert."""
+    [group] = world.env.host.data.engine[GROUPS_KEY].values()
+    return group["token"]
+
+
+def grouped(
+    world: World, title: str, message: str, kind: str = "iphone"
+) -> dict[str, Any]:
+    """Return a grouped alert as a device gets it: it opens the page."""
+    data: dict[str, Any] = {"tag": f"{TAG_PREFIX}{group_token(world)}"}
+    if kind == "android":
+        data |= {
+            "clickAction": PATH,
+            "notification_icon": "mdi:truck-alert-outline",
+            "color": "#FFA600",
+        }
+    else:
+        data["url"] = PATH
+    return {"title": title, "message": message, "data": data}
+
+
+def late_orders(world: World, count: int, **fields: Any) -> list[Parcel]:
+    """Add Amazon orders without a carrier's number, expected yesterday."""
+    return [
+        world.env.parcel(
+            eta=on(YESTERDAY),
+            when=at(9, minute, day=YESTERDAY),
+            carrier=None,
+            **fields,
+        )
+        for minute in range(count)
+    ]
+
+
+@pytest.mark.parametrize("box", [False, True], ids=["alone", "in-a-box"])
+async def test_late_orders_of_a_shop_and_day_alert_once(
+    world: World, box: bool
+) -> None:
+    """Three Amazon orders late from the same day send one alert, opening
+    the page, without buttons; when they rode along with a package that
+    came, it says they may have come in it (#46 review 3)."""
+    if box:
+        world.env.parcel(
+            S.DELIVERED,
+            on(YESTERDAY),
+            carrier="correos_express",
+            when=at(11, day=YESTERDAY),
+        )
+    late_orders(world, 3)
+    await world.changed()
+    await world.env.goto(at(8))
+
+    message = "They were expected yesterday and haven't been confirmed." + (
+        " They may have come in yesterday's package." if box else ""
+    )
+    title = "3 Amazon orders late"
+    assert world.take() == [
+        [grouped(world, title, message)],
+        [grouped(world, title, message, "android")],
+        [grouped(world, title, message)],
+    ]
+
+
+async def test_one_late_order_from_a_box_that_came_says_so(world: World) -> None:
+    """One order late that rode along with a package that came gets its own
+    alert, saying it may have come in it (#46 review 3)."""
+    world.env.parcel(
+        S.DELIVERED,
+        on(YESTERDAY),
+        carrier="correos_express",
+        when=at(11, day=YESTERDAY),
+    )
+    [lamp] = late_orders(world, 1)
+    await world.changed()
+    await world.env.goto(at(8))
+
+    message = (
+        "Amazon was expected yesterday and hasn't arrived. "
+        "It may have come in yesterday's package."
+    )
+    [alex, pixel, sam] = world.take()
+    assert [payload["message"] for payload in (*alex, *pixel, *sam)] == [message] * 3
+    assert alex[0]["data"]["tag"] == f"{TAG_PREFIX}{world.token(lamp)}"
+
+
+async def test_a_grouped_alert_counts_what_each_may_see_and_shrinks_quietly(
+    world: World,
+) -> None:
+    """Alex's private order counts on Alex's phones only. One confirmed, the
+    alert says one fewer quietly; none left, it goes (#46 review 3)."""
+    orders = late_orders(world, 2)
+    [gift] = late_orders(world, 1, private=True, owners=(ALEX,))
+    await world.changed()
+    await world.env.goto(at(8))
+    [alex, pixel, sam] = world.take()
+    assert [payload["title"] for payload in (*alex, *pixel, *sam)] == [
+        "3 Amazon orders late",
+        "3 Amazon orders late",
+        "2 Amazon orders late",
+    ]
+    tag = f"{TAG_PREFIX}{group_token(world)}"
+
+    await world.env.goto(at(9))
+    world.env.change(orders[0], S.DELIVERED)
+    await world.changed()
+    [alex, pixel, sam] = world.take()
+    assert [payload["title"] for payload in (*alex, *pixel, *sam)] == [
+        "2 Amazon orders late",
+        "2 Amazon orders late",
+        "Parcel late",
+    ]
+    assert all(quiet_keys(payload["data"]) for payload in (*alex, *pixel, *sam))
+
+    for parcel in (orders[1], gift):
+        world.env.change(parcel, S.DELIVERED)
+    await world.changed()
+    off = {"message": "clear_notification", "data": {"tag": tag}}
+    assert world.take() == [[off], [off], [off]]
+    assert world.env.host.data.engine[GROUPS_KEY] == {}
+
+
+async def test_a_shrinking_grouped_alert_still_says_they_may_have_come(
+    world: World,
+) -> None:
+    """Three late orders that rode along with a package that came: one
+    confirmed, the alert says two, and still that they may have come in it
+    (#46 review 4)."""
+    world.env.parcel(
+        S.DELIVERED,
+        on(YESTERDAY),
+        carrier="correos_express",
+        when=at(11, day=YESTERDAY),
+    )
+    orders = late_orders(world, 3)
+    await world.changed()
+    await world.env.goto(at(8))
+    assert [len(alerts) for alerts in world.take()] == [1, 1, 1]
+
+    await world.env.goto(at(9))
+    world.env.change(orders[0], S.DELIVERED)
+    await world.changed()
+
+    message = (
+        "They were expected yesterday and haven't been confirmed. "
+        "They may have come in yesterday's package."
+    )
+    [alex, pixel, sam] = world.take()
+    assert [
+        (payload["title"], payload["message"]) for payload in (*alex, *pixel, *sam)
+    ] == [("2 Amazon orders late", message)] * 3
+    assert all(quiet_keys(payload["data"]) for payload in (*alex, *pixel, *sam))
+
+
+async def test_a_grouped_alert_names_two_items_with_item_names(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """With item names, the first two and how many more (#46 review 3)."""
+    world = await make_world(hass, freezer, **{CONF_ITEM_NAMES: True})
+    try:
+        for item in ("Escova de dentes", "Capa", "Livro"):
+            late_orders(world, 1, items=(item,))
+        await world.changed()
+        await world.env.goto(at(8))
+        [alex, _pixel, _sam] = world.take()
+        assert [payload["message"] for payload in alex] == [
+            "Escova de dentes, Capa +1. They were expected yesterday and haven't "
+            "been confirmed."
+        ]
+    finally:
+        await world.alerts.async_stop()
+        await world.notifier.async_stop()
+
+
+async def test_a_grouped_alert_names_what_the_parcel_app_calls_them(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Orders that only the Parcel app knows are named by its descriptions,
+    as their activities were; one that only names the shop isn't (#46
+    review 5)."""
+    world = await make_world(hass, freezer, **{CONF_ITEM_NAMES: True})
+    try:
+        for name in ("Encomenda da Amazon", "Cabo USB-C 2 m", "Capa para telemóvel"):
+            late_orders(world, 1, name=name)
+        await world.changed()
+        await world.env.goto(at(8))
+        [alex, _pixel, _sam] = world.take()
+        assert [payload["message"] for payload in alex] == [
+            "Cabo USB-C 2 m, Capa para telemóvel +1. They were expected yesterday "
+            "and haven't been confirmed."
+        ]
+    finally:
+        await world.alerts.async_stop()
+        await world.notifier.async_stop()
+
+
+async def test_a_merge_by_hand_alerts_nobody(world: World) -> None:
+    """Merged by hand into today's parcel, a late one sends no new alert (#49).
+
+    Its own alert leaves the phones; the merged parcel is noted as told.
+    """
+    late = world.env.parcel(eta=on(YESTERDAY), when=at(9, day=YESTERDAY))
+    due = world.env.parcel(eta=on(), when=at(8, day=YESTERDAY))
+    await world.changed()
+    await world.env.goto(at(8))
+    assert [len(alerts) for alerts in world.take()] == [1, 1, 1]
+    off = taken_off(world, late)
+
+    await world.env.goto(at(9))
+    merged = merge_by_hand(world.env.host.data, due.id, [late.id], dt_util.utcnow())
+    assert concerns(merged, dt_util.utcnow(), world.env.host.workdays)
+    world.alerts.settle([merged.id])
+    await world.changed()
+    assert world.take() == [[off], [off], [off]]
+    assert world.env.host.data.engine[STATE_KEY][merged.id]["devices"] == {}
 
 
 async def test_missed_window_alert_and_page_update(world: World) -> None:

@@ -389,3 +389,23 @@ def attention_news(
     changed = first or keys != told
     engine_data[ATTENTION_KEY] = keys
     return news, changed
+
+
+def settle_attention(
+    engine_data: dict[str, Any],
+    parcels: Iterable[Parcel],
+    now: datetime,
+    workdays: WorkingDaysLike,
+) -> None:
+    """Take the concerns of parcels as told: a merge by hand, or its Undo,
+    isn't news (#49)."""
+    if ATTENTION_KEY not in engine_data:
+        return
+    told = _told_keys(engine_data.get(ATTENTION_KEY))
+    for parcel in parcels:
+        keys = [
+            concern.key for concern in concerns(parcel, now, workdays) if concern.alert
+        ]
+        if keys:
+            told[parcel.id] = list(dict.fromkeys([*told.get(parcel.id, ()), *keys]))
+    engine_data[ATTENTION_KEY] = told

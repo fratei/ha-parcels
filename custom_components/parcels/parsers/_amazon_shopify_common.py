@@ -805,6 +805,171 @@ def quantity_items(text: str, folded: str, items: list[str]) -> None:
             add_item(items, title)
 
 
+# A shop's table of the order's items, as text: a header of column names
+# ("Produto Quantidade Preço", WooCommerce's in its languages; also with an
+# SKU, size or colour column), then a row per item, "T-shirt Exemplo - Azul,
+# M 1 19,90 €": its name, how many and its prices (#50).
+_PRODUCT_COLUMNS = frozenset(
+    {
+        *("produto", "produtos", "artigo", "artigos", "product", "products"),
+        *("item", "items", "producto", "productos", "articulo", "articulos"),
+        *("produkt", "produkte", "artikel", "produit", "produits", "article"),
+        *("articles", "prodotto", "prodotti", "articolo", "articoli"),
+        "producten",
+    }
+)
+_QUANTITY_COLUMNS = frozenset(
+    {
+        *("quantidade", "qtd", "quantity", "qty", "cantidad", "cant", "anzahl"),
+        *("menge", "quantite", "qte", "quantita", "qta", "aantal"),
+    }
+)
+_CODE_COLUMNS = frozenset({"sku", "ref", "referencia", "referenz", "reference"})
+_OTHER_COLUMNS = frozenset(
+    {
+        *("preco", "price", "precio", "preis", "prix", "prezzo", "prijs"),
+        *("subtotal", "total", "totale", "totaal", "importe", "montant"),
+        *("betrag", "summe", "gesamt", "valor", "unit", "unitario", "stuckpreis"),
+        *("tamanho", "size", "talla", "grosse", "taille", "taglia", "maat", "cor"),
+        *("colour", "color", "farbe", "couleur", "colore", "kleur", "variant"),
+        *("variante", "variacao", "variacion", "opcao", "option", "options"),
+    }
+)
+_COLUMN_WORD_RE = re.compile(r"[a-z]+")
+_PRICE = (
+    r"(?:(?:[\u20ac$\u00a3]|eur|usd|gbp)\s?)?-?\d[\d.,]*"
+    r"(?:\s?(?:[\u20ac$\u00a3]|eur|usd|gbp))?"
+)
+_ROW_RE = re.compile(
+    rf"(?P<name>\S.*?)\s+(?P<quantity>\d{{1,3}})(?:\s+{_PRICE})+\s*$", re.IGNORECASE
+)
+_CODE_RE = re.compile(r"\S*\d\S*")
+
+
+def _table_header(folded: str) -> bool | None:
+    """Return whether a line is an items table's header, and whether it has a
+    code column before the quantity (None when it's no header)."""
+    words = _COLUMN_WORD_RE.findall(folded)
+    if (
+        len(words) < 2
+        or words[0] not in _PRODUCT_COLUMNS
+        or not any(word in _QUANTITY_COLUMNS for word in words)
+        or not all(
+            word in _PRODUCT_COLUMNS
+            or word in _QUANTITY_COLUMNS
+            or word in _CODE_COLUMNS
+            or word in _OTHER_COLUMNS
+            or word in ("de", "do", "per", "pro", "par")
+            for word in words
+        )
+    ):
+        return None
+    quantity = next(i for i, word in enumerate(words) if word in _QUANTITY_COLUMNS)
+    return any(word in _CODE_COLUMNS for word in words[:quantity])
+
+
+# What a row or line that isn't an item starts with, folded: a fee, a
+# discount, a total, a payment's details or an address (#50).
+_NOT_ITEM_WORDS = frozenset(
+    {
+        *("portes", "porte", "envio", "envios", "shipping", "delivery", "entrega"),
+        *("gastos", "versand", "versandkosten", "livraison", "frais", "spedizione"),
+        *("verzending", "verzendkosten", "taxa", "taxas", "tasa", "tasas", "tax"),
+        *("taxes", "iva", "vat", "mwst", "tva", "btw", "imposto", "impuesto"),
+        *("embalagem", "embalaje", "fee", "fees", "desconto", "descuento"),
+        *("discount", "rabatt", "remise", "sconto", "korting", "cupao", "cupon"),
+        *("coupon", "gutschein", "voucher", "vale", "promocao", "promocion"),
+        *("total", "subtotal", "totale", "subtotale", "totaal", "subtotaal"),
+        *("gesamt", "zwischensumme", "summe", "importe", "montante", "valor"),
+        *("amount", "betrag", "montant", "importo", "bedrag", "pagamento", "pago"),
+        *("payment", "zahlung", "paiement", "betaling", "entidade", "referencia"),
+        *("reference", "referenz", "riferimento", "referentie", "multibanco"),
+        *("iban", "nif", "nib", "rua", "avenida", "av", "travessa", "largo"),
+        *("praca", "estrada", "calle", "avda", "carrer", "paseo", "plaza"),
+        *("street", "road", "avenue", "strasse", "str", "weg", "platz", "rue"),
+        *("boulevard", "via", "viale", "piazza", "corso", "straat", "laan", "plein"),
+    }
+)
+_FIRST_WORD_RE = re.compile(r"[a-z]+")
+
+
+def _not_an_item(name: str) -> bool:
+    """Return whether a row or line names a fee, a discount, a total, a
+    payment's details or an address, not an item (#50)."""
+    word = _FIRST_WORD_RE.search(fold_aligned(name))
+    return word is not None and word.group(0) in _NOT_ITEM_WORDS
+
+
+def table_items(text: str, folded: str, items: list[str]) -> None:
+    """Add the items of a shop's table of the order's items to ``items``.
+
+    Its rows follow its header, up to the first line that isn't one; the
+    size or colour a row gives stays in the name, a code column's value
+    doesn't (#50). Fees, discounts, totals, payment details and addresses
+    aren't items.
+    """
+    lines = text.split("\n")
+    folded_lines = folded.split("\n")
+    index = 0
+    while index < len(lines):
+        coded = _table_header(folded_lines[index])
+        index += 1
+        if coded is None:
+            continue
+        while index < len(lines) and (row := _ROW_RE.match(lines[index].strip())):
+            name = row.group("name")
+            parts = name.rsplit(None, 1)
+            if coded and len(parts) == 2 and _CODE_RE.fullmatch(parts[1]):
+                name = parts[0]
+            if not _not_an_item(name):
+                add_item(items, name)
+            index += 1
+
+
+# "T-shirt Exemplo \u00d7 1" in a sentence or a list: a name, after a line's start,
+# a colon or a bracket, then the multiplication sign and how many, at the end
+# of its part or before a bracket (#50). "30 \u00d7 40" is a size: two numbers of
+# two digits or more around the sign.
+_TIMES_RE = re.compile(
+    r"(?:(?<=\n)|(?<=^)|(?<=[:(;])|(?<=\u2022))[^\S\n]*"
+    r"(?P<name>[^\n:();\u00d7\u2022]{3,80}?)[^\S\n]*\u00d7[^\S\n]*(?P<count>\d{1,3})"
+    r"(?=[^\S\n]*(?:[).;,=(]|$))",
+    re.MULTILINE,
+)
+_SIZE_END_RE = re.compile(r"(?<![0-9A-Za-z])\d{2,}$")
+# A package's number on a line, which may name another package.
+_PACKAGE_NUMBER_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9A-Z]*\d{8})[0-9A-Z]{10,}")
+
+
+def times_items(text: str, items: list[str]) -> None:
+    """Add the items written "T-shirt Exemplo \u00d7 1" to ``items`` (#50);
+    not a size, a fee, a discount or a total."""
+    for found in _TIMES_RE.finditer(text):
+        name = found.group("name").rstrip()
+        size = _SIZE_END_RE.search(name) and len(found.group("count")) >= 2
+        if not size and not _not_an_item(name):
+            add_item(items, name)
+
+
+def package_items(text: str, number: str) -> tuple[str, ...]:
+    """Return the items written on the line of a package's number, as
+    "Paquete 1: 07123456789012 (Camiseta Ejemplo \u00d7 1)" (#50). A line that
+    names another package gives none."""
+    items: list[str] = []
+    pos = text.find(number)
+    while pos >= 0:
+        start, end = line_bounds(text, pos)
+        others = {
+            found.group(0)
+            for found in _PACKAGE_NUMBER_RE.finditer(text, start, end)
+            if found.group(0) != number
+        }
+        if not others:
+            times_items(text[pos + len(number) : end], items)
+        pos = text.find(number, end)
+    return tuple(items)
+
+
 # --- Pickup -----------------------------------------------------------------
 
 _PICKUP_POINT_RE = re.compile(

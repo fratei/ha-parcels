@@ -45,6 +45,12 @@ SPEC: Final = CarrierSpec(
         (MailKind.OUT_FOR_DELIVERY, "wordt vandaag bezorgd"),
         (MailKind.IN_TRANSIT, "kommt morgen"),
         (MailKind.IN_TRANSIT, "komt morgen"),
+        # DHL eCommerce in Portugal: "Brevemente receberá o seu envio de
+        # Loja Exemplo!" over its "Data prevista de entrega" (#50); its
+        # template sticks two words together, "receberáo seu envio".
+        (MailKind.IN_TRANSIT, "brevemente recebera o seu envio"),
+        (MailKind.IN_TRANSIT, "brevemente receberao seu envio"),
+        (MailKind.IN_TRANSIT, "brevemente recebera a sua encomenda"),
         (MailKind.READY_FOR_PICKUP, "zur abholung bereit"),
         (MailKind.READY_FOR_PICKUP, "liegt zur abholung"),
     ),

@@ -16,11 +16,14 @@ import { parcelTitle } from "./labels.ts";
 import { etaRange, isActiveParcel, isWaiting } from "./parcels.ts";
 import { placeParcel, type Placement } from "./placement.ts";
 import { returnTitle } from "./returns.ts";
+import { foldRiders, isRider } from "./riders.ts";
 import type { CustomerReturn, Parcel, Snapshot } from "./types.ts";
 
 /** A box of today's: one parcel, or the packages of a shipment with one status. */
 export interface TodayBox extends ShipmentBox {
   placement: Placement;
+  /** The orders riding along that it may hold (#46); none for most. */
+  riders: Parcel[];
 }
 
 /** The parcel expected next: by a day after today. */
@@ -155,7 +158,9 @@ function covers(placement: Placement | null, day: string): placement is Placemen
  * Today's boxes, today's return pickups and the next delivery, of a person
  * when given. The boxes are the week card's for today, late ones first, but
  * a parcel expected over several days only on the last of them; and those
- * out for delivery since today. Archived parcels and returns aren't today's.
+ * out for delivery since today. An order riding along with one of today's
+ * boxes is in its row (see riders.ts). Archived parcels and returns aren't
+ * today's.
  */
 export function todayView(snapshot: Snapshot, person: string | null): TodayView {
   const { today, time_zone: timeZone } = snapshot.settings;
@@ -181,7 +186,16 @@ export function todayView(snapshot: Snapshot, person: string | null): TodayView 
       later.push(parcel);
     }
   }
-  const boxes = shipmentBoxes(todays)
+  const own = shipmentBoxes(todays.filter((parcel) => !isRider(parcel)));
+  const riding = todays.filter(isRider);
+  const { riders, folded } = foldRiders(own, riding, (_box, day) => day === today, today, timeZone);
+  const boxes = [
+    ...own.map((box, index) => ({ ...box, riders: riders[index] ?? [] })),
+    ...shipmentBoxes(riding.filter((parcel) => !folded.has(parcel.id))).map((box) => ({
+      ...box,
+      riders: [],
+    })),
+  ]
     .map((box) => ({
       ...box,
       placement: placements.get(box.parcel.id) as Placement,

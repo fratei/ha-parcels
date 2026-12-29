@@ -81,7 +81,13 @@ class GetDeliveriesTool(Tool):
         context = llm_context.context
         viewer = await async_viewer(hass, context.user_id if context else None)
         day = args.get(ATTR_DAY, DAY_UPCOMING)
-        found = answer(engine.data.parcels.values(), viewer, day, dt_util.now())
+        found = answer(
+            engine.data.parcels.values(),
+            viewer,
+            day,
+            dt_util.now(),
+            data=engine.data,
+        )
         items = bool(engine.options.get(CONF_ITEM_NAMES))
         return ToolResult(
             data=answer_json(

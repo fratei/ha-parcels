@@ -540,7 +540,13 @@ describe("possible matches", () => {
       ],
     );
     const alone = matches.filter((match) => match.reason === "same_order");
-    assert.deepEqual(possibleGroups(alone), [{ hint: possibleHint(alone), matches: alone }]);
+    assert.deepEqual(possibleGroups(alone), [
+      { key: "same_order", hint: possibleHint(alone), matches: alone },
+    ]);
+    assert.deepEqual(
+      groups.map((group) => group.key),
+      ["", "same_order"],
+    );
     assert.deepEqual(possibleGroups([]), []);
   });
 });

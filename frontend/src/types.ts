@@ -65,6 +65,17 @@ export interface AutoMerged {
   origin: string;
   at: string;
   reason: string;
+  /** What each Undo of one part takes out, by origin ID (#51); one part when they leave together. */
+  parts: string[][];
+}
+
+/** What the user merged into a parcel by hand: Undo takes it apart (#49). */
+export interface HandMerged {
+  at: string;
+  /** How many parcels were merged in. */
+  parcels: number;
+  /** What each Undo of one part takes out, by origin ID (#51). */
+  parts: string[][];
 }
 
 /** When and where Amazon's tracking, via the Parcel app, says a shipment was delivered. */
@@ -170,6 +181,13 @@ export interface Parcel {
   name: string | null;
   /** How many orders the box carries when it's more than one, else 0. */
   carried_orders: number;
+  /**
+   * The packages, by ID, this order may be in on its day: today, or the day
+   * it came (#46). Its row folds into theirs; empty for most parcels.
+   */
+  rides_with: string[];
+  /** What a package's row calls it while it rides along; null otherwise. */
+  order_label: string | null;
   carrier: string | null;
   carrier_name: string | null;
   tracking_number: string | null;
@@ -274,6 +292,7 @@ export interface Parcel {
   /** The local AI filled in details a parser missed; false once confirmed. */
   ai_filled: boolean;
   auto_merged: AutoMerged | null;
+  hand_merged: HandMerged | null;
   provisional: boolean;
   archived: boolean;
   /** Archived with a notification's Not mine button; Undo brings it back. False when restricted. */

@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Generator, Iterable
 from dataclasses import replace
 from datetime import UTC, date, datetime, time as dt_time, timedelta
 from itertools import permutations
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -57,6 +58,7 @@ from custom_components.parcels.dedup import (
     amazon_disagree,
     amazon_evidence,
     apply_contribution,
+    archive_parcel,
     boxes_of_day,
     dismiss_suggestion,
     fill_shop,
@@ -64,6 +66,7 @@ from custom_components.parcels.dedup import (
     held_order_news,
     infer_deliveries,
     keep_apart,
+    kept_apart_from,
     manual_origin_id,
     mark_delivered,
     merge_by_hand,
@@ -75,12 +78,15 @@ from custom_components.parcels.dedup import (
     repair_store,
     split_parcel,
     told_with_their_box,
+    unarchive_parcel,
     undo_auto_merge,
     undo_delivery,
+    undo_hand_merge,
     update_parcel,
 )
 from custom_components.parcels.models import (
     AutoMerge,
+    HandMerge,
     Origin,
     Parcel,
     ParcelEvent,
@@ -616,6 +622,350 @@ def test_a_box_question_stays_for_its_other_orders_until_done() -> None:
     assert data.engine[BOX_QUESTIONS_KEY] == {}
 
 
+def test_a_box_question_waits_while_the_box_is_put_away() -> None:
+    """Archived, a box asks nothing; back, it asks again about the orders
+    still open (#51)."""
+    data = ParcelsData()
+    box, names = _box_day(data)
+    (question,) = reconcile(data, _nov(9, 9)).suggestions
+    accept_suggestion(data, box, question.candidates[0], _nov(9, 10), question)
+
+    archive_parcel(data, box, _nov(9, 11))
+    assert reconcile(data, _nov(9, 11)).suggestions == []
+    unarchive_parcel(data, box, _nov(9, 12))
+    (again,) = reconcile(data, _nov(9, 12)).suggestions
+
+    assert (again.parcel_id, again.reason) == (box, REASON_BOX_MORE)
+    assert [names[pid] for pid in again.candidates] == ["today2", "today3"]
+
+
+def test_undo_takes_back_the_orders_merged_into_a_box_by_hand() -> None:
+    """The orders merged into a box from its question leave on Undo, each as
+    a parcel of its own, kept apart from the box, which keeps its ID (#49).
+
+    The question then asks only about the order nobody answered.
+    """
+    data = ParcelsData()
+    box, names = _box_day(data)
+    (question,) = reconcile(data, _nov(9, 9)).suggestions
+    accept_suggestion(data, box, question.candidates[0], _nov(9, 10), question)
+    (more,) = reconcile(data, _nov(9, 10)).suggestions
+    accept_suggestion(data, box, more.candidates[0], _nov(9, 11), more)
+    merged = data.parcels[box]
+    assert merged.hand_merged is not None
+    assert len(merged.hand_merged.groups) == 2
+
+    first = undo_hand_merge(data, box, _nov(9, 12))
+
+    assert first is not None
+    assert merged.hand_merged is None
+    assert merged.state.order_numbers == ()
+    back = [
+        parcel
+        for parcel in data.parcels.values()
+        if parcel.id not in names and parcel.id != box
+    ]
+    assert first in back
+    assert sorted(len(parcel.state.order_numbers) for parcel in back) == [1, 1]
+    assert all(kept_apart_from(data, parcel.origins, merged) for parcel in back)
+    (last,) = reconcile(data, _nov(9, 13)).suggestions
+    assert [names[pid] for pid in last.candidates] == ["today3"]
+
+
+def _order_mail(origin: str, order: str, shop: str, **fields: Any) -> Contribution:
+    """Return a shop's e-mail about an order without a tracking number."""
+    return contribution(
+        origin,
+        orders=[order],
+        merchant=shop,
+        label=f"{shop.lower().replace(' ', '')}.pt",
+        **fields,
+    )
+
+
+@pytest.mark.parametrize("one", [False, True], ids=["all", "one-order"])
+def test_undo_of_a_merge_by_hand_sends_later_news_with_its_own_order(
+    one: bool,
+) -> None:
+    """Order B merged by hand into order A; B's shop then says B came. Undo,
+    of all or of B alone, takes that e-mail with B: A isn't delivered by
+    another's news, and B keeps its delivery (#49 review 5)."""
+    data = ParcelsData()
+    a = _apply(data, _order_mail("msg:a#0", "#EX100", "Loja A", time=_nov(9, 8)))
+    b = _apply(data, _order_mail("msg:b#0", "#EX200", "Loja B", time=_nov(9, 9)))
+    extra = ()
+    if one:
+        extra = (_apply(data, _order_mail("msg:c#0", "#EX300", "Loja C")),)
+    merge_by_hand(data, a, [b, *extra], _nov(9, 10))
+    late = _order_mail(
+        "msg:b2#0", "#EX200", "Loja B", kind=MailKind.DELIVERED, time=_nov(9, 11)
+    )
+    assert _apply(data, late, _nov(9, 11)) == a
+
+    back = undo_hand_merge(data, a, _nov(9, 12), {"msg:b#0"} if one else None)
+    reconcile(data, _nov(9, 13))
+
+    assert back is not None
+    assert sorted(back.origins) == ["msg:b#0", "msg:b2#0"]
+    assert back.state.status is ParcelStatus.DELIVERED
+    assert data.parcels[a].state.status is not ParcelStatus.DELIVERED
+    assert "msg:b2#0" not in data.parcels[a].origins
+
+
+def test_later_news_naming_the_parcel_that_stays_stays() -> None:
+    """News after the merge naming the order that keeps the parcel stays with
+    it, as does news naming no side's order (#49 review 5)."""
+    data = ParcelsData()
+    a = _apply(data, _order_mail("msg:a#0", "#EX100", "Loja A", time=_nov(9, 8)))
+    b = _apply(data, _order_mail("msg:b#0", "#EX200", "Loja B", time=_nov(9, 9)))
+    merge_by_hand(data, a, [b], _nov(9, 10))
+    late = _order_mail(
+        "msg:a2#0", "#EX100", "Loja A", kind=MailKind.DELIVERED, time=_nov(9, 11)
+    )
+    _apply(data, late, _nov(9, 11))
+
+    back = undo_hand_merge(data, a, _nov(9, 12))
+
+    assert back is not None
+    assert sorted(back.origins) == ["msg:b#0"]
+    assert sorted(data.parcels[a].origins) == ["msg:a#0", "msg:a2#0"]
+
+
+ALEX_ID = "person.alex"
+SAM_ID = "person.sam"
+
+
+@pytest.mark.parametrize(
+    ("target", "other", "after"),
+    [
+        # Sam's shared parcel merged into his private one.
+        ((SAM_ID, True), (SAM_ID, False), None),
+        # Alex's private parcel merged into Sam's shared one.
+        ((SAM_ID, False), (ALEX_ID, True), None),
+        # Alex's and Sam's private parcels.
+        ((SAM_ID, True), (ALEX_ID, True), None),
+        # The user made the merged parcel shared since: both are.
+        ((SAM_ID, True), (ALEX_ID, True), False),
+    ],
+    ids=["shared-into-private", "private-into-shared", "two-private", "changed"],
+)
+def test_undo_of_a_merge_by_hand_gives_back_privacy_and_people(
+    target: tuple[str, bool], other: tuple[str, bool], after: bool | None
+) -> None:
+    """Undo gives each side back whether it was private, its owners and who
+    the user said it is for; a change the user made after the merge counts
+    for both. The record survives storage (#49 review 5)."""
+    data = ParcelsData()
+    first = contribution(
+        "msg:g#0",
+        carrier="gls",
+        number="12345678901",
+        owner=target[0],
+        private=target[1],
+    )
+    second = contribution(
+        "msg:d#0",
+        carrier="dpd",
+        number="05342222222222",
+        owner=other[0],
+        private=other[1],
+    )
+    t = _apply(data, first, _nov(9, 8))
+    o = _apply(data, second, _nov(9, 9))
+    data.parcels[t].recipient_no = (ALEX_ID,)
+    data.parcels[o].recipient_yes = SAM_ID
+    merged = merge_by_hand(data, t, [o], _nov(9, 10))
+    assert merged.hand_merged is not None
+    assert HandMerge.from_dict(merged.hand_merged.as_dict()) == merged.hand_merged
+    if after is not None:
+        merged.private, merged.private_owners = after, None
+        merged.touch(_nov(9, 11))
+
+    back = undo_hand_merge(data, t, _nov(9, 12))
+
+    assert back is not None
+    stayed = data.parcels[t]
+    for parcel, (owner, private) in ((stayed, target), (back, other)):
+        if after is not None:
+            private = after
+        assert (parcel.private, parcel.private_owners) == (
+            private,
+            (owner,) if private else None,
+        )
+        assert owner in parcel.state.owners
+    assert (stayed.recipient_yes, stayed.recipient_no) == (None, (ALEX_ID,))
+    assert (back.recipient_yes, back.recipient_no) == (SAM_ID, ())
+
+
+@pytest.mark.parametrize("target_private", [False, True], ids=["shared", "private"])
+@pytest.mark.parametrize("other_private", [False, True], ids=["shared", "private"])
+def test_a_merge_by_hand_survives_a_restart_with_every_side(
+    target_private: bool, other_private: bool
+) -> None:
+    """The record keeps each side, the parcel's own and what came right
+    after, also a shared one without people, through the store: an Undo
+    after a restart gives each back (#49 review 5)."""
+    data = ParcelsData()
+    t = _apply(
+        data,
+        contribution(
+            "msg:g#0",
+            carrier="gls",
+            number="12345678901",
+            owner=SAM_ID,
+            private=target_private,
+        ),
+        _nov(9, 8),
+    )
+    o = _apply(
+        data,
+        contribution(
+            "msg:d#0",
+            carrier="dpd",
+            number="05342222222222",
+            owner=ALEX_ID,
+            private=other_private,
+        ),
+        _nov(9, 9),
+    )
+    record = merge_by_hand(data, t, [o], _nov(9, 10)).hand_merged
+    assert record is not None
+    assert record.base is not None
+    assert record.after is not None
+    assert all(side is not None for side in record.sides)
+
+    data = ParcelsData.from_dict(json.loads(json.dumps(data.as_dict())))
+    assert data.parcels[t].hand_merged == record
+    back = undo_hand_merge(data, t, _nov(9, 12))
+
+    assert back is not None
+    for parcel, owner, private in (
+        (data.parcels[t], SAM_ID, target_private),
+        (back, ALEX_ID, other_private),
+    ):
+        assert (parcel.private, parcel.private_owners) == (
+            private,
+            (owner,) if private else None,
+        )
+        assert parcel.state.owners == (owner,)
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["brought", "with-later-news"])
+def test_splitting_what_a_merge_by_hand_brought_is_its_undo(later: bool) -> None:
+    """Split of exactly the e-mails one merge by hand brought, or the part
+    its Undo takes, gives them back their privacy and people, and the
+    parcel that stays its own, as that Undo does; they stay apart (#49
+    review 5). A split of anything else stays a split."""
+    data = ParcelsData()
+    t = _apply(
+        data,
+        contribution("msg:g#0", carrier="gls", number="12345678901", owner=SAM_ID),
+        _nov(9, 8),
+    )
+    o = _apply(
+        data,
+        contribution(
+            "msg:d#0",
+            carrier="dpd",
+            number="05342222222222",
+            owner=ALEX_ID,
+            private=True,
+        ),
+        _nov(9, 9),
+    )
+    data.parcels[o].recipient_yes = ALEX_ID
+    merge_by_hand(data, t, [o], _nov(9, 10))
+    moving = ["msg:d#0"]
+    if later:
+        news = contribution(
+            "msg:d2#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            carrier="dpd",
+            number="05342222222222",
+            owner=ALEX_ID,
+            time=_nov(9, 11),
+        )
+        assert _apply(data, news, _nov(9, 11)) == t
+        moving.append("msg:d2#0")
+    assert data.parcels[t].private
+
+    new = split_parcel(data, t, moving, _nov(9, 12))
+    reconcile(data, _nov(9, 13))
+
+    stayed = data.parcels[t]
+    assert sorted(new.origins) == sorted(moving)
+    assert (stayed.private, stayed.private_owners) == (False, None)
+    assert (new.private, new.private_owners, new.recipient_yes) == (
+        True,
+        (ALEX_ID,),
+        ALEX_ID,
+    )
+    assert stayed.hand_merged is None
+    assert set(data.parcels) == {t, new.id}
+
+    data = ParcelsData()
+    t = _apply(
+        data,
+        contribution("msg:g#0", carrier="gls", number="12345678901", owner=SAM_ID),
+        _nov(9, 8),
+    )
+    o = _apply(
+        data,
+        contribution(
+            "msg:d#0",
+            carrier="dpd",
+            number="05342222222222",
+            owner=ALEX_ID,
+            private=True,
+        ),
+        _nov(9, 9),
+    )
+    merge_by_hand(data, t, [o], _nov(9, 10))
+    new = split_parcel(data, t, ["msg:g#0"], _nov(9, 12))
+    assert (new.private, data.parcels[t].private) == (True, True)
+
+
+def test_undo_of_one_parcel_gives_back_its_privacy_and_keeps_the_rest() -> None:
+    """Undo of Alex's private parcel alone: it's Alex's again, and Sam's
+    parcel with the other one merged in stays shared (#49 review 5)."""
+    data = ParcelsData()
+    t = _apply(
+        data,
+        contribution("msg:g#0", carrier="gls", number="12345678901", owner=SAM_ID),
+        _nov(9, 8),
+    )
+    p = _apply(
+        data,
+        contribution(
+            "msg:d#0",
+            carrier="dpd",
+            number="05342222222222",
+            owner=ALEX_ID,
+            private=True,
+        ),
+        _nov(9, 9),
+    )
+    q = _apply(
+        data,
+        contribution("msg:c#0", carrier="ctt", number="RR123456785PT", owner=SAM_ID),
+        _nov(9, 9),
+    )
+    merge_by_hand(data, t, [p, q], _nov(9, 10))
+    assert data.parcels[t].private
+
+    back = undo_hand_merge(data, t, _nov(9, 12), {"msg:d#0"})
+
+    assert back is not None
+    assert (back.private, back.private_owners) == (True, (ALEX_ID,))
+    stayed = data.parcels[t]
+    assert (stayed.private, stayed.private_owners) == (False, None)
+    assert sorted(stayed.origins) == ["msg:c#0", "msg:g#0"]
+    assert stayed.hand_merged is not None
+    last = undo_hand_merge(data, t, _nov(9, 13))
+    assert last is not None
+    assert (last.private, data.parcels[t].private) == (False, False)
+
+
 def test_accepting_a_suggestion_merges() -> None:
     """An accepted suggestion merges; two tracking numbers never do."""
     data = ParcelsData()
@@ -1000,9 +1350,11 @@ def test_inferred_delivery() -> None:
     _apply(data, _ctt("msg:c2#0", CTT_1, MailKind.DELIVERED, _nov(9, 10, 40)))
     assert len(data.parcels) == 4
 
-    # Not before the day after the expected day.
+    # Not before the day after the expected day has ended: an order a day
+    # late is still on its way (#52).
     assert infer_deliveries(data, _nov(9, 23)) == set()
-    assert infer_deliveries(data, _nov(10, 8)) == set(orders)
+    assert infer_deliveries(data, _nov(10, 23, 59)) == set()
+    assert infer_deliveries(data, _nov(11, 0, 1)) == set(orders)
     for parcel_id in orders:
         parcel = data.parcels[parcel_id]
         assert parcel.state.status is ParcelStatus.DELIVERED
@@ -2178,7 +2530,7 @@ def test_a_box_naming_no_shipment_may_still_hold_orders() -> None:
     data = ParcelsData()
     orders = _packed_box(data)
 
-    assert infer_deliveries(data, _nov(10, 8)) == set(orders)
+    assert infer_deliveries(data, _nov(11, 8)) == set(orders)
 
 
 def _inferred(parcel_id: str, data: ParcelsData, when: datetime) -> None:
@@ -2306,7 +2658,7 @@ def test_the_repair_keeps_the_deliveries_it_would_infer_or_was_told(
     data = ParcelsData()
     if case == "packed":
         parcels = _packed_box(data)
-        assert infer_deliveries(data, _nov(10, 8)) == set(parcels)
+        assert infer_deliveries(data, _nov(11, 8)) == set(parcels)
     else:
         _first, second = _two_boxes(data)
         _inferred(second, data, _nov(9, 11))
@@ -2368,7 +2720,7 @@ def test_repair_pairs_old_deliveries_with_their_orders() -> None:
         ),
         SYNC - _DAYS_40,
     )
-    assert infer_deliveries(data, _nov(10, 8) - _DAYS_40) == {order}
+    assert infer_deliveries(data, _nov(11, 8) - _DAYS_40) == {order}
     assert not reconcile(data, _nov(22, 8)).removed
 
     changed = repair_store(data, _nov(22, 8))
@@ -2550,6 +2902,63 @@ def test_details_say_when_a_guess_lists_other_items() -> None:
     reconcile(data, _nov(15, 16))
     assert data.parcels[shipped].auto_merged is not None
     assert differ(shipped) is False
+
+
+def test_a_guess_doesnt_say_other_items_for_what_the_user_merged_in() -> None:
+    """The items of a parcel merged in by hand aren't the guess's: its notice
+    compares only what the guess joined (#49 review 5). A guess that came in
+    by hand is compared with its own parcel."""
+    data = ParcelsData()
+    engine: Any = SimpleNamespace(data=data, workdays=WEEKDAYS, translator=None)
+
+    def differ(parcel_id: str) -> bool:
+        return details(engine, data.parcels[parcel_id], SYSTEM_VIEWER)[
+            "merged_items_differ"
+        ]
+
+    def backpack(origin_id: str, order: str) -> str:
+        return _apply(
+            data,
+            contribution(
+                origin_id,
+                time=_nov(15, 10),
+                merchant="Loja Exemplo",
+                orders=(order,),
+                items=("Mochila Exemplo, 20 l",),
+                label="loja-exemplo.pt",
+            ),
+        )
+
+    _apply(
+        data,
+        _amazon(
+            "msg:d1#0",
+            ORDER_1,
+            _nov(15, 15),
+            None,
+            kind=MailKind.DELIVERED,
+            items=[POT],
+        ),
+        _nov(15, 16),
+    )
+    shipped = _apply(
+        data,
+        _amazon("msg:s1#0", ORDER_1, _nov(13, 9), _eta(15), shipment_id="DkSHIP0001"),
+        _nov(15, 16),
+    )
+    reconcile(data, _nov(15, 16))
+    flag = data.parcels[shipped].auto_merged
+    assert flag is not None
+    assert flag.all_origins == {"msg:d1#0"}
+    assert differ(shipped) is False
+    merge_by_hand(data, shipped, [backpack("msg:m1#0", "LE-1001")], _nov(15, 17))
+    assert data.parcels[shipped].auto_merged is not None
+    assert differ(shipped) is False
+
+    target = backpack("msg:m2#0", "LE-1002")
+    merge_by_hand(data, target, [shipped], _nov(15, 18))
+    assert data.parcels[target].auto_merged is not None
+    assert differ(target) is False
 
 
 @pytest.mark.parametrize(
@@ -4800,19 +5209,21 @@ def test_a_next_morning_delivery_closes_no_package_while_another_may_be_it(
         _order_suggestions(again, delivery, [ordered])
 
 
-def test_a_guess_the_next_e_mail_shows_wrong_is_taken_back_at_the_next_check() -> None:
-    """Read before either package's shipping e-mail, the shop's delivery is
-    guessed onto the pot's package, whose carrier names the shop and says
-    it's out for delivery that day, without closing it (#39). The pot's
-    shipping e-mail then shows the package holds other items: the next mail
-    check takes the guess back, as the first start after an update does,
-    and the delivery is a package of its own."""
+def test_a_delivery_naming_only_its_order_isnt_guessed_onto_a_package_still_out() -> (
+    None
+):
+    """Read before either package's shipping e-mail, the shop's delivery,
+    which names only its order, isn't guessed by the day onto the pot's
+    package, whose carrier names the shop and says it's out for delivery
+    that day: news that an order came waits for the carrier's (#51). Before
+    0.7.3 it was, and the pot's shipping e-mail took the guess back at the
+    next check. That e-mail joins the pot's package; the delivery stays a
+    package of its own."""
     data = _read_into(LAMP_CLOSED_FIRST, (0, 3, 5), live=True)
     pot = _holder(data, "msg:t3#0")
-    assert _holder(data, "msg:t5#0") is pot
+    assert _holder(data, "msg:t5#0").id != pot.id
     assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY
-    assert pot.auto_merged is not None
-    assert pot.auto_merged.reason == REASON_SAME_MERCHANT_DAY
+    assert pot.auto_merged is None
 
     apply_contribution(
         data,
@@ -4824,13 +5235,12 @@ def test_a_guess_the_next_e_mail_shows_wrong_is_taken_back_at_the_next_check() -
         ),
         _nov(13, 11),
     )
-    result = reconcile(data, _nov(13, 11))
+    reconcile(data, _nov(13, 11))
 
+    pot = _holder(data, "msg:t3#0")
     delivery = _holder(data, "msg:t5#0")
-    assert _holder(data, "msg:t2#0") is pot
-    assert delivery is not pot
-    assert pot.id in result.changed
-    assert pot.auto_merged is None
+    assert _holder(data, "msg:t2#0").id == pot.id
+    assert delivery.id != pot.id
     assert pot.state.status is ParcelStatus.OUT_FOR_DELIVERY
     assert delivery.state.status is ParcelStatus.DELIVERED
 
@@ -5888,16 +6298,15 @@ def test_amazon_tracking_narrows_the_packages_a_shipment_rides_in(
     }
 
 
-def _sixth(data: ParcelsData) -> str:
-    """A shipment on its way whose tracking repeats no package's times."""
-    return _shipment(
-        data,
-        6,
-        ORDER_3,
-        SHIPMENT_6,
-        _jun(8, 11),
+def _sixth(data: ParcelsData, *, van: bool = True) -> str:
+    """A shipment on its way whose tracking repeats no package's times: out
+    for delivery, or without its van still in transit."""
+    news = (
         _scan(_jun(9, 11, 11), ParcelStatus.IN_TRANSIT, ARRIVED),
         _scan(_jun(10, 6, 41), ParcelStatus.OUT_FOR_DELIVERY, VAN_OUT),
+    )
+    return _shipment(
+        data, 6, ORDER_3, SHIPMENT_6, _jun(8, 11), *news[: 2 if van else 1]
     )
 
 
@@ -6142,7 +6551,9 @@ def test_a_guess_is_undone_when_amazons_tracking_rules_its_package_out(
     CTT's e-mail named Amazon and came the day a shipment was due, so it
     joined the shipment. CTT's package came three hours before Amazon's
     tracking says the shipment did, by its own tracking or by the user's
-    mark, which says it came by then. The user's edits stay, as with Undo.
+    mark, which says it came by then. The package keeps the parcel and the
+    shipment leaves it (#51); the user's edits stay with it, as with Undo,
+    and then the shipment keeps the parcel.
     """
     data = ParcelsData()
     first = _guessed_by_eta(data)
@@ -6154,15 +6565,18 @@ def test_a_guess_is_undone_when_amazons_tracking_rules_its_package_out(
 
     result = reconcile(data, _jun(10, 14))
 
-    [ctt] = set(data.parcels) - {first}
-    assert {first, ctt} <= result.changed
-    shipment = data.parcels[first]
+    [other] = set(data.parcels) - {first}
+    assert {first, other} <= result.changed
+    shipment, package = (
+        (data.parcels[first], data.parcels[other])
+        if by_hand
+        else (data.parcels[other], data.parcels[first])
+    )
     mine = {"msg:a1#0", "pa:t1"}
     assert set(shipment.origins) == mine | (
         {manual_origin_id(first)} if by_hand else set()
     )
     assert shipment.auto_merged is None
-    package = data.parcels[ctt]
     assert set(package.origins) == {"msg:c1#0"} | (set() if by_hand else {"pa:c1"})
     assert package.auto_merged is None
     links = {"made": 0, "ambiguous": 0, "contradicted": 0, "undone": 1}
@@ -6172,7 +6586,7 @@ def test_a_guess_is_undone_when_amazons_tracking_rules_its_package_out(
 
     assert not again.removed
     assert again.suggestions == []
-    assert set(data.parcels) == {first, ctt}
+    assert set(data.parcels) == {first, other}
     assert data.engine[AMAZON_LINKS_KEY] == links
 
 
@@ -6443,11 +6857,12 @@ def test_a_guess_is_undone_once_amazons_tracking_points_elsewhere() -> None:
 
     result = reconcile(data, _jun(10, 8))
 
-    [ctt] = set(data.parcels) - {first, paack}
-    assert {first, ctt} <= result.changed
-    assert set(data.parcels[first].origins) == {"msg:a1#0", "pa:t1"}
+    # CTT's package keeps the parcel; the shipment leaves it (#51).
+    [shipment] = set(data.parcels) - {first, paack}
+    assert {first, shipment} <= result.changed
+    assert set(data.parcels[shipment].origins) == {"msg:a1#0", "pa:t1"}
     assert data.parcels[first].auto_merged is None
-    assert set(data.parcels[ctt].origins) == {"msg:c1#0"}
+    assert set(data.parcels[first].origins) == {"msg:c1#0"}
     assert result.suggestions == []
     links = {"made": 0, "ambiguous": 0, "contradicted": 0, "undone": 1}
     assert data.engine[AMAZON_LINKS_KEY] == links
@@ -6456,8 +6871,8 @@ def test_a_guess_is_undone_once_amazons_tracking_points_elsewhere() -> None:
 
     assert not again.removed
     assert again.suggestions == []
-    assert set(data.parcels) == {first, paack, ctt}
-    assert set(data.parcels[ctt].origins) == {"msg:c1#0"}
+    assert set(data.parcels) == {first, paack, shipment}
+    assert set(data.parcels[first].origins) == {"msg:c1#0"}
     assert data.engine[AMAZON_LINKS_KEY] == links
 
 
@@ -6592,10 +7007,11 @@ def test_a_guess_undone_counts_when_the_shipment_left_a_month_before() -> None:
 
     result = reconcile(data, _jun(10, 14))
 
-    [ctt] = set(data.parcels) - {first}
-    assert {first, ctt} <= result.changed
-    assert set(data.parcels[first].origins) == {"msg:a1#0", "pa:t1"}
-    assert set(data.parcels[ctt].origins) == {"msg:c1#0", "pa:c1"}
+    # CTT's package keeps the parcel; the shipment leaves it (#51).
+    [shipment] = set(data.parcels) - {first}
+    assert {first, shipment} <= result.changed
+    assert set(data.parcels[shipment].origins) == {"msg:a1#0", "pa:t1"}
+    assert set(data.parcels[first].origins) == {"msg:c1#0", "pa:c1"}
     links = {"made": 0, "ambiguous": 0, "contradicted": 0, "undone": 1}
     assert data.engine[AMAZON_LINKS_KEY] == links
 
@@ -6992,12 +7408,14 @@ def test_a_shipment_on_its_way_wasnt_in_a_package_shown_delivered(
     tell only what Amazon's tracking showed then. That read showed CTT's
     package delivered with the shipments it carried, their times agreeing,
     and this one still on its way: it may only be in one of Paack's.
-    Otherwise CTT's, which names its shop, still comes first.
+    Otherwise CTT's, which names its shop, still comes first. The shipment
+    is still in transit here: out for delivery, it would go with Paack's
+    packages, out for delivery too (#46 review 3).
     """
     data = ParcelsData()
     one, two, _first, _second = _two_paack_boxes(data, delivered=False)
     box, third, fourth = _ctt_with_two(data)
-    sixth = _sixth(data)
+    sixth = _sixth(data, van=False)
     _seen(data, **reads)
     if linked:
         result = reconcile(data, _jun(10, 9, 45))
@@ -7020,12 +7438,12 @@ def test_amazon_tracking_an_hour_after_a_package_came_shows_it(
 
     Another order's shipment, due later, had news then: the shipment still
     on its way, read with it, wasn't in CTT's package. A minute less proves
-    nothing.
+    nothing. The shipment is in transit, as above.
     """
     data = ParcelsData()
     one, two, _first, _second = _two_paack_boxes(data, delivered=False)
     box = _ctt_box(data)
-    sixth = _sixth(data)
+    sixth = _sixth(data, van=False)
     _shipment(
         data,
         5,
@@ -7040,6 +7458,23 @@ def test_amazon_tracking_an_hour_after_a_package_came_shows_it(
     riding = boxes_of_day(data, data.parcels.values(), JUNE_10)
 
     assert set(riding[sixth]) == ({box} if in_ctt else {one, two})
+
+
+@pytest.mark.parametrize("van", [False, True])
+def test_an_order_out_for_delivery_goes_with_packages_out_for_delivery(
+    van: bool,
+) -> None:
+    """A shipment out for delivery may be only in the day's packages out for
+    delivery, when there is one: not in CTT's, which came already, though
+    it names its shop (#46 review 3). In transit, CTT's comes first."""
+    data = ParcelsData()
+    one, two, _first, _second = _two_paack_boxes(data, delivered=False)
+    box = _ctt_box(data)
+    sixth = _sixth(data, van=van)
+
+    riding = boxes_of_day(data, data.parcels.values(), JUNE_10)
+
+    assert set(riding[sixth]) == ({one, two} if van else {box})
 
 
 def test_amazon_tracking_needs_the_parcel_app() -> None:
@@ -9801,3 +10236,162 @@ def test_relay_pairs_a_shop_parcel_whose_order_has_no_package_for_it(
     assert relayed.auto_merged.reason == REASON_RELAY
     assert _holder(data, "msg:s7#0").state.tracking_number == ORDER_PACKAGE
     assert data.engine[RELAY_LINKS_KEY] == {"made": 1, "suggested": 0}
+
+
+# CTT Expresso's package, on its way from 9 November 09:00 by its own scans.
+SCANNED_FROM = _nov(9, 9)
+
+
+def _scanned_box(data: ParcelsData, eta: Eta | None = None) -> str:
+    """CTT Expresso's e-mail about an Amazon package, due ``eta``, and its
+    own scans on the way in the Parcel app."""
+    box = _apply(
+        data,
+        contribution(
+            "msg:c1#0",
+            kind=MailKind.IN_TRANSIT,
+            time=_nov(9, 10),
+            carrier="ctt_expresso",
+            number=CTT_1,
+            merchant="Amazon",
+            label="cttexpresso.pt",
+            eta=eta,
+        ),
+    )
+    scans = (
+        _scan(SCANNED_FROM, ParcelStatus.IN_TRANSIT, "Em trânsito"),
+        _scan(_nov(10, 6), ParcelStatus.IN_TRANSIT, "Em trânsito"),
+    )
+    tracking = _parcel_app(
+        "c1", "msg:c1#0", scans, carrier="ctt_expresso", tracking_number=CTT_1
+    )
+    assert _apply(data, tracking) == box
+    return box
+
+
+@pytest.mark.parametrize(
+    ("sent", "paired"),
+    [(_nov(9, 8), True), (_nov(9, 17), True), (_nov(10, 10), False)],
+    ids=["before", "hours-after", "after"],
+)
+def test_an_order_shipped_a_day_after_a_packages_first_scan_isnt_paired_with_it(
+    sent: datetime, paired: bool
+) -> None:
+    """The order Amazon shipped before CTT Expresso first scanned its
+    package pairs with it by the shop and the day once it came; so does one
+    shipped hours after it, as pairing keeps a day's margin (#46 review 3).
+    Shipped over a day after, it isn't in that package: it isn't paired by
+    the day, nor asked about (#46 review)."""
+    data = ParcelsData()
+    # Without a day yet, nothing guesses the order onto it as it's read.
+    box = _scanned_box(data)
+    order = _apply(data, _amazon("msg:a1#0", ORDER_1, sent, _eta(11)))
+    assert order != box
+    _apply(data, _ctt("msg:c2#0", CTT_1, MailKind.DELIVERED, _nov(11, 12)))
+
+    result = reconcile(data, _nov(11, 13))
+
+    joined = _holder(data, "msg:a1#0").id == _holder(data, "msg:c1#0").id
+    assert joined is paired
+    assert not result.suggestions
+    if paired:
+        assert data.parcels[box].auto_merged is not None
+        assert data.parcels[box].auto_merged.reason == REASON_SAME_MERCHANT_DAY
+
+
+@pytest.mark.parametrize(
+    ("sent", "guessed"),
+    [(_nov(9, 8), True), (_nov(10, 10), False)],
+    ids=["before", "after"],
+)
+def test_an_order_shipped_a_day_after_a_packages_first_scan_isnt_guessed_onto_it(
+    sent: datetime, guessed: bool
+) -> None:
+    """Read while the package is on its way, Amazon's "Shipped" for an order
+    due its day is guessed onto it only when the order shipped before a day
+    after the package's first scan (#46 review)."""
+    data = ParcelsData()
+    box = _scanned_box(data, _eta(11))
+
+    applied = apply_contribution(
+        data, _amazon("msg:a1#0", ORDER_1, sent, _eta(11)), _nov(10, 12)
+    )
+
+    assert (applied.parcel_id == box) is guessed
+    assert applied.auto_merged == (REASON_SAME_MERCHANT_ETA if guessed else None)
+
+
+@pytest.mark.parametrize(
+    ("shop", "fields"),
+    [
+        ("Amazon", {"orders": ["406-3333333-4444444"], "shipment_id": "X4qtjcjrj"}),
+        ("Loja Exemplo", {"orders": ["4521"]}),
+    ],
+    ids=["amazon", "shop"],
+)
+@pytest.mark.parametrize(
+    ("came", "paired"),
+    [(_nov(11, 9, 31), True), (_nov(11, 15), False)],
+    ids=["with", "later"],
+)
+def test_news_that_an_unknown_order_came_waits_for_the_carriers(
+    shop: str, fields: dict[str, Any], came: datetime, paired: bool
+) -> None:
+    """The shop's "Delivered" for an order Parcels hasn't heard of, as when
+    its "Shipped" came late, closes no package of the shop out for delivery
+    that day: it waits as a parcel of its own (#51). Once the carrier says
+    the package came with it, they're paired by the shop and the day; a
+    package that came hours later held another order."""
+    data = ParcelsData()
+    box = _apply(
+        data,
+        contribution(
+            "msg:b1#0",
+            kind=MailKind.OUT_FOR_DELIVERY,
+            time=_nov(11, 8, 16),
+            carrier="ctt_expresso",
+            number=CTT_1,
+            merchant=shop,
+            label="cttexpresso.pt",
+            eta=_eta(11),
+        ),
+    )
+    reconcile(data, _nov(11, 8, 20))
+
+    news = apply_contribution(
+        data,
+        contribution(
+            "msg:o1#0",
+            kind=MailKind.DELIVERED,
+            time=_nov(11, 9, 35),
+            merchant=shop,
+            label="shop.example",
+            **fields,
+        ),
+        _nov(11, 9, 40),
+    )
+    reconcile(data, _nov(11, 9, 40))
+
+    assert news.parcel_id != box
+    assert news.auto_merged is None
+    assert data.parcels[box].state.status is ParcelStatus.OUT_FOR_DELIVERY
+    assert data.parcels[news.parcel_id].state.status is ParcelStatus.DELIVERED
+
+    _apply(
+        data,
+        contribution(
+            "msg:b2#0",
+            kind=MailKind.DELIVERED,
+            time=came,
+            carrier="ctt_expresso",
+            number=CTT_1,
+            merchant=shop,
+            label="cttexpresso.pt",
+        ),
+        _nov(11, 15, 30),
+    )
+    reconcile(data, _nov(11, 15, 30))
+
+    together = _holder(data, "msg:o1#0").id == _holder(data, "msg:b1#0").id
+    assert together is paired
+    assert _holder(data, "msg:b1#0").state.status is ParcelStatus.DELIVERED

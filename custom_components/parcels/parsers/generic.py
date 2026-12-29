@@ -21,16 +21,19 @@ either apostrophe. ``KIND_PHRASES`` are used in the subject and the body;
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import UTC, tzinfo
 import re
 from urllib.parse import urlsplit
 
 from ..const import MailKind
+from ._amazon_shopify_common import package_items, table_items, times_items
 from .base import Eta, MailMessage, ParsedShipment, ParseResult, SenderVerdict
 from .carriers import brand_carriers
 from .carriers._common import collected_from_partner, delivered_onward
 from .codes import find_code, has_code_label, mask_codes, strip_codes
-from .eta import find_eta
+from .eta import find_delivery_eta, find_eta
+from .items import before_recommendations
 from .lang import detect_language, fold, fold_aligned
 from .senders import SenderInfo, lookup, organizational_domain
 from .shopify import subject_order
@@ -1966,19 +1969,36 @@ def _numbers(
 def message_eta(
     message: MailMessage, kind: MailKind, tz: tzinfo, lang: str | None
 ) -> Eta | None:
-    """Return the delivery date; "today" for out-for-delivery e-mails."""
+    """Return the delivery date; "today" for out-for-delivery e-mails.
+
+    Else a sentence saying the customer receives the parcel on a day gives
+    it, as Zara's "Receberá o seu envio:" over its range of days (#50).
+    """
     if kind in NO_ETA_KINDS:
         return None
     reference = message.date
     if reference.tzinfo is None:
         reference = reference.replace(tzinfo=UTC)
-    eta = find_eta(message.text[:SCAN_CHARS], reference, tz, lang) or find_eta(
-        message.subject[:MAX_SUBJECT_CHARS], reference, tz, lang
+    text = message.text[:SCAN_CHARS]
+    eta = (
+        find_eta(text, reference, tz, lang)
+        or find_eta(message.subject[:MAX_SUBJECT_CHARS], reference, tz, lang)
+        or find_delivery_eta(text, reference, tz, lang)
     )
     if eta is None and kind is MailKind.OUT_FOR_DELIVERY:
         today = reference.astimezone(tz).date()
         eta = Eta(today, today)
     return eta
+
+
+def _items(text: str) -> tuple[str, ...]:
+    """Return the items a shop's e-mail lists: its table's rows, or names
+    written "T-shirt Exemplo \u00d7 1", never those it recommends (#50)."""
+    text = before_recommendations(text)
+    items: list[str] = []
+    table_items(text, fold_aligned(text), items)
+    times_items(text, items)
+    return tuple(items)
 
 
 def is_bounce(message: MailMessage) -> bool:
@@ -2080,6 +2100,16 @@ def parse_generic(
             )
         ]
 
+    items = _items(text)
+    if len(shipments) > 1:
+        # Each package's own line may say what it holds (#50).
+        shipments = [
+            replace(shipment, items=package_items(text, shipment.tracking_number))
+            if shipment.tracking_number
+            else shipment
+            for shipment in shipments
+        ]
+
     confidence = BASE_CONFIDENCE
     check_digit = any(check_digit_ok(match.number, match.carrier) for match in numbers)
     if check_digit:
@@ -2101,6 +2131,7 @@ def parse_generic(
         merchant=_merchant(message, info, domain),
         order_numbers=order_numbers,
         shipments=shipments,
+        items=items,
         confidence=round(confidence, 2),
         language=language,
         notes=tuple(notes),

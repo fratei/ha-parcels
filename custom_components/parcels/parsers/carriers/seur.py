@@ -1,7 +1,8 @@
 """SEUR e-mails (Spain and Portugal), including Predict and Pickup points.
 
 "Tu envío … llegará hoy entre las 10:00 y las 14:00", "ha sido
-entregado", "está disponible en tu punto Pickup". Shipments are named by
+entregado", "está disponible en tu punto Pickup", "ya está disponible en
+la tienda Pickup … Tienes hasta el 17/12 para recogerlo". Shipments are named by
 an "expedición" or "localizador" code.
 """
 
@@ -29,5 +30,12 @@ SPEC: Final = CarrierSpec(
         (MailKind.READY_FOR_PICKUP, "disponible en tu punto"),
         (MailKind.READY_FOR_PICKUP, "disponivel no teu ponto"),
         (MailKind.READY_FOR_PICKUP, "disponivel no seu ponto"),
+    ),
+    # "ya está disponible en la tienda Pickup Estanco Sol", not an advert's
+    # "disponible en la tienda Pickup que elijas" (#50).
+    pickup_phrases=(
+        "disponible en la tienda pickup",
+        "disponible en tu tienda pickup",
+        "disponivel na loja pickup",
     ),
 )

@@ -145,6 +145,7 @@ from .dedup import (
     fold_known_orders,
     held_order_news,
     infer_deliveries,
+    is_hand_part,
     join_keys,
     join_typed_parcels,
     known_order,
@@ -167,11 +168,13 @@ from .dedup import (
     repair_store,
     restore_cancellations,
     restore_flag,
+    restore_hand_merge,
     revive_shell,
     split_parcel,
     unarchive_parcel,
     undo_auto_merge,
     undo_delivery,
+    undo_hand_merge,
     update_parcel,
     waiting_order_news,
 )
@@ -203,6 +206,8 @@ from .models import (
     time_to_str,
 )
 from .news import (
+    TRIGGER_DELIVERED,
+    TRIGGER_OUT_FOR_DELIVERY,
     TRIGGER_READY_FOR_PICKUP,
     News,
     asked_at,
@@ -262,6 +267,7 @@ from .recipients import (
     outcome as recipient_outcome,
 )
 from .return_window import RETURN_REMINDER, set_return_reminder
+from .riding import Rides, day_rides, shared
 from .seventeentrack import (
     PICKUP_PLACES_KEY,
     PICKUPS_READ_KEY,
@@ -867,6 +873,9 @@ class ParcelsEngine:
         self._etas: dict[str, _EtaKey] = {}
         self._eta_told: dict[str, datetime] = {}
         self._eta_timer: CALLBACK_TYPE | None = None
+        # The parcels an Undo of a merge by hand gave back without a date:
+        # their first date isn't news (#49).
+        self._undone_dateless: set[str] = set()
         # When each parcel's customs hold began asking for payment, as
         # automations last heard of it (see news.py).
         self._asked: dict[str, datetime | None] = {}
@@ -1624,11 +1633,20 @@ class ParcelsEngine:
 
     @callback
     def _fire_events(self, now: datetime) -> None:
+        """Fire the events of the parcels whose status changed, and tell the
+        triggers.
+
+        Each event says which packages the parcel rides along with today, as
+        everyone may see (see :mod:`.riding`): the "out for delivery" and
+        "delivered" triggers of an order riding along don't fire, as its
+        package's own do (#46).
+        """
         statuses: dict[str, ParcelStatus] = {}
         told: list[Parcel] = []
         news: list[News] = []
         # The parcels whose status didn't change: see _pickup_news().
         steady: set[str] = set()
+        rides: Rides | None = None
         for parcel in self.data.parcels.values():
             state = parcel.state
             previous = self._statuses.get(parcel.id)
@@ -1667,7 +1685,12 @@ class ParcelsEngine:
                 continue
             if state.status_time is not None and old:
                 continue
-            payload = event_payload(parcel)
+            if rides is None:
+                rides = day_rides(
+                    self.data, shared(self.visible_parcels()), local_date(now)
+                )
+            riding = rides.with_(parcel.id)
+            payload = {**event_payload(parcel), "rides_with": list(riding)}
             if previous is None:
                 self.hass.bus.async_fire(EVENT_PARCEL_ADDED, payload)
             else:
@@ -1682,7 +1705,12 @@ class ParcelsEngine:
                     delivered = True
                 told.append(parcel)
             news.extend(
-                status_news(parcel, delivered=delivered, workdays=self.workdays)
+                item
+                for item in status_news(
+                    parcel, delivered=delivered, workdays=self.workdays
+                )
+                if not riding
+                or item.key not in (TRIGGER_OUT_FOR_DELIVERY, TRIGGER_DELIVERED)
             )
         news.extend(self._customs_news(now))
         news = self._pickup_news(news, now, steady)
@@ -1920,9 +1948,11 @@ class ParcelsEngine:
         So are the days of a parcel out for delivery, which its own news
         tells, or waiting at a pickup point, which has no delivery day (see
         pickups.waiting); a window that changed on the day the parcel was out
-        for delivery; and a day the user set. A parcel's changes are told at
-        most once per ETA_EVENT_THROTTLE: the first at once, then the newest
-        when that time is up, from the date last told.
+        for delivery; a day the user set; and the first date of a parcel an
+        Undo of a merge by hand gave back without one, as its e-mails had
+        given the box's (#49). A parcel's changes are told at most once per
+        ETA_EVENT_THROTTLE: the first at once, then the newest when that time
+        is up, from the date last told.
         """
         etas: dict[str, _EtaKey] = {}
         wake: datetime | None = None
@@ -1932,6 +1962,10 @@ class ParcelsEngine:
             etas[parcel.id] = key
             if parcel.id not in self._etas or (told := self._etas[parcel.id]) == key:
                 continue
+            if parcel.id in self._undone_dateless:
+                self._undone_dateless.discard(parcel.id)
+                if told is None:
+                    continue
             if (
                 parcel.archived is not None
                 or state.terminal
@@ -1954,6 +1988,7 @@ class ParcelsEngine:
             async_tell(self.hass, [eta_news(parcel, payload)])
             self._eta_told[parcel.id] = now
         self._etas = etas
+        self._undone_dateless &= etas.keys()
         self._eta_told = {
             parcel_id: when
             for parcel_id, when in self._eta_told.items()
@@ -3288,6 +3323,17 @@ class ParcelsEngine:
                 )
                 if holder is not None:
                     restore_flag(holder, flag)
+            if shell.hand_merged is not None:
+                holder = self.data.parcels.get(shell.id) or next(
+                    (
+                        parcel
+                        for parcel in self.data.parcels.values()
+                        if not parcel.origins.keys().isdisjoint(shell.origins)
+                    ),
+                    None,
+                )
+                if holder is not None:
+                    restore_hand_merge(holder, shell.hand_merged)
         record.state = MessageState.APPLIED
         return touched
 
@@ -3670,7 +3716,7 @@ class ParcelsEngine:
         now = dt_util.utcnow()
         org = organizational_domain(item.sender_domain)
         edited = suggestion
-        answer, package, count = self._accepted_order_news(
+        answer, package, count, away = self._accepted_order_news(
             suggestion_result(suggestion, item.source),
             item,
             time=min(item.received or now, now),
@@ -3678,7 +3724,14 @@ class ParcelsEngine:
         )
         if answer == ORDER_NEWS_OPEN:
             # Which of the order's packages came is the user's to say (#39).
-            raise validation_error("order_news_open", count=str(count))
+            # Those put away count apart (#51).
+            if not away:
+                raise validation_error("order_news_open", count=str(count))
+            if count == 1:
+                raise validation_error("order_news_open_one_away", away=str(away))
+            raise validation_error(
+                "order_news_open_away", count=str(count), away=str(away)
+            )
         if answer == ORDER_NEWS_CLOSE and package is not None:
             # The order's one package on its way came, as the user confirmed.
             suggestion = replace(
@@ -3732,11 +3785,11 @@ class ParcelsEngine:
         *,
         time: datetime,
         label: str,
-    ) -> tuple[str, Parcel | None, int]:
+    ) -> tuple[str, Parcel | None, int, int]:
         """Return how accepting a shop's news that its order's package came,
         or went back, applies (see dedup.accepted_order_news())."""
         if result.kind is MailKind.CUSTOMER_RETURN:
-            return ORDER_NEWS_AS_READ, None, 0
+            return ORDER_NEWS_AS_READ, None, 0, 0
         for contribution in result_contributions(
             result,
             message_hash=item.message,
@@ -3748,7 +3801,7 @@ class ParcelsEngine:
             answer = accepted_order_news(self.data, contribution)
             if answer[0] != ORDER_NEWS_AS_READ:
                 return answer
-        return ORDER_NEWS_AS_READ, None, 0
+        return ORDER_NEWS_AS_READ, None, 0, 0
 
     def _accept_fill(
         self, review_id: str, item: ReviewItem, suggestion: Suggestion | None
@@ -5338,7 +5391,17 @@ class ParcelsEngine:
             raise validation_error("unknown_parcel")
         return parcel
 
-    def _run[T](self, func: Callable[..., T], *args: Any) -> T:
+    def _run[T](
+        self,
+        func: Callable[..., T],
+        *args: Any,
+        settle: Callable[[T], Iterable[str]] | None = None,
+    ) -> T:
+        """Run a change of the user's, then tell everyone of it.
+
+        ``settle`` returns the parcels whose change isn't news (see
+        :meth:`_settle`).
+        """
         holders = self._told_holders()
         try:
             result = func(self.data, *args)
@@ -5347,8 +5410,33 @@ class ParcelsEngine:
         except KeyError as err:
             raise validation_error("unknown_parcel") from err
         self._keep_told(holders, dt_util.utcnow())
+        if settle is not None:
+            self._settle(settle(result))
         self.async_changed()
         return result
+
+    def _settle(self, parcel_ids: Iterable[str]) -> None:
+        """Take what a merge by hand, or its Undo, made of parcels as told.
+
+        A merge isn't news (#49): it fires no event or trigger, sends no
+        alert, and devices get it quietly (see :meth:`placed_again`), as a
+        new release's placements are.
+        """
+        settled: list[str] = []
+        for pid in dict.fromkeys(parcel_ids):
+            if (parcel := self.data.parcels.get(pid)) is None:
+                continue
+            state = parcel.state
+            if not state.inferred:
+                self._statuses[pid] = state.status
+            self._etas[pid] = _eta_key(state.eta)
+            self._asked[pid] = asked_at(state)
+            if waiting(state):
+                self._pickups[pid] = _Pickup(point_key(state.pickup_point), told=True)
+            self._placed_again[pid] = state.news_status.value
+            settled.append(pid)
+        if self.alerts is not None and settled:
+            self.alerts.settle(settled)
 
     def add_parcel(
         self,
@@ -5477,19 +5565,66 @@ class ParcelsEngine:
             raise validation_error("merge_needs_two")
         for parcel_id in ids:
             self.parcel(parcel_id)
-        return self._run(merge_by_hand, ids[0], ids[1:], dt_util.utcnow()).id
+        return self._run(
+            merge_by_hand,
+            ids[0],
+            ids[1:],
+            dt_util.utcnow(),
+            settle=lambda parcel: (parcel.id,),
+        ).id
 
     def split(self, parcel_id: str, origin_ids: Sequence[str]) -> str:
-        """Move origins of a parcel to a new parcel; returns its ID."""
-        self.parcel(parcel_id)
+        """Move origins of a parcel to a new parcel; returns its ID.
+
+        Exactly what one merge by hand brought leaves as that merge's Undo
+        takes it out, quietly (#49 review 5).
+        """
+        parcel = self.parcel(parcel_id)
+        if (
+            is_hand_part(parcel, origin_ids)
+            and (back := self.undo_merge(parcel_id, by_hand=True, origins=origin_ids))
+            is not None
+        ):
+            return back
         return self._run(split_parcel, parcel_id, list(origin_ids), dt_util.utcnow()).id
 
-    def undo_merge(self, parcel_id: str) -> str | None:
-        """Undo an automatic merge; returns the restored parcel's ID."""
+    def undo_merge(
+        self,
+        parcel_id: str,
+        *,
+        by_hand: bool | None = None,
+        origins: Sequence[str] | None = None,
+    ) -> str | None:
+        """Undo an automatic merge, or the merges made by hand (#49).
+
+        Without ``by_hand``, the automatic merge if there's one, else those
+        made by hand. With ``origins``, only the parcels merged in that hold
+        them (#51). Returns the ID of the first parcel split off.
+        """
         parcel = self.parcel(parcel_id)
-        if parcel.auto_merged is None:
-            raise validation_error("nothing_to_undo")
-        restored = self._run(undo_auto_merge, parcel_id, dt_util.utcnow())
+        if by_hand is None:
+            by_hand = parcel.auto_merged is None
+        chosen = list(origins) if origins is not None else None
+        if by_hand:
+            if parcel.hand_merged is None:
+                raise validation_error("nothing_to_undo")
+            before = set(self.data.parcels)
+            restored = self._run(
+                undo_hand_merge,
+                parcel_id,
+                dt_util.utcnow(),
+                chosen,
+                settle=lambda _parcel: (parcel_id,),
+            )
+            self._undone_dateless.update(
+                pid
+                for pid, back in self.data.parcels.items()
+                if pid not in before and back.state.eta is None
+            )
+        else:
+            if parcel.auto_merged is None:
+                raise validation_error("nothing_to_undo")
+            restored = self._run(undo_auto_merge, parcel_id, dt_util.utcnow(), chosen)
         return restored.id if restored is not None else None
 
     def mark_delivered(self, parcel_id: str, at: datetime | None = None) -> None:
@@ -5553,6 +5688,7 @@ class ParcelsEngine:
             candidate_id,
             dt_util.utcnow(),
             item if box_question(item) else None,
+            settle=lambda parcel: (parcel.id,),
         )
         if suggestion_id in self._suggestions:
             self._suggestions.pop(suggestion_id)

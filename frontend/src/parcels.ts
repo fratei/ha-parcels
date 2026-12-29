@@ -435,6 +435,8 @@ export function boxDone(matches: readonly PossibleMatch[]): boolean {
 const OWN_HINT = new Set(["same_reference", "amazon_tracking", "same_order", "box_more"]);
 
 export interface PossibleGroup {
+  /** Tells the group from the others, for a list kept by key. */
+  key: string;
   hint: string;
   matches: PossibleMatch[];
 }
@@ -455,5 +457,5 @@ export function possibleGroups(matches: readonly PossibleMatch[]): PossibleGroup
       groups.set(key, [match]);
     }
   }
-  return [...groups.values()].map((group) => ({ hint: possibleHint(group), matches: group }));
+  return [...groups].map(([key, group]) => ({ key, hint: possibleHint(group), matches: group }));
 }
