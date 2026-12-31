@@ -44,6 +44,7 @@ export function makeParcel(overrides: Partial<Parcel> = {}): Parcel {
     inferred: false,
     inferred_reason: null,
     delivered_by_hand: false,
+    delivered_by_shop: null,
     pickup_point: null,
     pickup_code: null,
     has_code: false,

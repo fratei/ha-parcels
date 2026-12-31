@@ -508,6 +508,9 @@ export const STRINGS = {
   keepInferredFailed: "Couldn't keep the delivery: {message}",
   handDeliveredNotice: "Marked delivered by hand. Undo if it hasn't arrived.",
   undoHandDeliveredLabel: "Undo marking {title} delivered",
+  shopDeliveredNotice:
+    "{shop} said the order was delivered; the carrier hasn't. Undo if it hasn't arrived.",
+  undoShopDeliveredLabel: "Undo the delivery {shop} reported for {title}",
   notMineNotice:
     "Archived as not for this home, with a notification's Not mine button. Undo brings it back.",
   undoNotMineLabel: "Undo archiving {title} as not mine",

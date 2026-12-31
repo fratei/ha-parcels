@@ -1,12 +1,13 @@
 """E-mail parsers and the dispatcher that picks one for each e-mail.
 
 ``parse_message`` routes an e-mail by its sender: Amazon marketplaces go to
-the Amazon parser, shop.app to the Shop app parser, Leroy Merlin to its
-parser, e-mails sent through Shopify to the Shopify parser, carriers with a
-dedicated parser to that parser, and everything else to the generic parser. Shopify stores send
-from their own domains, so Shopify is recognised by its DKIM signature and
-its markers rather than by the sender. Parsers run for every sender,
-authenticated or not; the engine applies the trust rules afterwards.
+the Amazon parser, shop.app to the Shop app parser, Leroy Merlin and Zara to
+their parsers, e-mails sent through Shopify to the Shopify parser, carriers
+with a dedicated parser to that parser, and everything else to the generic
+parser. Shopify stores send from their own domains, so Shopify is
+recognised by its DKIM signature and its markers rather than by the sender.
+Parsers run for every sender, authenticated or not; the engine applies the
+trust rules afterwards.
 
 When a dedicated parser can't read an e-mail whose subject looks like
 shipping mail, whose body names an order or a parcel number in shipping
@@ -88,6 +89,7 @@ from . import (
     shopify,
     survey,
     tracking,
+    zara,
 )
 from .base import MailMessage, ParseResult, SenderVerdict
 from .carriers._common import NOTE_KINDS_DIFFER, NOTE_PAYMENT_REQUEST
@@ -125,11 +127,12 @@ PARSER_AMAZON = "amazon"
 PARSER_SHOP = "shop"
 PARSER_SHOPIFY = "shopify"
 PARSER_LEROYMERLIN = leroymerlin.PARSER
+PARSER_ZARA = zara.PARSER
 PARSER_GENERIC = "generic"
 PARSER_NONE = "none"
 # The shops' own parsers: their "return" e-mails are about customer returns.
 _MERCHANT_PARSERS = frozenset(
-    {PARSER_AMAZON, PARSER_SHOP, PARSER_SHOPIFY, PARSER_LEROYMERLIN}
+    {PARSER_AMAZON, PARSER_SHOP, PARSER_SHOPIFY, PARSER_LEROYMERLIN, PARSER_ZARA}
 )
 
 _SHOPIFY_MAILER = "mailer@shopify.com"
@@ -350,6 +353,8 @@ def _dispatch(message: MailMessage, verdict: SenderVerdict, tz: tzinfo) -> Parse
         return _dedicated(
             PARSER_LEROYMERLIN, leroymerlin.parse_leroymerlin, message, verdict, tz
         )
+    if hint == PARSER_ZARA:
+        return _dedicated(PARSER_ZARA, zara.parse_zara, message, verdict, tz)
     if hint is not None and hint in carriers.CARRIER_PARSERS:
         result = _run(hint, carriers.parse_carrier, message, verdict, tz, hint)
         return result if result is not None else _unparsed(hint, message)

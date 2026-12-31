@@ -65,6 +65,7 @@ from .dedup import (
     is_shop_sender,
     items_differ,
     manual_origin_id,
+    order_came_origins,
     order_parcels,
     ordered_at,
     origin_order_keys,
@@ -361,6 +362,19 @@ def _amazon_tracking(parcel: Parcel) -> dict[str, Any] | None:
     }
 
 
+def _shop_said_came(parcel: Parcel) -> str | None:
+    """Return the shop whose news of its order alone says the package came,
+    as Zara's "delivered" can (see dedup.order_came_origins(), #56)."""
+    told = order_came_origins(parcel)
+    if not told:
+        return None
+    return (
+        next((origin.merchant for origin in told if origin.merchant), None)
+        or parcel.state.merchant
+        or told[0].label
+    )
+
+
 def parcel_json(
     parcel: Parcel,
     viewer: Viewer,
@@ -479,6 +493,9 @@ def parcel_json(
         "inferred_reason": state.inferred_reason,
         # Marked delivered by hand, and nothing else says so: Undo is offered.
         "delivered_by_hand": bool(hand_delivery_events(parcel)),
+        # The shop whose news of its order alone says it came: Undo is
+        # offered too (#56).
+        "delivered_by_shop": _shop_said_came(parcel),
         "pickup_point": state.pickup_point,
         "pickup_code": state.pickup_code if code else None,
         "has_code": bool(state.pickup_code),
@@ -594,6 +611,7 @@ def parcel_json(
             inferred=False,
             inferred_reason=None,
             delivered_by_hand=False,
+            delivered_by_shop=None,
             origins=[],
             shipment_group=None,
             name=None,

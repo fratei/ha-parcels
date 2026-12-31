@@ -31,7 +31,9 @@ from custom_components.parcels.dedup import (
     FRAGMENT_REPAIR_KEY,
     INFERRED_REPAIR_KEY,
     KEPT_APART,
+    ORDER_NEWS_READ,
     ORDER_NEWS_REPAIR_KEY,
+    ORDER_NEWS_WAITS,
     PLACEHOLDER_REPAIR_KEY,
     REASON_AMAZON_TRACKING,
     REASON_BOX_MORE,
@@ -86,6 +88,7 @@ from custom_components.parcels.dedup import (
     undo_delivery,
     undo_hand_merge,
     update_parcel,
+    waiting_order_news,
 )
 from custom_components.parcels.export import parcel_row
 from custom_components.parcels.models import (
@@ -10963,3 +10966,404 @@ def test_a_mark_that_says_nothing_of_the_order_keeps_no_guess(mark: str) -> None
     )
     assert result.taken_apart == {first: package}
     assert [(p, {*c}) for p, c, _day in _asked(result)] == [(package, {first, second})]
+
+
+# --- A shop's "delivered" that tells the order came (#56) ---------------------
+# Zara's order and "sent" e-mails, and Paack's package that names the shop:
+# one parcel, by the shop's name (#54). Made up.
+
+ZARA = "zara.com"
+ZARA_ORDER = "50000000001"
+PAACK_NUMBER = "40000000001200100033"
+Step = tuple[datetime, Contribution | Callable[[ParcelsData, datetime], object]]
+
+
+def _dec(day: int, hour: int = 0, minute: int = 0) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=UTC)
+
+
+def _zara(
+    index: int,
+    kind: MailKind,
+    time: datetime,
+    order: str = ZARA_ORDER,
+    label: str = ZARA,
+    **kwargs: Any,
+) -> Step:
+    """Return a shop's e-mail naming only its order, read when it came."""
+    merchant = "Zara" if label == ZARA else "Moda Exemplo"
+    mail = contribution(
+        f"msg:z{index}#0",
+        kind=kind,
+        time=time,
+        orders=(order,),
+        label=label,
+        merchant=merchant,
+        **kwargs,
+    )
+    return time, mail
+
+
+def _paack_notice(
+    index: int,
+    kind: MailKind,
+    time: datetime,
+    number: str = PAACK_NUMBER,
+    merchant: str = "ZARA",
+    **kwargs: Any,
+) -> Step:
+    """Return Paack's notice about its package, which names the shop."""
+    mail = contribution(
+        f"msg:p{index}#0",
+        kind=kind,
+        time=time,
+        carrier="paack",
+        number=number,
+        merchant=merchant,
+        label="paack.co",
+        **kwargs,
+    )
+    return time, mail
+
+
+def _bought(label: str = ZARA) -> list[Step]:
+    """Return the order and its "sent", and Paack's package, out on the 30th."""
+    paack = "ZARA" if label == ZARA else "MODA EXEMPLO"
+    due = Eta(date(2026, 12, 30), date(2026, 12, 31))
+    return [
+        _zara(1, MailKind.ORDER, _dec(28, 10), label=label),
+        _paack_notice(1, MailKind.SHIPPED, _dec(29, 14), merchant=paack),
+        _zara(2, MailKind.SHIPPED, _dec(29, 18), label=label, eta=due),
+    ]
+
+
+def _out(day: int = 30, hour: int = 9) -> Step:
+    today = Eta(date(2026, 12, day), date(2026, 12, day))
+    return _paack_notice(2, MailKind.OUT_FOR_DELIVERY, _dec(day, hour), eta=today)
+
+
+def _zara_came(label: str = ZARA) -> Step:
+    """Return the shop's "your order was delivered", at 13:04 on the 30th."""
+    return _zara(9, MailKind.DELIVERED, _dec(30, 13, 4), label=label)
+
+
+def _read_at(step: Step, read: datetime) -> Step:
+    return read, step[1]
+
+
+def _play(*steps: Step) -> tuple[ParcelsData, list[Contribution], Reconciled]:
+    """Read e-mails one mail check at a time, with the user's actions.
+
+    As the engine does: a shop's news that its order came waits while #39
+    holds it, and leaves once it doesn't (see engine._release_order_news).
+    The store is saved and loaded at the end.
+    """
+    data = ParcelsData()
+    waiting: list[Contribution] = []
+    now = _dec(1)
+    for now, step in sorted(steps, key=lambda step: step[0]):
+        if isinstance(step, Contribution):
+            if held_order_news(data, step):
+                waiting.append(step)
+            else:
+                apply_contribution(data, step, now)
+        else:
+            step(data, now)
+        reconcile(data, now + _MINUTE)
+        for news in list(waiting):
+            if (answer := waiting_order_news(data, news)) != ORDER_NEWS_WAITS:
+                waiting.remove(news)
+                if answer == ORDER_NEWS_READ:
+                    apply_contribution(data, news, now)
+                    reconcile(data, now + _MINUTE)
+    stored = ParcelsData.from_dict(json.loads(json.dumps(data.as_dict())))
+    return stored, waiting, reconcile(stored, now + timedelta(hours=1))
+
+
+_MINUTE = timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(
+    "case", ["out-first", "out-read-after", "carrier-delivered-after"]
+)
+def test_zara_s_delivered_closes_its_only_package_out_that_day(case: str) -> None:
+    """Zara's "delivered" closes the order's only package, out for delivery
+    since that day, by itself (#56): also when the carrier's "out for
+    delivery" is read after it, which releases it. The carrier's own
+    "delivered" read later gives its own time."""
+    steps = [*_bought(), _out(), _zara_came()]
+    if case == "out-read-after":
+        steps[3] = _read_at(steps[3], _dec(30, 13, 20))
+    if case == "carrier-delivered-after":
+        delivered = _paack_notice(3, MailKind.DELIVERED, _dec(30, 13, 1))
+        steps.append(_read_at(delivered, _dec(30, 13, 9)))
+
+    data, waiting, again = _play(*steps)
+
+    [parcel] = data.parcels.values()
+    assert parcel.state.status is ParcelStatus.DELIVERED
+    came = _dec(30, 13, 1) if case == "carrier-delivered-after" else _dec(30, 13, 4)
+    assert parcel.state.delivered_at == came
+    assert parcel.origins["msg:z9#0"].order_came
+    assert not waiting
+    assert not again.changed
+    assert not again.suggestions
+
+
+@pytest.mark.parametrize(
+    ("case", "status"),
+    [
+        ("in-transit", ParcelStatus.IN_TRANSIT),
+        ("out-the-day-before", ParcelStatus.OUT_FOR_DELIVERY),
+        ("missed", ParcelStatus.ATTEMPTED),
+        ("two-packages", ParcelStatus.OUT_FOR_DELIVERY),
+        ("sent-twice", ParcelStatus.OUT_FOR_DELIVERY),
+        ("another-package-of-the-shop", ParcelStatus.OUT_FOR_DELIVERY),
+        ("another-shop", ParcelStatus.OUT_FOR_DELIVERY),
+    ],
+)
+def test_zara_s_delivered_waits_unless_it_s_sure(
+    case: str, status: ParcelStatus
+) -> None:
+    """In doubt it waits, as #39 has it: the package isn't out for delivery
+    that day, or was missed; the order may be in two packages; another
+    package of the shop comes that day; or the shop's "delivered" doesn't
+    tell (#56)."""
+    label = "moda-exemplo.example" if case == "another-shop" else ZARA
+    steps = [*_bought(label), _out(), _zara_came(label)]
+    if case == "in-transit":
+        steps[3] = _paack_notice(2, MailKind.IN_TRANSIT, _dec(30, 7))
+    elif case == "out-the-day-before":
+        steps[3] = _out(29)
+    elif case == "missed":
+        steps.append(_paack_notice(3, MailKind.ATTEMPTED, _dec(30, 11)))
+    elif case == "two-packages":
+        steps.append(
+            _zara(3, MailKind.SHIPPED, _dec(29, 19), number=S10, carrier="ctt")
+        )
+    elif case == "sent-twice":
+        steps.append(_zara(3, MailKind.SHIPPED, _dec(29, 19)))
+    elif case == "another-package-of-the-shop":
+        today = Eta(date(2026, 12, 30), date(2026, 12, 30))
+        other = "40000000002200100044"
+        steps.append(
+            _paack_notice(
+                3, MailKind.OUT_FOR_DELIVERY, _dec(30, 9, 30), other, eta=today
+            )
+        )
+
+    data, waiting, _again = _play(*steps)
+
+    assert len(waiting) == 1
+    assert _holder(data, "msg:p1#0").state.status is status
+    assert all("msg:z9#0" not in parcel.origins for parcel in data.parcels.values())
+
+
+def test_undo_gives_the_order_back_with_zara_s_delivered() -> None:
+    """Undo of the match takes the order out with the shop's e-mails that
+    name only it, its "delivered" too: the order came, and the package is
+    out for delivery again (#56)."""
+
+    def undo(data: ParcelsData, now: datetime) -> None:
+        undo_auto_merge(data, _holder(data, "msg:z1#0").id, now)
+
+    data, _waiting, _again = _play(
+        *_bought(), _out(), _zara_came(), (_dec(30, 14), undo)
+    )
+
+    order, package = _holder(data, "msg:z1#0"), _holder(data, "msg:p1#0")
+    assert order is not package
+    assert {*order.origins} == {"msg:z1#0", "msg:z2#0", "msg:z9#0"}
+    assert (order.state.status, order.state.delivered_at) == (
+        ParcelStatus.DELIVERED,
+        _dec(30, 13, 4),
+    )
+    assert package.state.status is ParcelStatus.OUT_FOR_DELIVERY
+
+
+def test_a_later_order_of_zara_leaves_the_match_its_delivered_closed() -> None:
+    """Another order of the shop that turns up after its "delivered" closed
+    the package doesn't take the match back (#56)."""
+    later = _zara(7, MailKind.SHIPPED, _dec(29, 17), order="50000000002")
+
+    data, waiting, again = _play(
+        *_bought(), _out(), _zara_came(), _read_at(later, _dec(30, 20))
+    )
+
+    package = _holder(data, "msg:p1#0")
+    assert {"msg:z1#0", "msg:z9#0"} <= package.origins.keys()
+    assert package.state.status is ParcelStatus.DELIVERED
+    assert _holder(data, "msg:z7#0").state.status is ParcelStatus.SHIPPED
+    assert not waiting
+    assert not again.suggestions
+
+
+def test_zara_s_delivered_read_again_keeps_what_it_decided() -> None:
+    """Read again, with the package it closed, the e-mail still closes it: it
+    was decided when it was read, and nothing since says otherwise (#56)."""
+    data, _waiting, _again = _play(*_bought(), _out(), _zara_came())
+
+    apply_contribution(data, _zara_came()[1], _dec(30, 15))
+    reconcile(data, _dec(30, 15, 1))
+
+    [parcel] = data.parcels.values()
+    assert parcel.origins["msg:z9#0"].order_came
+    assert (parcel.state.status, parcel.state.delivered_at) == (
+        ParcelStatus.DELIVERED,
+        _dec(30, 13, 4),
+    )
+
+
+_ZARA_TODAY = Eta(date(2026, 12, 30), date(2026, 12, 30))
+
+
+def _zara_tracker(kind: MailKind, time: datetime) -> Step:
+    """Return 17TRACK's news of Paack's package."""
+    news = contribution(
+        "17t:paack",
+        kind=kind,
+        time=time,
+        carrier="paack",
+        number=PAACK_NUMBER,
+        source=Source.SEVENTEENTRACK,
+        label="17track",
+    )
+    news.origin.message = None
+    return time, news
+
+
+def _zara_other_package(time: datetime) -> Step:
+    """Return another carrier's "delivered" for a package naming the shop."""
+    mail = contribution(
+        "msg:c6#0",
+        kind=MailKind.DELIVERED,
+        time=time,
+        carrier="ctt",
+        number=S10_2,
+        merchant="ZARA",
+        label="ctt.pt",
+    )
+    return time, mail
+
+
+def _zara_after(case: str) -> Step:
+    """Return later news that doesn't fit Zara's "delivered" of 13:04."""
+    if case == "ready-for-pickup-read-late":
+        ready = _paack_notice(3, MailKind.READY_FOR_PICKUP, _dec(30, 12))
+        return _read_at(ready, _dec(30, 14))
+    if case == "attempted-after-it":
+        return _paack_notice(3, MailKind.ATTEMPTED, _dec(30, 13, 20))
+    if case == "out-again-the-next-day":
+        tomorrow = Eta(date(2026, 12, 31), date(2026, 12, 31))
+        return _paack_notice(3, MailKind.OUT_FOR_DELIVERY, _dec(31, 8), eta=tomorrow)
+    if case == "carrier-s-out-50-minutes-after-it":
+        return _paack_notice(
+            3, MailKind.OUT_FOR_DELIVERY, _dec(30, 13, 54), eta=_ZARA_TODAY
+        )
+    return _read_at(_zara(3, MailKind.SHIPPED, _dec(29, 19)), _dec(30, 20))
+
+
+@pytest.mark.parametrize(
+    ("case", "status"),
+    [
+        ("ready-for-pickup-read-late", ParcelStatus.READY_FOR_PICKUP),
+        ("attempted-after-it", ParcelStatus.ATTEMPTED),
+        ("out-again-the-next-day", ParcelStatus.OUT_FOR_DELIVERY),
+        ("carrier-s-out-50-minutes-after-it", ParcelStatus.OUT_FOR_DELIVERY),
+        ("order-sent-twice-read-late", ParcelStatus.OUT_FOR_DELIVERY),
+    ],
+)
+def test_zara_s_delivered_opens_again_when_later_news_doesn_t_fit(
+    case: str, status: ParcelStatus
+) -> None:
+    """The package Zara's "delivered" closed opens again, for good, once
+    later news says it hasn't come: its own, read late or timed after it (a
+    carrier's "out for delivery" more than 30 minutes after it), or the
+    order's second "sent", read late (#56). The e-mail stays a note."""
+    data, waiting, again = _play(*_bought(), _out(), _zara_came(), _zara_after(case))
+
+    package = _holder(data, "msg:p1#0")
+    assert package.state.status is status
+    assert "msg:z9#0" in package.origins
+    assert not package.origins["msg:z9#0"].order_came
+    assert not waiting
+    assert not again.changed
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tracker-s-out-50-minutes-after-it",
+        "another-package-came-later-that-day",
+        "order-s-second-package-sent-after-it",
+    ],
+)
+def test_zara_s_delivered_holds_by_what_was_known_then(case: str) -> None:
+    """What comes after Zara's "delivered" doesn't open the package, nor
+    keep Zara's e-mail, read late, from closing it (#56): a tracker's "out
+    for delivery" within 90 minutes, as its clock may be an hour off (#53);
+    another package of the shop that came later that day; the order's second
+    package, sent the next day."""
+    steps = [*_bought(), _out()]
+    if case == "tracker-s-out-50-minutes-after-it":
+        steps += [
+            _zara_came(),
+            _zara_tracker(MailKind.OUT_FOR_DELIVERY, _dec(30, 13, 54)),
+        ]
+    elif case == "another-package-came-later-that-day":
+        steps += [
+            _zara_other_package(_dec(30, 17)),
+            _read_at(_zara_came(), _dec(30, 18)),
+        ]
+    else:
+        steps += [
+            _zara(3, MailKind.SHIPPED, _dec(31, 10)),
+            _read_at(_zara_came(), _dec(31, 12)),
+        ]
+
+    data, waiting, again = _play(*steps)
+
+    package = _holder(data, "msg:p1#0")
+    assert (package.state.status, package.state.delivered_at) == (
+        ParcelStatus.DELIVERED,
+        _dec(30, 13, 4),
+    )
+    assert package.origins["msg:z9#0"].order_came
+    assert not waiting
+    assert not again.changed
+
+
+def test_reconciling_names_the_package_it_opened_again() -> None:
+    """The package and the e-mail whose news it was go in
+    ``Reconciled.reopened``, once (#56)."""
+    data, _waiting, _again = _play(*_bought(), _out(), _zara_came())
+    package = _holder(data, "msg:p1#0")
+    attempted = _paack_notice(3, MailKind.ATTEMPTED, _dec(30, 13, 20))[1]
+    apply_contribution(data, attempted, _dec(30, 13, 21))
+
+    result = reconcile(data, _dec(30, 13, 22))
+
+    assert result.reopened == {package.id: {"msg:z9#0"}}
+    assert package.id in result.changed
+    assert not reconcile(data, _dec(30, 13, 23)).reopened
+
+
+def test_undo_says_zara_s_delivered_didn_t_come() -> None:
+    """Undo takes back a close only Zara's news made: the package is out for
+    delivery again, and Zara's "delivered", read again, waits in Needs
+    review. Once the carrier says it came, Undo is refused (#56)."""
+    data, _waiting, _again = _play(*_bought(), _out(), _zara_came())
+    package = _holder(data, "msg:p1#0")
+
+    undo_delivery(data, package.id, _dec(30, 14))
+
+    assert package.state.status is ParcelStatus.OUT_FOR_DELIVERY
+    assert package.delivery_rejected
+    assert not package.origins["msg:z9#0"].order_came
+    remove_message(data, "z9", _dec(30, 15))
+    assert held_order_news(data, _zara_came()[1])
+    carrier = _paack_notice(3, MailKind.DELIVERED, _dec(31, 11))[1]
+    apply_contribution(data, carrier, _dec(31, 11))
+    assert package.state.status is ParcelStatus.DELIVERED
+    with pytest.raises(DedupError, match="no_delivery_to_undo"):
+        undo_delivery(data, package.id, _dec(31, 12))

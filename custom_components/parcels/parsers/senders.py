@@ -135,6 +135,7 @@ KNOWN_SENDERS: dict[str, SenderInfo] = {
     ),
     # Its carriers' notices come from its own domain, under the carrier's name.
     **_entries(("leroymerlin.pt",), "Leroy Merlin", "merchant", None, "leroymerlin"),
+    **_entries(("zara.com",), "Zara", "merchant", None, "zara"),
     # Platforms
     **_entries(("shop.app",), "Shop", "platform", None, "shop"),
     **_entries(("shopify.com",), "Shopify", "platform", None, "shopify"),
@@ -336,6 +337,16 @@ def ships_with_many(domain: str) -> bool:
 
 # Shops that send their carriers' notices from their own domain.
 _RELAYING_PARSERS = frozenset({"leroymerlin"})
+# Shops whose "delivered" for an order tells that it came, minutes after the
+# doorbell rang.
+_ORDER_CAME_PARSERS = frozenset({"zara"})
+
+
+def tells_order_came(domain: str) -> bool:
+    """Return True for a shop whose "delivered" may close its order's only
+    package on the day that package is out for delivery (see
+    dedup.order_came_now())."""
+    return (info := lookup(domain)) is not None and info.parser in _ORDER_CAME_PARSERS
 
 
 def relays_carrier_mail(domain: str) -> bool:

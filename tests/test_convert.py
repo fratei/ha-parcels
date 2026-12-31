@@ -43,6 +43,7 @@ from custom_components.parcels.parsers.base import (
     ParsedShipment,
     ParseResult,
 )
+from custom_components.parcels.parsers.zara import NOTE_ALL_READ
 
 from .factories import T0, contribution
 
@@ -854,6 +855,12 @@ SHIPPED_GAPS = {"eta", "items", "tracking_number", "carrier"}
         ),
         (_parsed(MailKind.DELIVERED, tracking_number=NUMBER), False, set()),
         (_parsed(MailKind.CODE, tracking_number=NUMBER), False, set()),
+        # All its e-mail gives, as Zara's: the AI could only ask again (#56).
+        (
+            _result(MailKind.SHIPPED, order_numbers=("1001",), notes=(NOTE_ALL_READ,)),
+            False,
+            set(),
+        ),
         (
             _result(
                 MailKind.SHIPPED,
@@ -872,6 +879,7 @@ SHIPPED_GAPS = {"eta", "items", "tracking_number", "carrier"}
         "carrier_gap",
         "delivered",
         "code",
+        "all_read",
         "two",
     ],
 )

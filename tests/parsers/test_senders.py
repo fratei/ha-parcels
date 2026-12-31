@@ -23,6 +23,7 @@ PARSER_HINTS = {
     "shop",
     "shopify",
     "leroymerlin",
+    "zara",
     "ctt",
     "ctt_expresso",
     "dpd",

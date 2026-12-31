@@ -758,6 +758,11 @@ class Origin:
     # Only its order put it in this package of the order: reconciling may
     # move it to another (see dedup._place_order_mail).
     by_order: bool = False
+    # A shop's news that its order came, which closes the order's only
+    # package: decided when the e-mail was read (see dedup.order_came_now()),
+    # and taken back for good once later news doesn't fit it (see
+    # dedup._take_back_order_came()) or the user says it didn't come.
+    order_came: bool = False
     # The shop's order page, from an e-mail that said the order shipped
     # without a tracking number; kept only while the parcel awaits one (see
     # reminders.py).
@@ -809,6 +814,7 @@ class Origin:
                 },
                 "by_reference": self.by_reference,
                 "by_order": self.by_order,
+                "order_came": self.order_came,
                 "order_link": self.order_link,
                 "return_by": self.return_by.isoformat() if self.return_by else None,
                 "return_days": self.return_days,
@@ -849,6 +855,7 @@ class Origin:
             typed_status=_typed_status(data.get("typed_status")),
             by_reference=bool(data.get("by_reference", False)),
             by_order=bool(data.get("by_order", False)),
+            order_came=bool(data.get("order_came", False)),
             order_link=link
             if isinstance(link := data.get("order_link"), str) and link
             else None,
@@ -2223,7 +2230,8 @@ def order_news_held(parcel: Parcel) -> frozenset[str]:
     tracked package's status: its carrier tells, and a shop may send it
     while the order's other packages are still on their way. It stays on
     the package, changing nothing. An order number that is the package's
-    tracking number names it.
+    tracking number names it, and so does news that closed the order's only
+    package when it was read, while it holds (``Origin.order_came``, #56).
     """
     numbers = {
         plain_number(origin.tracking_number)
@@ -2239,6 +2247,7 @@ def order_news_held(parcel: Parcel) -> frozenset[str]:
         and event.origin is not None
         and (origin := parcel.origins.get(event.origin)) is not None
         and order_news(origin)
+        and not origin.order_came
         and numbers.isdisjoint(plain_number(order) for order in origin.order_numbers)
     )
 

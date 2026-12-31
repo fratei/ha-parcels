@@ -273,6 +273,12 @@ export interface Parcel {
    * shop, 17TRACK or the Parcel app reports the delivery.
    */
   delivered_by_hand: boolean;
+  /**
+   * The shop whose news of its order alone says the package came, as
+   * Zara's "delivered" can: Undo says it hasn't. Null once its carrier, a
+   * mark by hand or an inference says so too, or when it isn't delivered.
+   */
+  delivered_by_shop: string | null;
   pickup_point: string | null;
   /**
    * The PIN or pickup code. The list has it while the parcel is on its way;

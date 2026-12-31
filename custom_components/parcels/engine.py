@@ -157,6 +157,7 @@ from .dedup import (
     message_outputs,
     message_shells,
     number_key_text,
+    order_came_origins,
     parcel_numbers,
     parcel_reference_keys,
     reconcile,
@@ -1487,6 +1488,10 @@ class ParcelsEngine:
 
         Neither is taking such a guess back: what left a parcel automations
         were told of isn't a new parcel, and gets its own status quietly.
+
+        A package a shop's news closed that later news opened again wasn't
+        delivered: the status it goes back to is news, however old, and so
+        is its delivery when it comes (#56).
         """
         for parcel_id, left_id in result.taken_apart.items():
             if (
@@ -1495,6 +1500,9 @@ class ParcelsEngine:
                 and left_id in self._statuses
             ):
                 self._statuses[parcel_id] = parcel.state.news_status
+        for parcel_id, origins in result.reopened.items():
+            self._taken_back.add(parcel_id)
+            self._forget_told(origins)
         for order_id, package_id in result.joined.items():
             if (
                 package_id in self.data.parcels
@@ -2138,6 +2146,15 @@ class ParcelsEngine:
                 for key, (when, parcel_id) in told.items()
             }
         self._told = told
+
+    def _forget_told(self, origin_ids: Iterable[str]) -> None:
+        """Forget the deliveries a shop's news of its order told, once taken
+        back: when the package comes, its delivery is news (#56)."""
+        gone = {f"origin:{origin_id}" for origin_id in origin_ids}
+        if gone & self._told.keys():
+            self._save_told(
+                {key: value for key, value in self._told.items() if key not in gone}
+            )
 
     @callback
     def _load_told(self, now: datetime) -> None:
@@ -5663,18 +5680,23 @@ class ParcelsEngine:
         self._run(mark_delivered, parcel_id, dt_util.utcnow(), at)
 
     def undo_delivery(self, parcel_id: str) -> None:
-        """Take back a delivery marked by hand, kept, or inferred.
+        """Take back a delivery marked by hand, kept, inferred, or told only
+        by a shop's news of its order.
 
-        An inferred one isn't inferred again. Automations told of the
-        delivery hear of the status it goes back to, however old its news.
+        An inferred one isn't inferred again, and the shop's news doesn't
+        close the package again. Automations told of the delivery hear of
+        the status it goes back to, however old its news, and of the
+        package's delivery when it comes (#56).
         """
-        self.parcel(parcel_id)
+        parcel = self.parcel(parcel_id)
+        shop_said = [origin.id for origin in order_came_origins(parcel)]
         self._taken_back.add(parcel_id)
         try:
             self._run(undo_delivery, parcel_id, dt_util.utcnow())
         except Exception:
             self._taken_back.discard(parcel_id)
             raise
+        self._forget_told(shop_said)
 
     # -- Merge suggestions ------------------------------------------------
 

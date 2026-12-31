@@ -156,6 +156,7 @@ from .models import (
     new_id,
     one_day,
     order_key,
+    order_news,
     order_news_held,
     order_shape,
     plain_number,
@@ -180,6 +181,7 @@ from .parsers.senders import (
     organizational_domain,
     relays_carrier_mail,
     ships_with_many,
+    tells_order_came,
 )
 from .parsers.tracking import (
     CARRIER_PATTERNS,
@@ -1365,9 +1367,10 @@ def waiting_order_news(data: ParcelsData, contribution: Contribution) -> str:
 
     It waits (``ORDER_NEWS_WAITS``) while one of them is on its way and none
     closed. Once one closed, it's read as it would be then
-    (``ORDER_NEWS_READ``): a note on the package that came. When the order
-    has none on its way any more, deleted, put away or not this home's, it
-    goes (``ORDER_NEWS_GONE``).
+    (``ORDER_NEWS_READ``): a note on the package that came. So it is once it
+    closes the order's only package (see :func:`order_came_now`, #56). When
+    the order has none on its way any more, deleted, put away or not this
+    home's, it goes (``ORDER_NEWS_GONE``).
     """
     origin = replace(contribution.origin, confirmed=False)
     _normalise(origin)
@@ -1379,7 +1382,11 @@ def waiting_order_news(data: ParcelsData, contribution: Contribution) -> str:
     ):
         return ORDER_NEWS_READ
     tracked, named = _tracked_order_packages(data, origin, events)
-    if named is not None or _closed_packages(tracked):
+    if (
+        named is not None
+        or _closed_packages(tracked)
+        or order_came_now(data, origin, events)
+    ):
         return ORDER_NEWS_READ
     if any(parcel.archived is None and not parcel.not_mine for parcel in tracked):
         return ORDER_NEWS_WAITS
@@ -1390,7 +1397,8 @@ def held_order_news(data: ParcelsData, contribution: Contribution) -> bool:
     """Return whether an e-mail's news that its order's package came, or
     went back, waits for the user: it names no package, and the order has
     packages with tracking numbers, none of them closed (see
-    :func:`_closing_note`, #39). An order number that is a package's
+    :func:`_closing_note`, #39), unless it closes the order's only package
+    (see :func:`order_came_now`, #56). An order number that is a package's
     tracking number names it."""
     origin = replace(contribution.origin)
     _normalise(origin)
@@ -1401,6 +1409,186 @@ def held_order_news(data: ParcelsData, contribution: Contribution) -> bool:
         _order_closing(origin, events)
         and not _number_targets(data, replace(contribution, origin=origin))
         and _closing_note(data, origin, events)[0]
+        and not order_came_now(data, origin, events)
+    )
+
+
+def order_came_now(
+    data: ParcelsData, origin: Origin, events: Sequence[ParcelEvent]
+) -> bool:
+    """Return whether a shop's news that its order came closes the order's
+    only package now (#56).
+
+    Only the parsers' reading of a shop whose "delivered" tells it (see
+    senders.tells_order_came()), naming no package: the order has one
+    package with a tracking number, not put away, not marked Not mine and
+    not one the user said hadn't come (``delivery_rejected``), and nothing
+    else of it open; that package went out for delivery on the news' day,
+    before it, and none of its own news since says that it hasn't come (see
+    :func:`_says_not_come`); and the order wasn't split, as far as Parcels
+    knew then (see :func:`_order_may_be_split`). Otherwise the news waits,
+    as #39 has it. It's decided when the e-mail is read
+    (``Origin.order_came``), and holds while what Parcels learns later
+    still fits it (see :func:`_take_back_order_came`): read again with the
+    package it closed, it would no longer hold.
+    """
+    events = list(events)
+    if (
+        origin.source is not Source.PARSER
+        or origin.confirmed
+        or not tells_order_came(origin.label)
+        or not _order_closing(origin, events)
+        or any(event.status is not ParcelStatus.DELIVERED for event in events)
+    ):
+        return False
+    tracked, named = _tracked_order_packages(data, origin, events)
+    if named is not None or len(tracked) != 1:
+        return False
+    [package] = tracked
+    if package.archived is not None or package.not_mine or package.delivery_rejected:
+        return False
+    if any(
+        other.id != package.id and not other.state.terminal
+        for other in _order_candidates(data, origin, events).values()
+    ):
+        return False
+    state = package.state
+    out = state.status_time
+    if (
+        state.status is not ParcelStatus.OUT_FOR_DELIVERY
+        or out is None
+        or state.status_undated
+        or any(
+            event.time < out or local_date(event.time) != local_date(out)
+            for event in events
+        )
+        or any(_says_not_come(package, event.time) for event in events)
+    ):
+        return False
+    return not _order_may_be_split(data, origin, package)
+
+
+# News of a package that a clock a little off could time after its
+# delivery: a carrier's e-mail by up to 30 minutes, a tracker's by up to
+# 90, as 17TRACK dates some carriers' news in the wrong time zone (#53).
+# The rest says that it hasn't come however soon after it.
+_BEFORE_COMING = frozenset(
+    {
+        ParcelStatus.ORDERED,
+        ParcelStatus.SHIPPED,
+        ParcelStatus.IN_TRANSIT,
+        ParcelStatus.OUT_FOR_DELIVERY,
+    }
+)
+_CLOCK_MARGIN = timedelta(minutes=30)
+_TRACKER_MARGIN = timedelta(minutes=90)
+_TRACKERS = frozenset({Source.SEVENTEENTRACK, Source.PARCELAPP})
+
+
+def _margin(event: ParcelEvent) -> timedelta:
+    """Return how long after a delivery a package's news may be timed and
+    still be from before it (see :func:`_says_not_come`)."""
+    if event.status not in _BEFORE_COMING:
+        return timedelta()
+    return _TRACKER_MARGIN if event.source in _TRACKERS else _CLOCK_MARGIN
+
+
+def _says_not_come(package: Parcel, when: datetime) -> bool:
+    """Return whether a package's own news timed after ``when``, past its
+    clock's margin (see :func:`_margin`), says that it hasn't come: anything
+    but its delivery. Inferred and undated news doesn't count, nor does a
+    shop's news naming only its order, which isn't the package's."""
+    return any(
+        event.status not in (None, ParcelStatus.DELIVERED)
+        and not event.inferred
+        and not event.undated
+        and event.time > when + _margin(event)
+        and (
+            event.origin is None
+            or (origin := package.origins.get(event.origin)) is None
+            or not order_news(origin)
+        )
+        for event in package.events
+    )
+
+
+def _order_came_stands(data: ParcelsData, parcel: Parcel, origin: Origin) -> bool:
+    """Return whether what Parcels knows now still fits a shop's news that
+    closed its package (see :func:`order_came_now`), leaving such news out:
+    the package came anyway, by its carrier's news or the user's mark, or
+    the news would close it now too."""
+    rest = _side(
+        parcel, {key for key, other in parcel.origins.items() if not other.order_came}
+    )
+    if rest.state.status is ParcelStatus.DELIVERED:
+        return True
+    events = [event for event in parcel.events if event.origin == origin.id]
+    return order_came_now(
+        replace(data, parcels={**data.parcels, parcel.id: rest}), origin, events
+    )
+
+
+def _take_back_order_came(
+    data: ParcelsData, pool: list[Parcel], now: datetime, result: Reconciled
+) -> None:
+    """Open again a package a shop's news closed once what Parcels learns
+    later doesn't fit it (see :func:`_order_came_stands`, #56): its own news
+    says it hasn't come, or the order may have come in several packages.
+    For good: the news is then a note of the order's, as #39 has it, and
+    never closes the package again. Each package goes in
+    :attr:`Reconciled.reopened`, with that news."""
+    for parcel in pool:
+        if (
+            parcel.archived is not None
+            or parcel.not_mine
+            or not parcel.state.tracking_number
+        ):
+            continue
+        for origin in parcel.origins.values():
+            if origin.order_came and not _order_came_stands(data, parcel, origin):
+                origin.order_came = False
+                parcel.touch(now)
+                result.changed.add(parcel.id)
+                result.reopened.setdefault(parcel.id, set()).add(origin.id)
+
+
+def _order_may_be_split(data: ParcelsData, origin: Origin, package: Parcel) -> bool:
+    """Return whether an order may have come in several packages, as far as
+    Parcels knew when its shop said it came: the shop had said it shipped in
+    more than one e-mail, or another package naming the shop had come, or
+    was out for delivery, by then on that day (#56). A second package sent
+    after the news, or another order's package that comes later that day,
+    isn't one."""
+    keys = origin_order_keys(origin)
+    told = {
+        other.message
+        for parcel in data.parcels.values()
+        for event in parcel.events
+        if event.status is ParcelStatus.SHIPPED
+        and event.origin is not None
+        and (other := parcel.origins.get(event.origin)) is not None
+        and other.message is not None
+        and other.label == origin.label
+        and other.time <= origin.time
+        and keys & origin_order_keys(other)
+    }
+    if len(told) > 1:
+        return True
+    day = local_date(origin.time)
+    shop = _shop_keys(package) | _names_of_shop(origin.merchant, origin.seller)
+    return any(
+        other.id != package.id
+        and not other.not_mine
+        and other.state.tracking_number
+        and _delivery_day(other) == day
+        and any(
+            event.status in (ParcelStatus.OUT_FOR_DELIVERY, ParcelStatus.DELIVERED)
+            and not event.inferred
+            and (event.undated or event.time <= origin.time)
+            for event in other.events
+        )
+        and _shop_keys(other) & shop
+        for other in data.parcels.values()
     )
 
 
@@ -3040,6 +3228,12 @@ def apply_contribution(
     _name_shop_elsewhere(data, origin, now)
     if origin.confirmed:
         _accept_order_news(data, contribution)
+    elif _order_closing(origin, contribution.events) and not _number_targets(
+        data, contribution
+    ):
+        # Decided when it's read: read again, the e-mail keeps what was
+        # decided (see below), which only reconciling takes back.
+        origin.order_came = order_came_now(data, origin, contribution.events)
     events = contribution.events
     for event in events:
         event.origin = origin.id
@@ -3255,6 +3449,7 @@ def apply_contribution(
         origin.owners = tuple(sorted(set(existing.owners) | set(origin.owners)))
         origin.confirmed = origin.confirmed or existing.confirmed
         marked = marked or existing.by_reference
+        origin.order_came = existing.order_came and not origin.confirmed
     origin.by_reference = marked
     # A delivery naming only its order, guessed onto the shop's only parcel
     # due then, is weighed again like one its order placed, once the order's
@@ -3872,9 +4067,12 @@ def undo_auto_merge(
     returned; with ``origins``, only the groups that hold them leave, and
     the others stay to check (#51). With ``box_stays``, as when Parcels takes
     its own guess apart, the carrier's package keeps the parcel (see
-    :func:`_leaving`). When nothing would be left behind, only the flag is
-    cleared and None is returned. The parcels are then kept apart, so they
-    aren't merged again.
+    :func:`_leaving`). A guess that put a shop's order in a package by the
+    shop's name gives the order back with the shop's later e-mails that name
+    only it (see :func:`_later_order_mail`), its "delivered" too, as when
+    Parcels takes such a guess back (#56). When nothing would be left
+    behind, only the flag is cleared and None is returned. The parcels are
+    then kept apart, so they aren't merged again.
     """
     parcel = data.parcels[parcel_id]
     flag = parcel.auto_merged
@@ -3887,6 +4085,14 @@ def undo_auto_merge(
     parcel.touch(now)
     if box_stays and len(parts) == 1 and origins is None:
         parts = [_leaving(parcel, parts[0])]
+    if flag.reason in _SHOP_GUESSES and len(parts) == 1 and origins is None:
+        [part] = parts
+        moved = _side(parcel, part)
+        stays = _side(parcel, parcel.origins.keys() - part)
+        if moved.state.tracking_number:
+            parts = [part - _later_order_mail(stays, moved)]
+        else:
+            parts = [part | _later_order_mail(moved, stays)]
     first = _undo_split(data, parcel, parts, now)
     if origins is not None:
         _shrink_flag(parcel, flag)
@@ -5246,6 +5452,11 @@ class Reconciled:
     # and the parcel it left (see :func:`_contest_shop_guesses`): a parcel
     # automations were told of, so it isn't a new one (#54).
     taken_apart: dict[str, str] = field(default_factory=dict)
+    # The packages a shop's news closed that later news opened again, with
+    # the origins of that news (see :func:`_take_back_order_came`): the
+    # status they go back to is news, and so is their delivery when it
+    # comes (#56).
+    reopened: dict[str, set[str]] = field(default_factory=dict)
 
 
 def _news_times(parcel: Parcel) -> list[datetime]:
@@ -7996,9 +8207,10 @@ def _contest_shop_guesses(
     aren't kept apart, so the rules after this one ask which order the
     package holds. Not Amazon's. The guess stays when something confirms
     it: the package's own e-mails name the order, the shop's own news says
-    the order came together with the package, the user said the parcel came
-    since the guess (see :func:`_said_came_since`), or kept the other orders
-    apart from it, as **Done** does. Each order taken back goes in
+    the order came together with the package, or closed it when it came
+    (see :func:`order_came_now`, #56), the user said the parcel came since
+    the guess (see :func:`_said_came_since`), or kept the other orders apart
+    from it, as **Done** does. Each order taken back goes in
     :attr:`Reconciled.taken_apart`, with the parcel it left.
 
     The other order is one both rules that could join the order again would
@@ -8014,6 +8226,7 @@ def _contest_shop_guesses(
             or parcel.archived is not None
             or "amazon" in _shop_keys(parcel)
             or _said_came_since(parcel, flag.at)
+            or any(origin.order_came for origin in parcel.origins.values())
         ):
             continue
         parts = _undo_parts(flag, parcel)
@@ -9945,7 +10158,9 @@ def reconcile(
     news on a package it isn't about, by later e-mails or by an earlier
     release's rules, are taken back first (see :func:`_unguess_order_news`),
     and so is a guess of a shop's order once another of its orders could be
-    in the package (see :func:`_contest_shop_guesses`).
+    in the package (see :func:`_contest_shop_guesses`). A package a shop's
+    news that its order came closed opens again once later news doesn't fit
+    it (see :func:`_take_back_order_came`).
     """
     result = Reconciled()
     prune_kept_apart(data)
@@ -9979,6 +10194,7 @@ def reconcile(
     handled = _link_amazon_shipments(
         data, _reconcile_pool(data, start), apart, now, result, undone=undone
     )
+    _take_back_order_came(data, _reconcile_pool(data, start), now, result)
     _contest_shop_guesses(data, _reconcile_pool(data, start), apart, now, result)
     _pair_by_day(
         data,
@@ -10326,16 +10542,37 @@ def hand_delivery_events(parcel: Parcel) -> list[ParcelEvent]:
     return own
 
 
+def order_came_origins(parcel: Parcel) -> list[Origin]:
+    """Return the shop's news of its order that alone makes a package with a
+    tracking number delivered (see :func:`order_came_now`, #56): none when
+    it isn't delivered, or its carrier, the user or an inference says so
+    too."""
+    state = parcel.state
+    told = [origin for origin in parcel.origins.values() if origin.order_came]
+    if (
+        not told
+        or not state.tracking_number
+        or state.status is not ParcelStatus.DELIVERED
+        or state.inferred
+    ):
+        return []
+    rest = _side(parcel, parcel.origins.keys() - {origin.id for origin in told})
+    return [] if rest.state.status is ParcelStatus.DELIVERED else told
+
+
 def undo_delivery(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel:
-    """Take back a delivery the user marked or kept, or one Parcels inferred.
+    """Take back a delivery the user marked or kept, one only a shop's news
+    of its order told (see :func:`order_came_origins`), or one Parcels
+    inferred.
 
     Taking back the user's own brings back the news before it, which can be
     a delivery Parcels inferred: nothing stops a delivery from being marked,
     inferred or reported again. An inferred one taken back isn't inferred
-    again. A delivery that was reported can't be taken back. When the
-    user's mark was all that was left of the parcel, e.g. after its e-mails
-    were removed, the parcel goes with it, as a parcel left without origins
-    always does.
+    again, and a package the shop's news closed isn't closed by such news
+    again (#56). A delivery that was reported otherwise can't be taken
+    back. When the user's mark was all that was left of the parcel, e.g.
+    after its e-mails were removed, the parcel goes with it, as a parcel
+    left without origins always does.
     """
     parcel = data.parcels[parcel_id]
     if own := hand_delivery_events(parcel):
@@ -10350,6 +10587,11 @@ def undo_delivery(data: ParcelsData, parcel_id: str, now: datetime) -> Parcel:
             and not any(event.origin == edits for event in parcel.events)
         ):
             remove_origins(data, parcel, {edits}, now)
+    elif told := order_came_origins(parcel):
+        # Before inferred news, which didn't close it: the shop's news did.
+        for origin in told:
+            origin.order_came = False
+        parcel.delivery_rejected = True
     elif any(event.inferred for event in parcel.events):
         parcel.events = [event for event in parcel.events if not event.inferred]
         parcel.delivery_rejected = True

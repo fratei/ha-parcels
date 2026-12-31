@@ -282,6 +282,58 @@ describe("a delivery marked by hand", () => {
   });
 });
 
+describe("a delivery only the shop's news of its order told", () => {
+  const TOLD = makeParcel({
+    id: "p1",
+    merchant: "Example Shop",
+    carrier: "paack",
+    tracking_number: "40000000001200100033",
+    status: "delivered",
+    delivered_at: "2030-03-04T13:04:00+00:00",
+    delivered_by_shop: "Zara",
+  });
+
+  test("names the shop, and Undo says it hasn't come", async () => {
+    const host = dialog(TOLD);
+    const html = renderText(host._renderView(TOLD));
+    assert.match(
+      html,
+      /Zara said the order was delivered; the carrier hasn't\. Undo if it hasn't arrived\./,
+    );
+    assert.match(
+      html,
+      /<button type="button" class="btn" data-undo-shop-delivered aria-label="Undo the delivery Zara reported for Example Shop" aria-disabled="false"> Undo <\/button>/,
+    );
+    assert.doesNotMatch(html, /Marked delivered by hand/);
+    const calls: unknown[][] = [];
+    host.hass = {
+      callService: async (...args: unknown[]) => {
+        calls.push(args);
+      },
+    };
+    host._open = true;
+    const undo = listener(host._renderView(TOLD), "data-undo-shop-delivered");
+    assert.equal(undo, host._undoDelivery);
+    (undo as () => void).call(host);
+    await Promise.resolve();
+    assert.deepEqual(calls, [
+      ["parcels", "undo_delivery", { parcel_id: "p1" }, undefined, false],
+    ]);
+  });
+
+  test("isn't offered once something else says it came, nor on someone's private parcel", () => {
+    for (const parcel of [
+      { ...TOLD, delivered_by_shop: null },
+      { ...TOLD, restricted: true },
+    ]) {
+      assert.doesNotMatch(
+        renderText(dialog(parcel)._renderView(parcel)),
+        /data-shop-delivered|said the order was delivered/,
+      );
+    }
+  });
+});
+
 describe("an automatic merge", () => {
   const merged = makeParcel({
     id: "p2",

@@ -1079,6 +1079,9 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         : nothing}
       ${!restricted && parcel.inferred ? this._renderInferredNotice(parcel) : nothing}
       ${!restricted && parcel.delivered_by_hand ? this._renderHandNotice(parcel) : nothing}
+      ${!restricted && parcel.delivered_by_shop
+        ? this._renderShopNotice(parcel, parcel.delivered_by_shop)
+        : nothing}
       ${!restricted && parcel.not_mine ? this._renderNotMineNotice(parcel) : nothing}
       ${!restricted && parcel.awaiting_number ? this._renderAwaitingNotice(parcel) : nothing}
       ${!restricted && parcel.attention.length ? this._renderAttentionNotice(parcel) : nothing}
@@ -1597,6 +1600,25 @@ export class ParcelsDetailsDialog extends ParcelsDialogBase {
         class="btn"
         data-undo-delivered
         aria-label=${fmt(STRINGS.undoHandDeliveredLabel, { title: parcelTitle(parcel) })}
+        aria-disabled=${this._busy ? "true" : "false"}
+        @click=${this._undoDelivery}
+      >
+        ${STRINGS.undo}
+      </button>
+    </div>`;
+  }
+
+  /** Only the shop's news of its order says it came: Undo says it hasn't. */
+  private _renderShopNotice(parcel: Parcel, shop: string): TemplateResult {
+    const title = parcelTitle(parcel);
+    return html`<div class="alert" data-shop-delivered>
+      <ha-icon icon="mdi:package-variant-closed-check" aria-hidden="true"></ha-icon>
+      <span class="grow">${fmt(STRINGS.shopDeliveredNotice, { shop })}</span>
+      <button
+        type="button"
+        class="btn"
+        data-undo-shop-delivered
+        aria-label=${fmt(STRINGS.undoShopDeliveredLabel, { shop, title })}
         aria-disabled=${this._busy ? "true" : "false"}
         @click=${this._undoDelivery}
       >

@@ -1,0 +1,44 @@
+Return-Path: <bounce-3c1f0a52@zara.com>
+Authentication-Results: mx.google.com;
+       dkim=pass header.i=@zara.com header.s=sel1 header.b=4a6c2e1f;
+       spf=pass (google.com: domain of bounce-3c1f0a52@zara.com
+ designates 192.0.2.120 as permitted sender) smtp.mailfrom=bounce-3c1f0a52@zara.com;
+       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=zara.com
+From: ZARA <noreply@zara.com>
+To: Alex Doe <alex@example.com>
+Subject: Obrigado pela sua compra
+Date: Sun, 27 Dec 2026 05:47:00 +0000
+Message-ID: <20261227054700.za01@mail.example.com>
+MIME-Version: 1.0
+Content-Language: pt-PT
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Obrigado pela sua compra
+Encomenda N.º 50000000001
+COMPRADO
+ENVIADO
+ENTREGUE
+Enviar-lhe-emos um novo email quando estiver a caminho.
+Receberá o seu envio:
+quarta-feira 30 de dezembro - segunda-feira 4 de janeiro
+Seguimento da encomenda
+Envio normal ao domicílio
+Rua do Exemplo, 1 , 1000-001 , Exemplo , LISBOA , Portugal
+2 artigos
+S
+29,95 EUR
+M
+39,95 EUR
+Forma de pagamento
+Cartão
+Total 69,90 EUR
+Resumo da sua encomenda
+2 artigos 69,90 EUR
+Gastos de envio 0,00 EUR
+Total 69,90 EUR
+*Taxas incluídas
+Ajuda
+Condições de compra
+Política de privacidade
+Descarregue a nossa app

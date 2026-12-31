@@ -21,6 +21,7 @@ from .parsers.base import Eta, Link, ParsedShipment, ParseResult
 from .parsers.order_link import order_page_link
 from .parsers.senders import is_shop_domain
 from .parsers.tracking import normalize_tracking_number
+from .parsers.zara import NOTE_ALL_READ
 
 _NOT_PARCEL = (MailKind.NOT_PARCEL, MailKind.UNKNOWN)
 # The parser results whose gaps the local AI may fill in.
@@ -348,9 +349,11 @@ def fill_gaps(
     Only for an open parcel with one shipment in the e-mail, and only what
     neither the parser's result nor the parcel has: the delivery date, the
     items (not from a carrier's own e-mail, which rarely lists them) and,
-    once the parcel is shipped, the tracking number and the carrier.
+    once the parcel is shipped, the tracking number and the carrier. Nothing
+    for a reading that holds all its e-mail gives (``NOTE_ALL_READ``), as
+    Zara's: the AI could only ask again what the e-mail never says.
     """
-    if state.terminal or len(result.shipments) > 1:
+    if state.terminal or len(result.shipments) > 1 or NOTE_ALL_READ in result.notes:
         return set()
     shipment = result.shipments[0] if result.shipments else ParsedShipment()
     kind = _shipment_kind(shipment, result)

@@ -441,7 +441,7 @@
       "message": "This suggestion isn't in the list anymore."
     },
     "no_delivery_to_undo": {
-      "message": "This parcel has no delivery to undo. Only a delivery marked by hand or one Parcels inferred can be taken back, not one a carrier, a shop, 17TRACK or the Parcel app reported."
+      "message": "This parcel has no delivery to undo. Only a delivery marked by hand, one Parcels inferred or one only a shop's news of its order reported can be taken back, not another one that a carrier, a shop, 17TRACK or the Parcel app reported."
     },
     "mailbox_auth_failed": {
       "message": "Sign in to {address} again."
@@ -631,7 +631,7 @@
     },
     "undo_delivery": {
       "name": "Undo delivery",
-      "description": "Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. A delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back.",
+      "description": "Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. Or takes back a delivery that only a shop's news of its order reported, as Zara's \"delivered\" can, and the shop's news doesn't close the package again. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. Any other delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back.",
       "fields": {
         "parcel_id": {
           "name": "Parcel ID",

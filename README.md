@@ -36,9 +36,9 @@ api.parcel.app, which Parcels contacts itself with your API key.
 - **Mailboxes**: personal Microsoft accounts (Outlook.com, Hotmail, Live) and
   Gmail, signed in from Home Assistant with OAuth. Add as many as you like.
 - **Senders it understands**: Amazon (amazon.es, .com, .co.uk, .de, .fr, .it
-  and .nl), Shopify stores, Shop, Leroy Merlin Portugal, and the carriers CTT
-  and CTT Expresso, DPD, GLS, SEUR, UPS, FedEx, DHL, Correos Express, MRW,
-  Nacex, Paack, and InPost and Vinted Go. In other e-mails a generic detector
+  and .nl), Shopify stores, Shop, Leroy Merlin Portugal, Zara, and the
+  carriers CTT and CTT Expresso, DPD, GLS, SEUR, UPS, FedEx, DHL, Correos
+  Express, MRW, Nacex, Paack, and InPost and Vinted Go. In other e-mails a generic detector
   finds tracking numbers, and checks the check digit of UPS (`1Z…`) and
   postal (`AB123456785PT`) numbers. Numbers in tracking links count too,
   also when a click tracker or Outlook's Safe Links wraps the link, up to two
@@ -486,8 +486,11 @@ api.parcel.app, which Parcels contacts itself with your API key.
   be in the package turns up later, as when its e-mail is read late, Parcels
   takes such a guess back and asks: the package keeps its place, and the order
   gets its own status back, quietly. The guess stays when the shop says the
-  order came with the package, when you marked the parcel delivered since
-  it was matched, or when you keep the other order apart from it.
+  order came with the package, or closed the package, as Zara's "delivered"
+  can (see **Zara** below), when you marked the parcel delivered since it was
+  matched, or when you keep the other order apart from it. **Undo** of such a
+  guess gives the order back with the shop's later e-mails that name only
+  it, its "delivered" too.
   Joined in the mail check that brought the package, the package isn't told as
   a new parcel: automations hear of the order's new status. Until an e-mail
   names the carrier, or the tracking number's format gives it away, the parcel
@@ -538,6 +541,36 @@ api.parcel.app, which Parcels contacts itself with your API key.
   such as "A encomenda … foi expedida do nosso armazém": an e-mail from
   there counts as a newsletter, and is ignored, only when it has no status
   and names no order or shipment.
+- **Zara**: Zara's own e-mails about an order are added by themselves when
+  the subject and the e-mail's first line both say one of its usual steps:
+  received, pending payment or bought (an order, never cancelled), sent
+  (shipped), on its way (in transit) or delivered. The order number must be
+  on the next line, and a delivery needs the home as its delivery method
+  ("Envio normal ao domicílio", "Standard home delivery"), with no store or
+  pickup point named in it, the subject or the first line: delivered to a
+  store or a pickup point isn't the parcel coming home. Portuguese and
+  English go by Zara's own words, the other languages by the words Parcels
+  knows for all shops, never for part of an order or a return. Zara's
+  e-mails name no items, carrier or tracking number, so the local AI isn't
+  asked to fill those in. Anything else goes to the local AI or waits in
+  **Needs review**, as before: part of an order, a cancellation, an
+  exchange, a pickup, a delay, and new wording. A return is yours, even one
+  that "was delivered", and waits in **Needs review**; a refund does
+  nothing. Adverts, carts, codes and account e-mails do nothing. Zara's
+  "delivered" comes minutes after the doorbell, so it closes the order's
+  package by itself when that's the order's only package with a tracking
+  number, nothing else of the order is open, the package went out for
+  delivery that day, before Zara's e-mail, and the order wasn't split, as
+  far as Parcels knew then: Zara had said it shipped once, and no other
+  package naming Zara had come or was out for delivery that day. Otherwise
+  it waits in **Needs review**, as a shop's "delivered" naming no package
+  does, and leaves by itself when the carrier says the package came, or when
+  these hold later, as when the carrier's "out for delivery" is read after
+  it. When later news doesn't fit, such as the carrier's "attempted" or
+  "ready for pickup", its "out for delivery" the next day, or Zara's second
+  "sent" read late, the package opens again, and its carrier says when it
+  comes. If it hasn't arrived, select **Undo** in its details. The carrier's
+  own "delivered", read later, gives its time.
 - **Returns**: an item you send back to a shop becomes a return of its own,
   apart from the parcel it came in, which keeps its delivery day. The return
   shows on its pickup day, in its own color and with an outgoing-parcel icon.
@@ -1181,7 +1214,11 @@ add a resource.
   parcel's earlier status, until a carrier, the shop, 17TRACK or the
   Parcel app reports the delivery. When the mark was all that was left of
   the parcel, e.g. after its only e-mail was read again as not about a
-  parcel, **Undo** removes the parcel.
+  parcel, **Undo** removes the parcel. A delivery that only a shop's news
+  of its order told, as Zara's "delivered" can, has **Undo** too, under
+  "Zara said the order was delivered; the carrier hasn't.": it says that
+  the package hasn't arrived, and the package goes back to its carrier's
+  status until the carrier says it came, or you mark it delivered.
   **E-mails**, closed until you open it, lists the parcel's e-mails and
   other sources, oldest first: where each came from (the sender, 17TRACK,
   the Parcel app or your edits) and when, what it said, such as a status
@@ -1267,8 +1304,10 @@ add a resource.
   line is cut, as on a phone. Merging a private parcel with one that isn't
   says that it makes the merged parcel private. A shop's e-mail that its
   order came, or went back, naming no package, waits here while all the order's
-  packages with a tracking number are on their way, and leaves by itself
-  when a carrier says one came: **Accept** closes the package when the
+  packages with a tracking number are on their way, unless it's Zara's
+  closing the order's only package (see **Zara** in
+  [What it does](#what-it-does)), and leaves by itself when a carrier says
+  one came: **Accept** closes the package when the
   order has one on its way; with several, or one and another you put away
   before it came, select **Edit** and add the tracking number of the one
   that came. The refusal counts those on their way and those you put away
@@ -1558,8 +1597,8 @@ its link until a later release.
 
 ### Trusted and ignored senders
 
-Parcels knows Amazon, Shop, Shopify stores, Leroy Merlin Portugal and the
-carriers above. Their e-mails are added straight away when DKIM or DMARC
+Parcels knows Amazon, Shop, Shopify stores, Leroy Merlin Portugal, Zara and
+the carriers above. Their e-mails are added straight away when DKIM or DMARC
 passes. One that Parcels can't read, but whose subject looks like shipping
 mail, or whose text names an order or a parcel number in shipping words,
 such as "A sua encomenda 123456789 foi expedida", goes to the local AI or
@@ -3647,7 +3686,9 @@ only, after the e-mails no parser read and for up to 20 e-mails a day. The
 parser's values always stay. In Suggest mode the details wait in **Needs
 review** as "The local AI found details the parser missed"; accept them to
 add them to the parcel. In Automatic mode they're added straight away, and
-the parcel shows "AI" until you confirm them in its details.
+the parcel shows "AI" until you confirm them in its details. Zara's e-mails
+that Parcels reads for certain hold all they give, without items, a carrier
+or a tracking number: the AI isn't asked about them.
 
 **Check again**: an open parcel without a date has a **Check again** button in
 its details, for administrators. Parcels downloads the parcel's newest e-mails
@@ -4046,7 +4087,7 @@ downloaded or read, headers included, doesn't turn it on.
 | `parcels.merge` | Merges parcels that are the same delivery. |
 | `parcels.split` | Moves e-mails or entries of a parcel to a new parcel. |
 | `parcels.undo_merge` | Splits a parcel that Parcels merged automatically, or takes out the parcels you merged into it (`by_hand`); without `by_hand`, the automatic merge first. With `origins`, IDs of e-mails or entries from the parcel's details, only the orders or parcels that hold them leave. The parcels are then kept apart. |
-| `parcels.undo_delivery` | Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. A parcel that only the mark was left of, after a re-read found that its e-mails weren't about a parcel, shows no owner or shop, and taking the mark back removes it. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. A delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back. |
+| `parcels.undo_delivery` | Takes back a delivery marked by hand or kept, and the parcel's earlier status comes back. A parcel that only the mark was left of, after a re-read found that its e-mails weren't about a parcel, shows no owner or shop, and taking the mark back removes it. Or takes back a delivery that only a shop's news of its order reported, as Zara's "delivered" can, and the shop's news doesn't close the package again. Or takes back a delivery that Parcels inferred, from another parcel of the same shop, from another package of the same shipment, from a return of its items or from three weeks without news, and doesn't infer it again. Any other delivery that a carrier, a shop, 17TRACK or the Parcel app reported can't be taken back. |
 | `parcels.mark_return_picked_up` | Marks a return picked up now (see [Return pickups](#return-pickups)). Its `return_id` is in the return's details on the Parcels page. |
 | `parcels.undo_return_picked_up` | Takes back marking a return picked up. |
 | `parcels.export` | Returns the parcels the caller may see, as the page's export does, as JSON rows or CSV text, a page at a time (see [Search and export](#search-and-export)). Called without a user, as from an automation, it leaves out private parcels. |
