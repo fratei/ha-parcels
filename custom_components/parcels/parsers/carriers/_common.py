@@ -562,7 +562,11 @@ class CarrierSpec:
     the shop (group ``shop``) a carrier's template names between its own
     words, as GLS Portugal's "O seu pedido … de <loja> com o N.º de
     seguimento GLS": the whole name, up to the template's next words (see
-    ``_slot_shop``). ``eta_slots`` find, in the folded text, where the day a
+    ``_slot_shop``). ``shop_phrases`` find, in the folded text, the shop
+    (group ``shop``) a carrier's sentence names between its own words, as
+    Paack's "Seu pedido <loja> chegará nos próximos dias": only a shop's
+    name counts, else the e-mail's other ways name the shop (see
+    ``_phrase_shop``). ``eta_slots`` find, in the folded text, where the day a
     carrier's template plans the delivery for starts (group ``day``), as
     GLS Portugal's countdown "Planeamos entregá-lo a <dia> na seguinte
     morada": read before any other date, as the day alone (see
@@ -604,6 +608,7 @@ class CarrierSpec:
     label_formats: tuple[tuple[str, re.Pattern[str]], ...] = ()
     subject_number: re.Pattern[str] | None = None
     shop_slots: tuple[re.Pattern[str], ...] = ()
+    shop_phrases: tuple[re.Pattern[str], ...] = ()
     eta_slots: tuple[re.Pattern[str], ...] = ()
     order_slots: tuple[re.Pattern[str], ...] = ()
 
@@ -6519,10 +6524,9 @@ def _number_in_window(
     return None
 
 
-def _label_numbers(doc: _Doc, spec: CarrierSpec, carrier: str) -> list[_Number]:
-    shapes = dict(spec.label_formats)
-    regex = phrase_regex((*NUMBER_LABELS, *spec.labels, *shapes))
-    found: list[_Number] = []
+def _label_windows(doc: _Doc, regex: re.Pattern[str]) -> Iterator[tuple[str, int, int]]:
+    """Yield each label and where its value is: the rest of its line, at most
+    60 characters, or the next line when nothing follows it."""
     for label in regex.finditer(doc.folded):
         end = label.end()
         if re.match(r"-[a-z]", doc.folded[end : end + 2]):
@@ -6537,7 +6541,38 @@ def _label_numbers(doc: _Doc, spec: CarrierSpec, carrier: str) -> list[_Number]:
                 continue
             start, line_end = doc.line(following)
             window_end = min(line_end, start + 60)
-        shape = shapes.get(" ".join(label.group(0).split()))
+        yield label.group(0), start, window_end
+
+
+def _stem_in(doc: _Doc, spec: CarrierSpec, start: int, end: int) -> str | None:
+    """Return the carrier's reference that a label's value is, as written.
+
+    Paack's stem alone ("Wx4Hn8Tz3"), not its whole ID ("Wx4Hn8Tz3_1"):
+    the shipment's reference, never a tracking number (#55).
+    """
+    if spec.reference is None:
+        return None
+    token = _NUMBER_TOKEN_RE.search(doc.text, start, end)
+    if token is None:
+        return None
+    value = token.group(0)
+    if (
+        spec.reference.fullmatch(value)
+        and id_shaped(value)
+        and doc.text[token.end() : token.end() + 1] != "_"
+    ):
+        return value
+    return None
+
+
+def _label_numbers(doc: _Doc, spec: CarrierSpec, carrier: str) -> list[_Number]:
+    shapes = dict(spec.label_formats)
+    regex = phrase_regex((*NUMBER_LABELS, *spec.labels, *shapes))
+    found: list[_Number] = []
+    for label, start, window_end in _label_windows(doc, regex):
+        if _stem_in(doc, spec, start, window_end):
+            continue
+        shape = shapes.get(" ".join(label.split()))
         if number := _number_in_window(doc, spec, carrier, start, window_end, shape):
             found.append(number)
     return found
@@ -8205,6 +8240,17 @@ def _slot_shop(doc: _Doc, spec: CarrierSpec) -> tuple[bool, str | None]:
     return matched, None
 
 
+def _phrase_shop(doc: _Doc, spec: CarrierSpec) -> str | None:
+    """Return the shop a carrier's sentence names between its own words (see
+    ``CarrierSpec.shop_phrases``): the first that is a shop's name."""
+    for regex in spec.shop_phrases:
+        for found in regex.finditer(doc.folded):
+            start, end = found.span("shop")
+            if value := _valid_merchant(doc.text[start:end], spec):
+                return value
+    return None
+
+
 def _merchant(doc: _Doc, spec: CarrierSpec) -> str | None:
     """Return the shop that sent the parcel, when the e-mail names it."""
     if spec.shop_slots:
@@ -8219,7 +8265,11 @@ def _merchant(doc: _Doc, spec: CarrierSpec) -> str | None:
         value := _labelled_merchant(doc, spec, spec.merchant_labels, strict=True)
     ):
         return value
-    return _merchant_phrase(doc, spec, doc.text, doc.folded) or spec.default_merchant
+    return (
+        _phrase_shop(doc, spec)
+        or _merchant_phrase(doc, spec, doc.text, doc.folded)
+        or spec.default_merchant
+    )
 
 
 _ORDER_VALUE_RE = re.compile(
@@ -8288,11 +8338,17 @@ def _references(doc: _Doc, spec: CarrierSpec) -> tuple[str, ...]:
 
     The label must name a number ("order number", not "order"), or a colon,
     "#" or a number word must come first, and the value must look like an
-    ID, not a word: a digit, or a capital past its first letter.
+    ID, not a word: a digit, or a capital past its first letter. A number
+    label's value is one too when it's the reference alone, as Paack's stem
+    under its footer's "NUM. DO PEDIDO" (see ``_stem_in``, #55).
     """
     if spec.reference is None:
         return ()
     found: list[str] = []
+    labels = phrase_regex((*NUMBER_LABELS, *spec.labels))
+    for _label, start, end in _label_windows(doc, labels):
+        if (value := _stem_in(doc, spec, start, end)) and value not in found:
+            found.append(value)
     for label in phrase_regex(ORDER_LABELS).finditer(doc.folded):
         match = _ORDER_VALUE_RE.match(doc.folded, label.end())
         if not match:

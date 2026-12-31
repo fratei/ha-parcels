@@ -29,6 +29,7 @@ from custom_components.parcels.ai.validate import (
     NOTE_NOT_OUT_TODAY,
     NOTE_ORDER_FROM_TEXT,
     NOTE_ORDER_MOVED_TO_TRACKING,
+    NOTE_PICKUP_ONLY_OFFERED,
     NOTE_PICKUP_POINT_DROPPED,
     NOTE_PICKUP_POINT_GENERIC,
     NOTE_TRACKING_FROM_TEXT,
@@ -2276,6 +2277,175 @@ def test_pickup_point_is_kept(kind: str, place: str, text: str, language: str) -
     assert result.shipments[0].pickup_point == place
     assert NOTE_PICKUP_POINT_DROPPED not in result.notes
     assert NOTE_PICKUP_POINT_GENERIC not in result.notes
+
+
+# An offer of pickup points to choose from, as Paack's newer notices end: no
+# parcel waits at one (#55). Made-up points.
+PICKUP_OFFER = (
+    "Prefere receber a sua encomenda num ponto de recolha?\n"
+    "Selecione um Ponto PaackGo\n"
+    "PaackGo Papelaria Exemplo\n"
+    "rua do exemplo 10, exemplo, 1000-001, PT\n"
+)
+OFFERED = "PaackGo Papelaria Exemplo"
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("Seu pedido Moda Exemplo chegará nos próximos dias.\n", MailKind.SHIPPED),
+        (
+            "O seu pedido Moda Exemplo está a caminho. Será entregue hoje.\n",
+            MailKind.OUT_FOR_DELIVERY,
+        ),
+    ],
+    ids=["no-wording", "wording"],
+)
+def test_an_offer_of_points_is_no_pickup(text: str, kind: MailKind) -> None:
+    """Ready for pickup, in an e-mail that only offers points to choose from,
+    is the kind its wording gives, else shipped, without the point (#55)."""
+    result = checked(
+        answer(kind="ready_for_pickup", pickup_point=OFFERED), text + PICKUP_OFFER
+    )
+    assert result.kind is kind
+    assert result.shipments[0].pickup_point is None
+    assert NOTE_PICKUP_ONLY_OFFERED in result.notes
+
+
+@pytest.mark.parametrize("kind", ["shipped", "out_for_delivery", "attempted"])
+def test_an_offered_point_is_dropped_whatever_the_kind(kind: str) -> None:
+    """A point the e-mail only offers is no parcel's point (#55)."""
+    result = checked(
+        answer(kind=kind, pickup_point=OFFERED),
+        "Não foi possível entregar o seu pedido.\n" + PICKUP_OFFER,
+    )
+    assert result.shipments[0].pickup_point is None
+    assert NOTE_PICKUP_POINT_DROPPED in result.notes
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [
+        (
+            "Ihre Bestellung kommt in den nächsten Tagen an.\n"
+            "Möchten Sie Ihr Paket lieber in einem Paketshop abholen?\n"
+            "Wählen Sie einen Paketshop\nSchreibwaren Beispiel\n",
+            "de",
+        ),
+        (
+            "Je bestelling komt binnenkort aan.\n"
+            "Liever ophalen bij een afhaalpunt? Kies een afhaalpunt\n"
+            "Schreibwaren Beispiel\n",
+            "nl",
+        ),
+        # The offer's own last day to choose isn't one to collect.
+        (
+            "Your order will arrive in the next few days. Choose a pickup point "
+            "before 5 December.\nSchreibwaren Beispiel\n",
+            "en",
+        ),
+        # Points available to choose from, and "pronto" in Spanish: soon.
+        (
+            "O seu pedido chegará nos próximos dias.\nPrefere receber a sua "
+            "encomenda num ponto de recolha? Selecione um ponto.\nPontos "
+            "disponíveis perto de si:\nSchreibwaren Beispiel\n",
+            "pt",
+        ),
+        (
+            "Tu pedido llegará pronto.\n¿Prefieres recibir tu pedido en un punto "
+            "de recogida? Selecciona un punto\nSchreibwaren Beispiel\n",
+            "es",
+        ),
+    ],
+    ids=["de", "nl", "offer-deadline", "points-available", "es-pronto"],
+)
+def test_other_offers_are_no_pickup(text: str, language: str) -> None:
+    """Offers in German and Dutch, one with a deadline to choose, one listing
+    the points available, and one saying the parcel comes soon (#55)."""
+    result = checked(
+        answer(kind="ready_for_pickup", pickup_point="Schreibwaren Beispiel"),
+        text,
+        language=language,
+    )
+    assert result.kind is MailKind.SHIPPED
+    assert result.shipments[0].pickup_point is None
+    assert NOTE_PICKUP_ONLY_OFFERED in result.notes
+
+
+@pytest.mark.parametrize(
+    ("text", "point", "language"),
+    [
+        # Wording the detector doesn't know: the model's reading stands.
+        (
+            "Pode ir buscar a sua encomenda à Papelaria Exemplo.\n",
+            "Papelaria Exemplo",
+            "pt",
+        ),
+        # At a point, and other points offered below.
+        (
+            "O seu pedido está disponível para retirada em PaackGo Point Exemplo.\n"
+            + PICKUP_OFFER,
+            "PaackGo Point Exemplo",
+            "pt",
+        ),
+        # The same, in one sentence after another.
+        (
+            "Your parcel has landed at Example Stationers, 10 Example Street. "
+            "Want it elsewhere? Select a point.",
+            "Example Stationers, 10 Example Street",
+            "en",
+        ),
+        # An offer for the next time.
+        (
+            "Your parcel has landed at Example Stationers.\nWould you rather "
+            "receive it at a pickup point next time?\nSelect a point.",
+            "",
+            "en",
+        ),
+        # A last day to collect, without a point.
+        (
+            "Levante a sua encomenda na Papelaria Exemplo até 5 de dezembro.\n"
+            "Prefere receber noutro ponto de recolha? Selecione um ponto.",
+            "",
+            "pt",
+        ),
+        # Another sentence says it waits, after the offer, at the point it
+        # names: the parcel's.
+        (
+            "Would you rather receive it at a pickup point? Select a point.\n"
+            "Your parcel is waiting for you at Example Stationers.",
+            "Example Stationers",
+            "en",
+        ),
+        # The same before the offer, without a day or a point.
+        (
+            "Il tuo pacco ti aspetta presso Cartoleria Esempio.\n"
+            "Preferisci un altro punto di ritiro? Scegli un punto di ritiro.",
+            "",
+            "it",
+        ),
+    ],
+    ids=[
+        "unknown-wording",
+        "point-before-offer",
+        "point-before-offer-same-line",
+        "next-time",
+        "collect-by",
+        "waits-after-offer",
+        "waits-no-day-no-point",
+    ],
+)
+def test_a_real_pickup_stays(text: str, point: str, language: str) -> None:
+    """Losing a pickup would be worse: the guard acts only on an e-mail that
+    is nothing but an offer. Another sentence saying the parcel waits, a
+    point the e-mail names before its offer or a last day to collect keeps
+    ready for pickup (#55)."""
+    result = checked(
+        answer(kind="ready_for_pickup", pickup_point=point), text, language=language
+    )
+    assert result.kind is MailKind.READY_FOR_PICKUP
+    assert result.shipments[0].pickup_point == (point or None)
+    assert NOTE_PICKUP_ONLY_OFFERED not in result.notes
 
 
 # Kinds and confidence

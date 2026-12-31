@@ -281,6 +281,17 @@ def test_trusted_domains_pass() -> None:
     assert not is_candidate("hello@other.example", "Hi", trusted=["store.example"])
 
 
+def test_relayed_known_and_trusted_senders_pass() -> None:
+    """Behind Apple's private relay, who sent it counts (#55)."""
+    relay = "ab12cd34ef56gh_k7m9p2q4"
+    assert is_candidate(
+        f"Paack <notifications_at_paack_co_{relay}@icloud.com>", "Hello"
+    )
+    store = f"hello_at_store_example_{relay}@icloud.com"
+    assert not is_candidate(store, "Hi")
+    assert is_candidate(store, "Hi", trusted=["store.example"])
+
+
 def test_preview_counts() -> None:
     """The provider's preview is searched as well as the subject."""
     assert is_candidate(UNKNOWN, "Update", "Your parcel is out for delivery")

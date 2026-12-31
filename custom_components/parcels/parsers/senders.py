@@ -3,11 +3,25 @@
 ``KNOWN_SENDERS`` is a security boundary: an e-mail whose From domain is
 listed here and passes DKIM or DMARC is applied automatically. Only list
 domains that belong to the company, never shared or free mail domains.
+
+Apple's private relay (Hide My Email, Sign in with Apple) forwards an
+e-mail from a relay address that writes the sender's (see
+``relayed_sender``). Only Apple's servers send from the relay's domains,
+and Apple checks SPF and DKIM of all incoming mail and honours the
+sender's DMARC policy, so a relayed e-mail is authenticated by the relay's
+own DMARC or DKIM pass, and known by the original sender's domain (see
+``auth.verify_sender``). Only when its From header is the relay's own,
+one address and nothing else that may read as one (see
+``normalize.relay_from``): Apple signed for the address it read, and an
+iCloud user may write another beside it. Parcels can't see the original's
+own results: a sender whose DMARC policy is "none" asks Apple to deliver
+even an e-mail that fails them.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,3 +410,94 @@ def is_shop_domain(domain: str) -> bool:
         return False
     info = lookup(domain)
     return info is None or (info.kind != "carrier" and info.carrier is None)
+
+
+# Shopify's own domains: their DKIM signature makes a store's e-mail known
+# (see ``auth.verify_sender``).
+SHOPIFY_DOMAINS: frozenset[str] = frozenset({"shopify.com", "shopifyemail.com"})
+
+# Apple's private relay: Hide My Email (iCloud+) and Sign in with Apple
+# forward an e-mail from an address that writes the sender's,
+# "sales@example.com" as "sales_at_example_com_<random>@icloud.com" (Apple,
+# "Communicating using the private email relay service"). The domain's dots
+# are underscores and its hyphens stay; two random groups of 14 and 8
+# lowercase letters and digits end it. The local part may hold "_at_" too,
+# and the domain may end in ".at": the groups' fixed shape tells them apart.
+RELAY_DOMAINS: frozenset[str] = frozenset({"icloud.com", "privaterelay.appleid.com"})
+_RELAY_LOCAL_RE = re.compile(
+    r"(?P<local>.+)_at_(?P<domain>[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)"
+    r"_(?P<random>[a-z0-9]{14}_[a-z0-9]{8})"
+)
+_DOMAIN_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
+# A "+" is a Shopify store's own ("store+12345678901" at Shopify's
+# domains): any other may tag an iCloud user's own address,
+# "ana+notifications_at_paack_co_<14>_<8>@icloud.com".
+_SHOPIFY_STORE_RE = re.compile(r"store\+[0-9]{1,20}")
+# The longest address there is (RFC 5321). The pattern is tried before any
+# check, several times per e-mail, and takes longer on a longer one.
+MAX_ADDRESS_CHARS = 320
+
+
+def _relayed(address: str) -> tuple[str, str, str] | None:
+    """Return the original address, its random groups and the relay's domain."""
+    address = address.strip().strip("<>")
+    if len(address) > MAX_ADDRESS_CHARS:
+        return None
+    local, at, domain = address.lower().rpartition("@")
+    domain = domain.rstrip(".")
+    if not at or domain not in RELAY_DOMAINS:
+        return None
+    found = _RELAY_LOCAL_RE.fullmatch(local)
+    if found is None:
+        return None
+    labels = found.group("domain").split("_")
+    if (
+        len(labels) < 2
+        or not all(_DOMAIN_LABEL_RE.fullmatch(label) for label in labels)
+        or not labels[-1].isalpha()
+    ):
+        return None
+    local, host = found.group("local"), ".".join(labels)
+    if "+" in local and not (
+        _SHOPIFY_STORE_RE.fullmatch(local)
+        and organizational_domain(host) in SHOPIFY_DOMAINS
+    ):
+        return None
+    return f"{local}@{host}", found.group("random"), domain
+
+
+def relayed_sender(address: str) -> str | None:
+    """Return the address behind Apple's private relay, lowercased, or None.
+
+    "notifications_at_paack_co_<14>_<8>@icloud.com" came from
+    "notifications@paack.co". An ordinary iCloud address is a person's own:
+    None, and it stays free mail. Only the address: whether an e-mail came
+    through the relay also depends on its From header (see
+    ``MailMessage.relayed``).
+    """
+    relayed = _relayed(address)
+    return relayed[0] if relayed else None
+
+
+def relay_parts(address: str) -> tuple[str, str] | None:
+    """Return a relay address's random groups and its domain, or None.
+
+    They stay in Home Assistant: a sample's relay address is made up (see
+    ``sample.py``).
+    """
+    relayed = _relayed(address)
+    return (relayed[1], relayed[2]) if relayed else None
+
+
+def relay_address(original: str, random: str, domain: str) -> str:
+    """Return the relay address Apple writes for ``original``."""
+    local, _, host = original.lower().rpartition("@")
+    return f"{local}_at_{host.replace('.', '_')}_{random}@{domain}"
+
+
+def sender_address(address: str) -> str:
+    """Return who sent an e-mail, by its address alone: the address behind
+    Apple's relay, else the address as it came. Only to pick the e-mails
+    to download and skip ignored senders; a downloaded e-mail goes by
+    ``MailMessage.original_sender``."""
+    return relayed_sender(address) or address

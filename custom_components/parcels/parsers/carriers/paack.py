@@ -20,10 +20,22 @@ reference: some e-mails give only the stem as their "Order number", and it
 is never the shop's order number. Those links also carry the postcode, the
 e-mail address or the phone, which are never read. The label's barcode
 ("5340" and 14 digits) is Paack's too: Amazon shows it as the tracking ID.
+
+Paack's newer notices (#55) name the shop in their sentence ("Seu pedido
+<loja> chegará nos próximos dias", "O seu pedido <loja> está a caminho"),
+offer PaackGo Points to choose from ("Prefere receber a sua encomenda num
+ponto de recolha? Selecione um Ponto PaackGo"), may ask to check the
+address, and end with the delivery address and the number Paack's tracking
+page asks for, under "NUM. DO PEDIDO": the shop's reference for Paack or its
+own order number, of no fixed shape. The offer gives no pickup point, the
+address is never read, and the address check is no failed attempt. "Recebemos
+os detalhes do seu pedido" and "… chegará nos próximos dias" don't say that
+Paack has the parcel: shipped.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Final
 
 from ...const import MailKind
@@ -97,6 +109,18 @@ _DECISIVE: Final = {
         "dettagli dell'ordine ricevuto",
         "information received",
         "order details received",
+        # The newer notices: Paack has the order's details, not the parcel.
+        "recebemos os detalhes do seu pedido",
+        "recebemos os dados do seu pedido",
+        "chegara nos proximos dias",
+        "hemos recibido los detalles de tu pedido",
+        "llegara en los proximos dias",
+        "nous avons recu les details de votre commande",
+        "arrivera dans les prochains jours",
+        "abbiamo ricevuto i dettagli del tuo ordine",
+        "arrivera nei prossimi giorni",
+        "we have received your order details",
+        "will arrive in the next few days",
     ),
     MailKind.RETURN: (
         # In progress.
@@ -177,6 +201,31 @@ _DECISIVE: Final = {
     ),
 }
 
+# The shop in the newer notices' sentence, folded, up to their next words:
+# "Seu pedido <loja> chegará nos próximos dias", "O seu pedido <loja> está a
+# caminho", and as Paack's other languages put the shop after "tu pedido",
+# "votre commande" and "il tuo ordine". Only a shop's name counts (#55).
+_GAP: Final = r"[^\S\n]+"
+_SHOP: Final = r"(?P<shop>[^\n]{1,60}?)"
+_SHOP_PHRASES: Final = (
+    re.compile(
+        rf"(?<![a-z])seu pedido{_GAP}{_SHOP}{_GAP}"
+        rf"(?:chegara|esta{_GAP}a{_GAP}caminho)(?![a-z])"
+    ),
+    re.compile(
+        rf"(?<![a-z])tu pedido{_GAP}{_SHOP}{_GAP}"
+        rf"(?:llegara|esta{_GAP}en{_GAP}camino)(?![a-z])"
+    ),
+    re.compile(
+        rf"(?<![a-z])votre commande{_GAP}{_SHOP}{_GAP}"
+        rf"(?:arrivera|est{_GAP}en{_GAP}route)(?![a-z])"
+    ),
+    re.compile(
+        rf"(?<![a-z])il tuo ordine{_GAP}{_SHOP}{_GAP}"
+        rf"(?:arrivera|e{_GAP}in{_GAP}(?:arrivo|viaggio))(?![a-z])"
+    ),
+)
+
 SPEC: Final = CarrierSpec(
     carrier="paack",
     brands=("paack",),
@@ -185,7 +234,16 @@ SPEC: Final = CarrierSpec(
     link_params=("tracking_number", "trackingnumber"),
     # The preferences links carry the number too.
     link_words_ok=("preference",),
-    labels=("codigo paack", "codigo de envio paack"),
+    labels=(
+        "codigo paack",
+        "codigo de envio paack",
+        # The newer notices' footer: the number on the next line (#55).
+        "num. do pedido",
+        "num. de pedido",
+        "num. del pedido",
+        "num. de commande",
+        "num. dell'ordine",
+    ),
     merchant_labels=(
         "order from",
         "encomenda de",
@@ -223,4 +281,5 @@ SPEC: Final = CarrierSpec(
     ),
     # Some e-mails give only the order ID's first part as the order number.
     reference=PAACK_STEM_RE,
+    shop_phrases=_SHOP_PHRASES,
 )

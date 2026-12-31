@@ -13,6 +13,7 @@ import hashlib
 from typing import Any
 
 from ..const import LeftAt, MailKind
+from .senders import relay_parts, relayed_sender
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +91,11 @@ class MailMessage:
     # The text without what the HTML quotes in blockquotes (an earlier e-mail
     # a reply or a forward holds), when it quotes something.
     unquoted: str | None = None
+    # True when Apple's private relay sent it: its one From header is the
+    # relay's own address and nothing else that may read as one (see
+    # ``normalize.relay_from``). Set only where the headers are read: an
+    # e-mail built otherwise goes by its address as it came.
+    relayed: bool = False
 
     @property
     def own_text(self) -> str:
@@ -97,13 +103,35 @@ class MailMessage:
         return self.text if self.unquoted is None else self.unquoted
 
     @property
+    def original_sender(self) -> str:
+        """Return who sent it: the address behind Apple's private relay when
+        it came through it (``relayed``), else the From address."""
+        if self.relayed and (original := relayed_sender(self.sender)):
+            return original
+        return self.sender
+
+    @property
     def sender_domain(self) -> str:
-        """Return the lowercased domain of the From address."""
-        return self.sender.rpartition("@")[2].lower()
+        """Return the lowercased domain of who sent it (``original_sender``)."""
+        return self.original_sender.rpartition("@")[2].lower()
+
+    @property
+    def relay_domain(self) -> str | None:
+        """Return the domain of Apple's relay that sent it, or None.
+
+        Only Apple's servers send from it: the relay's own DMARC or DKIM pass
+        authenticates the e-mail (see ``auth.verify_sender``).
+        """
+        parts = relay_parts(self.sender) if self.relayed else None
+        return parts[1] if parts else None
 
     @property
     def hash(self) -> str:
-        """Return a stable hash that identifies this e-mail in every mailbox."""
+        """Return a stable hash that identifies this e-mail in every mailbox.
+
+        The From address as it came, relay or not: an e-mail read before
+        isn't read again as another.
+        """
         return message_hash(self.message_id, self.sender, self.subject, self.date)
 
 

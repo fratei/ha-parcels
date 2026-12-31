@@ -456,3 +456,145 @@ def test_sender_check_without_header() -> None:
     check = verify_sender(_message("CTT <noreply@ctt.pt>")).check
     assert check is not None
     assert (check.headers, check.servers, check.used) == (0, (), None)
+
+
+# A made-up address of Apple's private relay (Hide My Email), and how Gmail
+# finds an e-mail Apple's servers relayed (#55).
+RELAY = "ab12cd34ef56gh_k7m9p2q4"
+PAACK_RELAYED = f"Paack <notifications_at_paack_co_{RELAY}@icloud.com>"
+SHOPIFY_RELAYED = (
+    f"Loja Exemplo <store+12345678901_at_t_shopifyemail_com_{RELAY}@icloud.com>"
+)
+GMAIL_RELAY = {
+    "pass": (
+        "mx.google.com;\n"
+        "       dkim=pass header.i=@icloud.com header.s=1a1hai header.b=Ab12;\n"
+        "       spf=pass (google.com: domain of hme-bounce@icloud.com designates"
+        " 17.57.155.1 as permitted sender) smtp.mailfrom=hme-bounce@icloud.com;\n"
+        "       dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=icloud.com"
+    ),
+    # Sent from elsewhere under a relay address: no pass of Apple's.
+    "fail": (
+        "mx.google.com;\n"
+        "       spf=pass (google.com: domain of x@mail.example designates"
+        " 192.0.2.1 as permitted sender) smtp.mailfrom=x@mail.example;\n"
+        "       dmarc=fail (p=QUARANTINE sp=QUARANTINE dis=QUARANTINE)"
+        " header.from=icloud.com"
+    ),
+}
+
+
+@pytest.mark.parametrize("relay", ["pass", "fail"])
+def test_verify_relayed_sender(relay: str) -> None:
+    """Behind Apple's private relay, the relay's own pass authenticates the
+    e-mail, and the original sender's domain makes it known: applied as
+    Paack's own. Without that pass, it's neither (#55)."""
+    verdict = verify_sender(_message(PAACK_RELAYED, GMAIL_RELAY[relay]))
+    assert verdict.domain == "paack.co"
+    assert verdict.verified is (relay == "pass")
+    assert (verdict.method, verdict.reason) == (
+        ("dmarc", "ok") if relay == "pass" else ("none", "not_aligned")
+    )
+
+
+@pytest.mark.parametrize("relay", ["pass", "fail"])
+def test_verify_relayed_shopify_store(relay: str) -> None:
+    """A store's e-mail from Shopify's own domain, relayed by Apple, counts
+    as signed by Shopify once the relay's pass holds (#55)."""
+    verdict = verify_sender(_message(SHOPIFY_RELAYED, GMAIL_RELAY[relay]))
+    assert verdict.domain == "t.shopifyemail.com"
+    assert (verdict.shopify_signed, verdict.known) == (relay == "pass",) * 2
+    assert verdict.verified is (relay == "pass")
+
+
+# Ana's own iCloud address, and the relay's address of Paack's e-mails.
+ANA = "ana@icloud.com"
+PAACK_RELAY = f"notifications_at_paack_co_{RELAY}@icloud.com"
+OUTLOOK_RELAY = (
+    "spf=pass (sender IP is 17.57.155.1) smtp.mailfrom=icloud.com; dkim=pass"
+    " (signature was verified) header.d=icloud.com;dmarc=pass action=none"
+    " header.from=icloud.com;compauth=pass reason=100"
+)
+
+
+@pytest.mark.parametrize(
+    "sender",
+    [
+        PAACK_RELAY,
+        f'"Paack" <{PAACK_RELAY}>',
+        f"Paack (via Hide My Email) <{PAACK_RELAY}>",
+        f"=?utf-8?q?Paack_=E2=80=93_Notifica=C3=A7=C3=B5es?= <{PAACK_RELAY}>",
+        # An unquoted dot: a defect, but one address.
+        f"Amazon.es <shipment-tracking_at_amazon_es_{RELAY}@icloud.com>",
+    ],
+)
+def test_the_relay_s_own_from_header(sender: str) -> None:
+    """The relay's From header: one address, the relay's, whatever its name
+    (#55)."""
+    message = _message(sender, GMAIL_RELAY["pass"])
+    verdict = verify_sender(message)
+    assert message.relayed
+    assert (verdict.verified, verdict.known) == (True, True)
+    assert verdict.domain != "icloud.com"
+
+
+@pytest.mark.parametrize(
+    ("sender", "extra"),
+    [
+        (f"{PAACK_RELAY} <{ANA}>", ""),
+        (f'"notifications@paack.co" <{PAACK_RELAY}>', ""),
+        (f"<{PAACK_RELAY}> ({ANA})", ""),
+        (f"=?utf-8?b?YW5hQGljbG91ZC5jb20=?= <{PAACK_RELAY}>", ""),
+        (f"{PAACK_RELAY}, {ANA}", ""),
+        (f"Paack: {PAACK_RELAY};", ""),
+        (f"Paack <{PAACK_RELAY}>", f"From: {ANA}\n"),
+        (f"ana+notifications_at_paack_co_{RELAY}@icloud.com", ""),
+    ],
+    ids=[
+        "relay-as-name",
+        "address-in-name",
+        "comment",
+        "encoded-name",
+        "two-addresses",
+        "group",
+        "two-from-lines",
+        "plus-tag",
+    ],
+)
+def test_an_icloud_user_never_passes_for_the_relay(sender: str, extra: str) -> None:
+    """Apple signed for the address it read: a From header that another mail
+    program may read otherwise is an iCloud user's own e-mail, free mail
+    as before (#55)."""
+    message = _message(sender, GMAIL_RELAY["pass"], extra_headers=extra)
+    verdict = verify_sender(message)
+    assert not message.relayed
+    assert (verdict.domain, verdict.known) == ("icloud.com", False)
+
+
+@pytest.mark.parametrize(
+    ("graph_from", "headers", "relayed"),
+    [
+        (PAACK_RELAY, [("From", f"Paack <{PAACK_RELAY}>")], True),
+        # No From header to check.
+        (PAACK_RELAY, [], False),
+        (PAACK_RELAY, [("From", f"{PAACK_RELAY} <{ANA}>")], False),
+        (PAACK_RELAY, [("From", f"Paack <{PAACK_RELAY}>"), ("From", ANA)], False),
+        # Graph's "from" isn't what the header reads.
+        (ANA, [("From", f"Paack <{PAACK_RELAY}>")], False),
+    ],
+    ids=["relay", "no-header", "relay-as-name", "two-from-lines", "other-from"],
+)
+def test_outlook_goes_by_the_from_header(
+    graph_from: str, headers: list[tuple[str, str]], relayed: bool
+) -> None:
+    """In Outlook.com, the From header among the e-mail's headers decides,
+    and Graph's "from" must be its address (#55)."""
+    message = _graph(
+        graph_from, ("Authentication-Results", OUTLOOK_RELAY), GRAPH_MARKER, *headers
+    )
+    verdict = verify_sender(message)
+    assert message.relayed is relayed
+    assert verdict.authenticated
+    assert (verdict.domain, verdict.known) == (
+        ("paack.co", True) if relayed else ("icloud.com", False)
+    )

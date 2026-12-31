@@ -424,6 +424,7 @@ the failed checks, as codes without values, each with its meaning:
 | `item_fragment` | Pieces of a promotion or a footer given as items, such as Recomende or e ganhe, were dropped. |
 | `item_size_or_label` | A size alone, such as S or 38, or a label of the shop's item table, such as TAMANHO: Azul-M, given as an item was dropped. |
 | `kind_from_text` | The e-mail's words give a different status from the answer's, and theirs was used. |
+| `pickup_only_offered` | Ready for pickup, while the e-mail only offers pickup points to choose from, was read as the status its words give, else as shipped. |
 | `out_for_delivery_not_today` | Out for delivery, with a later delivery date and no such words in the e-mail, was read as in transit. |
 | `eta_dropped_for_kind` | A date was dropped, as no delivery is pending in e-mails of this kind. |
 | `eta_from_text` | The date by the e-mail's delivery words was used, as the answer gave another date or none. |

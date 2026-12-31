@@ -8,7 +8,7 @@ from typing import Final
 
 DOMAIN: Final = "parcels"
 NAME: Final = "Parcels"
-VERSION: Final = "0.7.5"
+VERSION: Final = "0.7.6"
 
 STORAGE_KEY: Final = "parcels"
 STORAGE_VERSION: Final = 1

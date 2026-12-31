@@ -13,7 +13,9 @@ replaced, consistently within the sample, then encoded again:
   shape; images, attachments and file names are dropped.
 
 Headers keep what parsing needs: From with its domain, a made-up To, the
-subject, the date. Message-ID is made up; Received, DKIM, ARC,
+subject, the date. A From behind Apple's private relay becomes a made-up
+relay address of the same sender: its random groups never leave Home
+Assistant. Message-ID is made up; Received, DKIM, ARC,
 Authentication-Results and the like are dropped, so the sample is read with
 the original's sender check (never a forged pass). The sample must read as
 the original does, but for the values it replaced, and no value Parcels knew
@@ -46,6 +48,7 @@ from .parsers.auth import verify_sender
 from .parsers.base import MailMessage, ParseResult
 from .parsers.lang import fold_aligned
 from .parsers.normalize import html_to_text, message_from_bytes
+from .parsers.senders import relay_address, relay_parts, sender_address
 from .parsers.tracking import normalize_tracking_number
 from .recipients import own_words, recipient_fields
 from .synthetic import made_up_number, same_shape
@@ -993,13 +996,25 @@ def _collect(
                 known.addresses.append(address)
     sender_name, sender = parseaddr(str(original.get("From", "")))
     forwarded = _forwarded(message.subject, texts[1:])
+    # Who sent it, behind Apple's private relay when it came through it.
     person_from = bool(sender) and (
-        forwarded or _person_sender(sender_name, sender, known)
+        forwarded
+        or _person_sender(
+            sender_name, sender_address(sender) if message.relayed else sender, known
+        )
     )
     if person_from:
         if sender_name:
             names.append(sender_name)
         known.addresses.append(sender)
+    elif (relay := relay_parts(sender)) is not None:
+        # A relay's address, made up with the same sender: read alike, and
+        # the real address's random groups never leave Home Assistant.
+        random, domain = relay
+        made = relay_address(
+            sender_address(sender), same_shape(random, mapping.rng), domain
+        )
+        mapping.add(sender, made, KIND_EMAIL)
     for text in texts:
         # Who it's for, as its recipient fields name them (see recipients.py),
         # and who signed for it or received it.
@@ -1017,7 +1032,11 @@ def _collect(
         merchant = ""
     shop = [merchant]
     if not person_from:
-        shop += [message.sender_name, message.sender, *_domains(message.sender_domain)]
+        shop += [
+            message.sender_name,
+            message.original_sender,
+            *_domains(message.sender_domain),
+        ]
     name_words = {word for name in names for word in _words(name)}
     mapping.protected = [
         value

@@ -2038,7 +2038,7 @@ def _items(text: str) -> tuple[str, ...]:
 
 def is_bounce(message: MailMessage) -> bool:
     """Return True for bounce messages, which quote someone else's e-mail."""
-    local = message.sender.partition("@")[0].lower()
+    local = message.original_sender.partition("@")[0].lower()
     return local in _BOUNCE_LOCALS or bool(
         _BOUNCE_SUBJECT_RE.match(fold(message.subject[:MAX_SUBJECT_CHARS]))
     )

@@ -16,14 +16,14 @@ from dataclasses import replace
 import re
 
 from .base import AuthCheck, AuthResult, MailMessage, SenderVerdict
-from .senders import lookup, organizational_domain
+from .senders import SHOPIFY_DOMAINS, lookup, organizational_domain
 
 GOOGLE_AUTHSERV_ID = "mx.google.com"
 MICROSOFT_AUTHSERV_IDS: frozenset[str] = frozenset({"mx.microsoft.com"})
 
 # DKIM signatures from these domains mean the e-mail was sent by Shopify on
 # behalf of a store.
-SHOPIFY_DKIM_DOMAINS: frozenset[str] = frozenset({"shopify.com", "shopifyemail.com"})
+SHOPIFY_DKIM_DOMAINS: frozenset[str] = SHOPIFY_DOMAINS
 
 _SHOPIFY_LINK_RE = re.compile(
     r"^https?://(?:[a-z0-9-]+\.)*(?:cdn\.shopify\.com|myshopify\.com)(?:[:/?#]|$)",
@@ -210,7 +210,7 @@ def _server(authserv_id: str | None) -> str:
 
 
 def _weak_shopify(message: MailMessage) -> bool:
-    if message.sender.lower() == "mailer@shopify.com":
+    if message.original_sender.lower() == "mailer@shopify.com":
         return True
     if any(name.startswith("x-shopify-") for name in message.headers):
         return True
@@ -225,9 +225,19 @@ def verify_sender(message: MailMessage, trusted: Iterable[str] = ()) -> SenderVe
     trusted by the user, or sent through Shopify (DKIM from Shopify).
     Weak Shopify markers only set ``shopify``; they never make a sender
     known, because anyone can paste a Shopify link.
+
+    An e-mail Apple's private relay forwarded (see
+    ``senders.relayed_sender``) is authenticated by a pass aligned with the
+    relay's own domain, which only Apple's servers send from, and known by
+    the original sender's domain: Apple checks SPF and DKIM of all incoming
+    mail and honours the sender's DMARC policy. One from Shopify's domains
+    counts as signed by Shopify. Without the relay's pass, it's neither.
     """
     domain = message.sender_domain
     org = organizational_domain(domain) if domain else ""
+    relay = message.relay_domain
+    # Whose servers sent it: Apple's for a relayed e-mail.
+    signer = organizational_domain(relay) if relay else org
     trusted_orgs = {organizational_domain(d) for d in trusted if d}
     known = bool(org) and (lookup(org) is not None or org in trusted_orgs)
     shopify = _weak_shopify(message)
@@ -259,20 +269,22 @@ def verify_sender(message: MailMessage, trusted: Iterable[str] = ()) -> SenderVe
     check = replace(check, used=0, dkim=auth.dkim, dmarc=auth.dmarc, spf=auth.spf)
 
     dkim_orgs = {organizational_domain(d) for d in auth.dkim_pass_domains}
-    signed = bool(dkim_orgs & SHOPIFY_DKIM_DOMAINS)
-    if signed:
-        shopify = True
-        known = known or bool(org)
     method = "none"
-    if org:
+    if signer:
         if (
             auth.dmarc_pass
             and auth.dmarc_domain
-            and organizational_domain(auth.dmarc_domain) == org
+            and organizational_domain(auth.dmarc_domain) == signer
         ):
             method = "dmarc"
-        elif org in dkim_orgs:
+        elif signer in dkim_orgs:
             method = "dkim"
+    signed = bool(dkim_orgs & SHOPIFY_DKIM_DOMAINS) or (
+        relay is not None and method != "none" and org in SHOPIFY_DKIM_DOMAINS
+    )
+    if signed:
+        shopify = True
+        known = known or bool(org)
     if method == "none":
         return SenderVerdict(
             domain,

@@ -514,7 +514,17 @@ api.parcel.app, which Parcels contacts itself with your API key.
   for the order ID and your postcode, so the carrier link opens its search
   page. Parcels never keeps the postcode, e-mail address or phone number in
   Paack's links, and doesn't add Paack's numbers to [17TRACK](#17track),
-  which can't follow them without the postcode.
+  which can't follow them without the postcode. Paack's newer notices
+  ("Recebemos os detalhes do seu pedido da …", "Seu pedido … chegará nos
+  próximos dias", "O seu pedido … está a caminho. Será entregue hoje.") are
+  read as shipped, shipped and out for delivery, with the shop they name.
+  The number under **NUM. DO PEDIDO** is what Paack's tracking page asks
+  for: the shop's reference for Paack, or the shop's own order number. With
+  8 to 24 letters and digits, it's the parcel's tracking number, so the
+  shop's order with that number is the same parcel; Paack's shipment
+  reference alone stays the reference. The PaackGo points these notices
+  offer to choose from are never the parcel's pickup point, and their
+  request to check your address isn't a failed delivery.
 - **Leroy Merlin**: Leroy Merlin Portugal's e-mails about orders and
   marketplace shipments give the status in the subject, the order number,
   the items and Leroy Merlin's shipment number ("Envio n.º"). That number is
@@ -737,6 +747,21 @@ api.parcel.app, which Parcels contacts itself with your API key.
   with more waits for review, because a sender could have written the others.
   E-mails from other senders never create a parcel on their own; they wait for
   your review on the Parcels page, where you can trust or ignore the sender.
+  An e-mail that Apple's Hide My Email forwarded comes from an address such
+  as `sales_at_example_com_…@icloud.com`: Parcels goes by the sender behind
+  it, `sales@example.com`, for what it reads, the senders it knows, those you
+  trust or ignore, and who told about a parcel. It counts as authenticated
+  when DKIM or DMARC passes for Apple's relay, which only Apple's servers
+  send from. Apple checks SPF and DKIM of the mail it receives and applies
+  the sender's DMARC policy, so the e-mail counts as the sender's own, and
+  one from Shopify's domains as signed by Shopify. Without that pass, it
+  isn't verified. Only Apple's own From header counts: one From line, with
+  one address, the relay's, and no other `@` in it, in its name or a
+  comment, encoded or not. Any other is read as the iCloud address it is,
+  since an iCloud user could write it, and a `+` behind the relay counts
+  only in a Shopify store's own `store+…` address. Behind the relay, Parcels
+  relies on Apple's checks: a sender whose DMARC policy is `none`, as some
+  carriers' are, asks Apple to deliver even an e-mail that fails them.
 - **Local AI only.** The AI fallback is off by default. Parcels only accepts an
   AI task of the Ollama integration whose model runs on the Home Assistant
   host, and refuses cloud models and remote hosts.
@@ -3662,9 +3687,18 @@ its words give that day for the delivery. An advert's promise to whoever
 orders now ("order today and get it tomorrow") and a day that holds only on a
 condition ("today only if you're home") don't count as such words. When the
 e-mail's words give a kind, a kind they don't support is replaced by it. An
-answer that a parcel was returned is then sorted by the e-mail's own wording,
-as the parsers' readings are: an item sent back to the shop becomes a return,
-a parcel going back to its sender stays one, and a refund is dropped, as is a
+answer that a parcel waits at a pickup point needs the e-mail's words, not an
+offer of points to choose from, as in "Prefere receber a sua encomenda num
+ponto de recolha? Selecione um ponto": with only such an offer, it becomes
+the kind the words give, else shipped, and a point the e-mail only offers is
+never the parcel's, whatever the kind. Another sentence saying that the
+parcel waits, is ready or available, or can be collected now, wherever it
+stands, a point the e-mail names before the offer, or a last day to collect
+before it, keeps the parcel waiting there, and a point named in such a
+sentence is the parcel's. An offer for the next time isn't one. An answer
+that a parcel was returned is then sorted by the e-mail's own wording, as the
+parsers' readings are: an item sent back to the shop becomes a return, a
+parcel going back to its sender stays one, and a refund is dropped, as is a
 refund e-mail that the answer says with confidence isn't about a parcel.
 The last day to collect, the next attempt and where a parcel was left are
 read from the e-mail's own wording, as for the parsers, never from the

@@ -51,7 +51,14 @@ check and records an error code for every value it drops:
   e-mail writes. Unless the parcel waits for pickup or missed its
   delivery, a pickup point must be written as one (a pickup, locker or
   collection word on its line or the line before) and name a place, not a
-  kind of place ("a post office").
+  kind of place ("a post office"). A point the e-mail writes only among
+  those it offers to choose from ("Prefere receber a sua encomenda num
+  ponto de recolha? Selecione um Ponto PaackGo") is none, whatever the
+  kind, and "ready for pickup" goes only in an e-mail that is nothing but
+  such an offer: another sentence saying the parcel waits, is ready or
+  available, or can be collected now, a point named before the offer or
+  in such a sentence, or a last day to collect keeps it, and an offer for
+  the next time is none (#55).
 * Ollama stops each value at its cap in ``prompt.ANSWER_CAPS``, well above
   real values, so a value as long as its cap was cut. It is dropped, except
   an item, which keeps its start and ends with "…".
@@ -75,10 +82,19 @@ from ..const import CARRIER_NAMES, MailKind
 from ..parsers.amazon import link_shipment_ids, product_buttons
 from ..parsers.base import Eta, MailMessage, ParsedShipment, ParseResult
 from ..parsers.carriers import brand_carriers, phrase_regex
-from ..parsers.carriers._phrases import PICKUP_NAME_LABELS, PICKUP_POINT_LABELS
+from ..parsers.carriers._phrases import (
+    KIND_PHRASES,
+    NEXT_TIME_PHRASES,
+    PICKUP_NAME_LABELS,
+    PICKUP_OFFER_PHRASES,
+    PICKUP_OFFER_POINTS,
+    PICKUP_POINT_LABELS,
+    PICKUP_PREFER_PHRASES,
+)
 from ..parsers.codes import code_spans, compact_code, find_code, mask_codes
 from ..parsers.eta import (
     date_expressions,
+    find_collect_by,
     find_delivery_eta,
     parse_eta,
     parse_time_window,
@@ -160,6 +176,7 @@ NOTE_ITEM_PLACEHOLDER = "item_placeholder"
 NOTE_ITEM_IS_CARRIER_LABEL = "item_is_carrier_label"
 NOTE_ITEM_SIZE_OR_LABEL = "item_size_or_label"
 NOTE_KIND_FROM_TEXT = "kind_from_text"
+NOTE_PICKUP_ONLY_OFFERED = "pickup_only_offered"
 NOTE_NOT_OUT_TODAY = "out_for_delivery_not_today"
 NOTE_ETA_DROPPED_FOR_KIND = "eta_dropped_for_kind"
 NOTE_ETA_FROM_TEXT = "eta_from_text"
@@ -367,6 +384,102 @@ _LABEL_PARTS = frozenset({"ID", "NO", "NR", "NUM", "REF"})
 _DOMAIN_RE = re.compile(
     r"(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}", re.IGNORECASE
 )
+# An offer of pickup points to choose from (#55): see ``_offer_in``.
+_OFFER_RE = phrase_regex(PICKUP_OFFER_PHRASES)
+_PREFER_RE = phrase_regex(PICKUP_PREFER_PHRASES)
+_OFFER_POINT_RE = phrase_regex(PICKUP_OFFER_POINTS)
+_NEXT_TIME_RE = phrase_regex(NEXT_TIME_PHRASES)
+# Where a sentence ends: its line's end, or ".", "!" or "?" before a space.
+_SENTENCE_END_RE = re.compile(r"[.!?]+(?=\s|$)|\n")
+
+
+def _sentences(text: str) -> list[tuple[int, int]]:
+    """Return where a text's sentences start and end."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for end in _SENTENCE_END_RE.finditer(text):
+        stop = end.start() if end.group() == "\n" else end.end()
+        if text[start:stop].strip():
+            spans.append((start, stop))
+        start = end.end()
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return spans
+
+
+def _offer_in(text: str, start: int, end: int) -> int | None:
+    """Return where a folded sentence offers pickup points to choose from:
+    "Selecione um Ponto PaackGo", "Prefere receber a sua encomenda num ponto
+    de recolha?". None when it doesn't."""
+    found = [
+        match.start()
+        for match in (
+            _OFFER_RE.search(text, start, end),
+            _PREFER_RE.search(text, start, end)
+            if _OFFER_POINT_RE.search(text, start, end)
+            else None,
+        )
+        if match is not None
+    ]
+    return min(found) if found else None
+
+
+# Words that say a parcel waits, is ready or available, or can be collected
+# now, folded, besides the parsers' own (#55). A sentence other than an
+# offer's that holds one keeps the model's "ready for pickup": generous, as
+# the model already read a pickup. Singular forms only: "pontos
+# disponiveis" are offered points. Not "pronto" in Spanish, where it's
+# "soon".
+_WAITS_RE = phrase_regex(
+    (
+        *KIND_PHRASES[MailKind.READY_FOR_PICKUP],
+        "a sua espera",
+        "a tua espera",
+        "disponivel",
+        "pode levantar",
+        "pode recolher",
+        "te espera",
+        "le espera",
+        "esperandote",
+        "listo",
+        "lista para",
+        "disponible",
+        "puedes recoger",
+        "waiting for you",
+        "waits for you",
+        "ready",
+        "available",
+        "can be collected",
+        "can collect",
+        "can pick it up",
+        "abholbereit",
+        "bereit",
+        "wartet auf sie",
+        "wartet auf dich",
+        "verfugbar",
+        "abgeholt werden",
+        "vous attend",
+        "pret",
+        "prete",
+        "pouvez retirer",
+        "pouvez le retirer",
+        "ti aspetta",
+        "la aspetta",
+        "disponibile",
+        "puoi ritirare",
+        "puoi ritirarlo",
+        "klaar",
+        "wacht op je",
+        "wacht op u",
+        "beschikbaar",
+        "kun je ophalen",
+        "kunt u ophalen",
+        "opgehaald worden",
+    )
+)
+_READY_RE = phrase_regex(("pronto", "pronta"))
+
+
 # Words that make a place a pickup point: labels, lockers and the verbs to
 # collect a parcel, folded.
 _PICKUP_WORDS_RE = phrase_regex(
@@ -1097,6 +1210,14 @@ class _Checker:
         model's kind stays only if the e-mail's wording also gives it and it
         takes precedence over the detected one; "not a parcel" and "unknown"
         always stay. A replaced kind is a note, not an error.
+
+        "Ready for pickup" in an e-mail that is nothing but an offer of
+        pickup points to choose from becomes the kind the wording gives,
+        else shipped (#55). It stays when another sentence says that the
+        parcel waits, is ready or available, or can be collected now, at a
+        point the e-mail names before its offer, with a last day to
+        collect, and without an offer: a real pickup in wording the
+        detector doesn't know.
         """
         if kind not in KIND_PRECEDENCE:
             return kind
@@ -1110,6 +1231,19 @@ class _Checker:
             detect_kind(subject, text, lang=lang, on_the_way=False)[0],
         }
         detected = next((k for k in KIND_PRECEDENCE if k in found), None)
+        if (
+            kind is MailKind.READY_FOR_PICKUP
+            and self.offer_at is not None
+            and detected is not MailKind.READY_FOR_PICKUP
+            and MailKind.READY_FOR_PICKUP not in text_kinds(subject, text, lang=lang)
+            and not self.waits
+            and not self.point_before_offer()
+            and self.collect_by is None
+        ):
+            # An offer of points to choose from isn't a parcel waiting at
+            # one (#55).
+            self.notes.append(NOTE_PICKUP_ONLY_OFFERED)
+            return detected or MailKind.SHIPPED
         if detected is None or detected is kind:
             return kind
         supported = text_kinds(subject, text, lang=lang, on_the_way=False)
@@ -1394,6 +1528,10 @@ class _Checker:
         if len(text) > MAX_PICKUP_POINT_CHARS or not _is_plain(text):
             self.error("pickup_point_invalid")
             return None
+        if self.only_offered(text):
+            # One of the points the e-mail offers to choose from (#55).
+            self.notes.append(NOTE_PICKUP_POINT_DROPPED)
+            return None
         if kind not in _LOCKER_KINDS and not self.written_as_pickup(text):
             # A shop's or the customer's address isn't a pickup point.
             self.notes.append(NOTE_PICKUP_POINT_DROPPED)
@@ -1403,6 +1541,98 @@ class _Checker:
             self.notes.append(NOTE_PICKUP_POINT_GENERIC)
             return None
         return text
+
+    @cached_property
+    def folded_text(self) -> str:
+        """Return the e-mail's text folded, where each character was."""
+        return fold_aligned(self.message.text or "")
+
+    @cached_property
+    def offer(self) -> tuple[int, int] | None:
+        """Return where the e-mail first offers pickup points to choose from:
+        its sentence's start and the offer's (#55). None without an offer.
+
+        An offer for the next time, in its sentence or the one before ("Would
+        you rather receive it at a pickup point next time? Select a point"),
+        says nothing of this parcel: it's none.
+        """
+        text = self.folded_text
+        spans = _sentences(text)
+        for index, (start, end) in enumerate(spans):
+            if (found := _offer_in(text, start, end)) is None:
+                continue
+            if not _NEXT_TIME_RE.search(text, spans[index - 1][0] if index else 0, end):
+                return start, found
+        return None
+
+    @property
+    def offer_at(self) -> int | None:
+        """Return where the e-mail first offers pickup points to choose from."""
+        return self.offer[1] if self.offer else None
+
+    @cached_property
+    def waits(self) -> list[tuple[int, int]]:
+        """Return where the e-mail's sentences, other than an offer's, say
+        that a parcel waits, is ready or available, or can be collected now
+        (#55)."""
+        text = self.folded_text
+        return [
+            (start, end)
+            for start, end in _sentences(text)
+            if _offer_in(text, start, end) is None
+            and (
+                _WAITS_RE.search(text, start, end)
+                or (self.language != "es" and _READY_RE.search(text, start, end))
+            )
+        ]
+
+    def point_spots(self, value: str) -> list[int]:
+        """Return where the e-mail writes a pickup point's name."""
+        words = fold_aligned(value).split(",")[0].split()
+        if not words:
+            return []
+        name = r"[^\S\n]+".join(re.escape(word) for word in words)
+        return [found.start() for found in re.finditer(name, self.folded_text)]
+
+    def point_at(self, value: str) -> int | None:
+        """Return where the e-mail first writes a pickup point's name."""
+        spots = self.point_spots(value)
+        return spots[0] if spots else None
+
+    def only_offered(self, value: str) -> bool:
+        """Return whether the e-mail writes a pickup point only among those it
+        offers to choose from: after its offer, never before, and never in a
+        sentence saying that the parcel waits (#55)."""
+        spots = self.point_spots(value)
+        return (
+            self.offer_at is not None
+            and bool(spots)
+            and spots[0] > self.offer_at
+            and not any(
+                start <= spot < end for spot in spots for start, end in self.waits
+            )
+        )
+
+    def point_before_offer(self) -> bool:
+        """Return whether the answer's pickup point is one the e-mail names
+        before its offer of points: the parcel's own (#55)."""
+        try:
+            value = _text_value(self.data.get("pickup_point"))
+        except _Unreadable:
+            return False
+        at = self.point_at(value) if value else None
+        return self.offer_at is not None and at is not None and at < self.offer_at
+
+    @cached_property
+    def collect_by(self) -> date | None:
+        """Return the last day to collect the parcel, as the parsers read it,
+        before the e-mail's offer of points: a day in or after it is the
+        offer's ("Choose a pickup point before 5 January")."""
+        message = self.message
+        text = message.text or ""
+        if self.offer is not None:
+            text = text[: self.offer[0]]
+        return find_collect_by(text, message.date, self.tz, self.language, pickup=True)
 
     def written_as_pickup(self, value: str) -> bool:
         """Return True when the e-mail writes ``value`` as a pickup point.

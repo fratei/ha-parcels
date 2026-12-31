@@ -178,6 +178,21 @@ def test_build_input_labels_every_part(tz: ZoneInfo) -> None:
     ]
 
 
+def test_build_input_names_the_sender_behind_apple_s_relay(tz: ZoneInfo) -> None:
+    """An e-mail through Apple's private relay is told as the original
+    sender's, without the relay's random groups (#55). Only when its From
+    header was read as the relay's own: else as it came."""
+    message = make_message(
+        "O seu pedido está a caminho.",
+        sender="notifications_at_paack_co_ab12cd34ef56gh_k7m9p2q4@icloud.com",
+        sender_name="Paack",
+    )
+    told = build_input(replace(message, relayed=True), tz)
+    assert "Sender domain: paack.co" in told.splitlines()
+    assert "ab12cd34ef56gh" not in told
+    assert "Sender domain: icloud.com" in build_input(message, tz).splitlines()
+
+
 def test_build_prompt_is_instructions_then_input(tz: ZoneInfo) -> None:
     """The AI task's instructions are the fixed rules plus the e-mail."""
     message = make_message("Enviado.")

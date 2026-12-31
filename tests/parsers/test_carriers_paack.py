@@ -915,3 +915,142 @@ def test_paack_reads_shop_in_sentence(text: str) -> None:
     result = _paack(f"{text}\n\nNúmero de pedido: {PAACK_ID}\n")
     assert result is not None
     assert result.merchant == SHOP
+
+
+# --- Paack's newer notices (#55) ----------------------------------------------
+# Their sentence names the shop, they offer PaackGo Points to choose from, may
+# ask to check the address, and end with the delivery address and the number
+# Paack's tracking page asks for. Paack's wording, a made-up shop, person,
+# points, address and number.
+
+NEW_SHOP = "MODA EXEMPLO"
+NEW_NUMBER = "40000000001200100033"
+OFFER = (
+    "Prefere receber a sua encomenda num ponto de recolha?\n"
+    "Selecione um Ponto PaackGo\n"
+    "PaackGo Papelaria Exemplo\n"
+    "rua do exemplo 10 loja 2, exemplo, 1000-001, PT\n"
+    "3.88 KMs\u203a\n"
+    "PaackGo CAFÉ EXEMPLO\n"
+    "avenida exemplo 1, a, exemplo, 1000-002, PT\n"
+    "5.23 KMs\u203a\n"
+    "Na Paack, implementamos pontos de recolha para reduzir o nosso impacto "
+    "ambiental\n"
+)
+ADDRESS_CHECK = (
+    "\u26a0\ufe0f Verificação de morada necessária\n"
+    "Estamos a ter dificuldade em localizar a sua morada de entrega com "
+    'precisão. Por favor, clique no botão "Escolher as minhas preferências" '
+    "abaixo para atualizar o seu endereço.\n"
+    "Você pode selecionar suas preferências de entrega ou modificar os detalhes "
+    "do envio antes que seu pedido seja enviado.\n"
+    "Escolher as Minhas Preferências\n"
+)
+
+
+def footer(number: str = NEW_NUMBER) -> str:
+    """Return the newer notices' footer, with the delivery address."""
+    return (
+        "Cumprimentos,\nPaack\nRastrear a Minha Encomenda\n"
+        "\U0001f3e0 MORADA DE ENTREGA\nRua do Exemplo, 1, 1000-003, Exemplo\n"
+        f"\U0001f4e6 NUM. DO PEDIDO\n{number}\n"
+        "Tens alguma dúvida?\nConsulte nossas Perguntas frequentes\n"
+    )
+
+
+# The order's details reached Paack; it will arrive in the next days, with
+# the points to choose from; it's on its way, today.
+NEWER_NOTICES = {
+    "details": (
+        "\U0001f4e5 Recebemos os dados do seu pedido!",
+        f"Recebemos os detalhes do seu pedido da {NEW_SHOP} !\nOlá ana exemplo,\n"
+        "Assim que o vendedor entregar o pacote à Paack, faremos o possível para "
+        "entregá-lo o mais rápido possível.\n"
+        "Enviaremos outra atualização assim que estiver a caminho.\n"
+        f"{OFFER}{ADDRESS_CHECK}{footer()}",
+    ),
+    "next_days": (
+        "\U0001f4e6 Selecione um ponto PaackGo o mais rapidamente possível.",
+        "Aqui estão mais informações sobre sua entrega\nOlá ana exemplo,\n"
+        f"Seu pedido {NEW_SHOP} chegará nos próximos dias\n"
+        f"{OFFER}{ADDRESS_CHECK}{footer()}",
+    ),
+    "today": (
+        "\U0001f4e6 Prepare-se! O seu pedido está a caminho.",
+        "Pedido a caminho!\nOlá ana exemplo,\n"
+        f"O seu pedido {NEW_SHOP} está a caminho. Será entregue hoje.\n"
+        f"{OFFER}{footer()}",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("notice", "kind"),
+    [
+        ("details", MailKind.SHIPPED),
+        ("next_days", MailKind.SHIPPED),
+        ("today", MailKind.OUT_FOR_DELIVERY),
+    ],
+)
+def test_paack_newer_notices(notice: str, kind: MailKind) -> None:
+    """Paack's newer notices give their status, the shop and the number,
+    applied without the AI. Paack doesn't have the parcel yet, in the first
+    two: shipped. The offer gives no pickup point, the address is never
+    read, and the address check is no failed attempt (#55)."""
+    subject, text = NEWER_NOTICES[notice]
+    result = _paack(text, subject=subject)
+    assert result is not None
+    assert (result.kind, result.merchant) == (kind, NEW_SHOP)
+    assert is_confident(result)
+    [shipment] = result.shipments
+    assert (shipment.carrier, shipment.tracking_number) == ("paack", NEW_NUMBER)
+    assert (shipment.pickup_point, shipment.reference) == (None, None)
+    assert result.order_numbers == shipment.order_numbers == ()
+    assert shipment.eta == (eta("2026-11-17") if notice == "today" else None)
+
+
+def test_paack_newer_notice_in_spanish() -> None:
+    """The same notice in Spanish, as far as the shared words reach (#55)."""
+    result = _paack(
+        "¡Pedido en camino!\nHola ana exemplo,\n"
+        f"Tu pedido {NEW_SHOP} está en camino. Será entregado hoy.\n"
+        "¿Prefieres recibir tu pedido en un punto de recogida?\n"
+        "Selecciona un Punto PaackGo\nPaackGo Papelería Ejemplo\n"
+        "calle ejemplo 10, ejemplo, 28001, ES\n3.88 KMs\u203a\n"
+        "\U0001f3e0 DIRECCIÓN DE ENTREGA\nCalle Ejemplo, 1, 28001, Ejemplo\n"
+        f"\U0001f4e6 NÚM. DEL PEDIDO\n{NEW_NUMBER}\n",
+        subject="\U0001f4e6 ¡Prepárate! Tu pedido está en camino.",
+    )
+    assert result is not None
+    assert (result.kind, result.merchant) == (MailKind.OUT_FOR_DELIVERY, NEW_SHOP)
+    [shipment] = result.shipments
+    assert (shipment.tracking_number, shipment.pickup_point) == (NEW_NUMBER, None)
+
+
+def test_paack_newer_attempt_takes_no_offered_point() -> None:
+    """A failed attempt with the offer below names no point from it (#55)."""
+    result = _paack(
+        "Não foi possível entregar o seu pedido\n"
+        f"Tentámos entregar o seu pedido de {NEW_SHOP} em 17/11/2026 às 08:40, "
+        f"mas ocorreu um problema.\n{OFFER}{footer()}"
+    )
+    assert result is not None
+    assert result.kind is MailKind.ATTEMPTED
+    assert [s.pickup_point for s in result.shipments] == [None]
+
+
+@pytest.mark.parametrize(
+    ("value", "number", "reference"),
+    [(STEM, None, STEM), (PAACK_ID, PAACK_ID, None)],
+    ids=["stem", "order-id"],
+)
+def test_paack_newer_footer_keeps_the_stem_a_reference(
+    value: str, number: str | None, reference: str | None
+) -> None:
+    """Under "NUM. DO PEDIDO", the stem alone stays Paack's reference, and
+    the whole order ID reads as before (#55)."""
+    subject, text = NEWER_NOTICES["today"]
+    result = _paack(text.replace(footer(), footer(value)), subject=subject)
+    assert result is not None
+    [shipment] = result.shipments
+    assert (shipment.tracking_number, shipment.reference) == (number, reference)

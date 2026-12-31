@@ -4822,6 +4822,70 @@ DEADLINE_WORDS: Final[tuple[str, ...]] = (
     "voor",
 )
 
+# An offer of pickup points to choose from, folded: "Selecione um Ponto
+# PaackGo", and "Prefere receber a sua encomenda num ponto de recolha?" with
+# a point's word in its sentence (#55). No parcel waits at one of them.
+PICKUP_OFFER_PHRASES: Final[tuple[str, ...]] = (
+    "selecione um ponto",
+    "escolha um ponto",
+    "selecciona un punto",
+    "elige un punto",
+    "selectionnez un point",
+    "choisissez un point",
+    "seleziona un punto",
+    "scegli un punto",
+    "select a point",
+    "select a pickup point",
+    "select a paackgo point",
+    "choose a point",
+    "choose a pickup point",
+    "choose a paackgo point",
+    "wahlen sie einen paketshop",
+    "wahlen sie eine filiale",
+    "wahlen sie einen abholpunkt",
+    "wahlen sie eine packstation",
+    "wahle einen paketshop",
+    "wahle einen abholpunkt",
+    "kies een afhaalpunt",
+    "kies een servicepunt",
+    "kies een pakketpunt",
+    "selecteer een afhaalpunt",
+    "selecteer een servicepunt",
+    "selecteer een pakketpunt",
+)
+PICKUP_PREFER_PHRASES: Final[tuple[str, ...]] = (
+    "prefere receber",
+    "prefieres recibir",
+    "preferez recevoir",
+    "preferisci ricevere",
+    "prefer to receive",
+    "rather receive",
+    "mochten sie ihr paket lieber",
+    "mochtest du dein paket lieber",
+    "liever ophalen",
+    "liever afhalen",
+    "liever ontvangen",
+)
+PICKUP_OFFER_POINTS: Final[tuple[str, ...]] = (
+    "ponto de recolha",
+    "ponto paackgo",
+    "punto de recogida",
+    "punto paackgo",
+    "point relais",
+    "point de retrait",
+    "point paackgo",
+    "punto di ritiro",
+    "pickup point",
+    "paackgo point",
+    "paketshop",
+    "abholpunkt",
+    "filiale",
+    "packstation",
+    "afhaalpunt",
+    "servicepunt",
+    "pakketpunt",
+)
+
 PICKUP_POINT_LABELS: Final[tuple[str, ...]] = (
     "local de levantamento",
     "ponto de levantamento",

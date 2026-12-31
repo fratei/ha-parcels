@@ -399,7 +399,7 @@ def _shopify_marked(message: MailMessage, verdict: SenderVerdict) -> bool:
     uses its shipping templates through another service (#39 round 1)."""
     return (
         verdict.shopify
-        or message.sender.lower() == _SHOPIFY_MAILER
+        or message.original_sender.lower() == _SHOPIFY_MAILER
         or any(name.lower().startswith("x-shopify-") for name in message.headers)
         or any(_SHOPIFY_LINK_RE.match(link.url) for link in message.links)
         or shopify.template_marked(message)

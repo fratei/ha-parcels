@@ -77,7 +77,7 @@ import re
 
 from .generic import detect_kind
 from .lang import fold, fold_aligned
-from .senders import lookup, organizational_domain
+from .senders import lookup, organizational_domain, sender_address
 
 # Only this much of subject + preview is looked at.
 MAX_CHARS = 2000
@@ -1429,11 +1429,12 @@ _NEWS_LABEL_RE = _compile(
 
 
 def _sender_domain(sender: str) -> str:
-    """Domain of "a@b.example", "Name <a@b.example>" or a bare domain."""
+    """Domain of "a@b.example", "Name <a@b.example>" or a bare domain: of
+    who sent it, behind Apple's private relay (see ``senders.sender_address``)."""
     address = sender.strip()
     if "<" in address:
         address = address.rpartition("<")[2].partition(">")[0]
-    return address.rpartition("@")[2].strip().strip(".").lower()
+    return sender_address(address).rpartition("@")[2].strip().strip(".").lower()
 
 
 def _clean(text: str) -> str:

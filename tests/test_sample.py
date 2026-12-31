@@ -16,6 +16,7 @@ import pytest
 from custom_components.parcels.parsers import parse_message
 from custom_components.parcels.parsers.auth import verify_sender
 from custom_components.parcels.parsers.normalize import message_from_bytes
+from custom_components.parcels.parsers.senders import relayed_sender
 from custom_components.parcels.sample import (
     KIND_ATTACHMENT,
     KIND_IMAGE,
@@ -29,6 +30,7 @@ from custom_components.parcels.sample import (
 )
 
 from .common import ADDRESS, EMAIL_FIXTURES
+from .parsers.test_carriers_paack import NEWER_NOTICES
 
 LISBON = ZoneInfo("Europe/Lisbon")
 FIXTURES = sorted(
@@ -360,6 +362,29 @@ def _signed(sender: str, subject: str, body: str) -> bytes:
         f"Date: Thu, 17 Dec 2026 10:10:00 +0000\nMessage-ID: <t-1@{domain}>\n"
         "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n" + body
     ).encode()
+
+
+def test_a_relayed_sender_stays_who_sent_it() -> None:
+    """Paack's e-mail through Apple's private relay: the sample's From is a
+    made-up relay address of the same sender, read alike, and the real
+    address's random groups never leave Home Assistant (#55)."""
+    groups = "ab12cd34ef56gh_k7m9p2q4"
+    subject, body = NEWER_NOTICES["today"]
+    raw = _signed(
+        f"Paack <notifications_at_paack_co_{groups}@icloud.com>", subject, body
+    )
+
+    sample = make_sample(raw, (), KNOWN, LISBON, seed=1)
+
+    assert sample.ok, sample.reason
+    assert sample.eml is not None
+    name, address = parseaddr(
+        str(BytesParser(policy=policy.default).parsebytes(sample.eml)["From"])
+    )
+    assert (name, relayed_sender(address)) == ("Paack", "notifications@paack.co")
+    assert address.endswith("@icloud.com")
+    for group in groups.split("_"):
+        assert group not in sample.eml.decode()
 
 
 def _shop(shop: str, address: str, greeting: str) -> bytes:

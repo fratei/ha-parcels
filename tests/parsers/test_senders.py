@@ -7,11 +7,16 @@ import pytest
 from custom_components.parcels.const import CARRIER_NAMES
 from custom_components.parcels.parsers.senders import (
     KNOWN_SENDERS,
+    is_free_mail,
     is_shop_domain,
     lookup,
     organizational_domain,
+    relayed_sender,
     relays_carrier_mail,
 )
+
+# The random groups that end a made-up address of Apple's private relay.
+RELAY = "ab12cd34ef56gh_k7m9p2q4"
 
 PARSER_HINTS = {
     "amazon",
@@ -186,3 +191,51 @@ def test_lookalikes_of_gls_aren_t_gls(domain: str) -> None:
     """Unverified or lookalike domains aren't GLS's (#35)."""
     info = lookup(domain)
     assert info is None or info.carrier != "gls"
+
+
+@pytest.mark.parametrize(
+    ("address", "original"),
+    [
+        (f"notifications_at_paack_co_{RELAY}@icloud.com", "notifications@paack.co"),
+        (
+            f"store+12345678901_at_t_shopifyemail_com_{RELAY}@icloud.com",
+            "store+12345678901@t.shopifyemail.com",
+        ),
+        # A domain ending in ".at", and "_at_" in the local part.
+        (f"noreply_at_post_at_{RELAY}@icloud.com", "noreply@post.at"),
+        (
+            f"first_at_last_at_loja-exemplo_pt_{RELAY}@privaterelay.appleid.com",
+            "first_at_last@loja-exemplo.pt",
+        ),
+    ],
+)
+def test_relay_address_gives_the_original_sender(address: str, original: str) -> None:
+    """Apple's private relay writes the sender's address in its own: the
+    domain's dots as underscores, its hyphens kept, two random groups at the
+    end (#55)."""
+    assert relayed_sender(address) == original
+    assert relayed_sender(f"<{address.upper()}>") == original
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        # A person's own iCloud address: free mail, as before.
+        "alex.exemplo@icloud.com",
+        f"notifications_at_paack_co_{RELAY}@mail.example",
+        # Not Apple's groups, or no domain behind them.
+        "notifications_at_paack_co_ab12cd34ef56g_k7m9p2q4@icloud.com",
+        f"notifications_at_localhost_{RELAY}@icloud.com",
+        # Longer than any address can be: never tried.
+        "x" * 300 + f"_at_paack_co_{RELAY}@icloud.com",
+        # A "+" only as a Shopify store's own: else a tag on an iCloud
+        # user's own address.
+        f"ana+notifications_at_paack_co_{RELAY}@icloud.com",
+        f"store+abc_at_t_shopifyemail_com_{RELAY}@icloud.com",
+        f"store+12345678901_at_paack_co_{RELAY}@icloud.com",
+    ],
+)
+def test_other_addresses_are_no_relay(address: str) -> None:
+    """Only Apple's relay addresses name another sender (#55)."""
+    assert relayed_sender(address) is None
+    assert is_free_mail("icloud.com")

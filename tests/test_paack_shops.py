@@ -1,9 +1,12 @@
-"""Tests for the one-time re-read that names the shop of Paack parcels.
+"""Tests for Paack's parcels read from the mailboxes.
 
 Releases before 0.1.7 couldn't read the shop in Paack's e-mails, so their
 parcels show only "Paack". Once after the update, the Paack e-mails of the
 last 14 days that name no shop are read again by the parsers, never the
 local AI, and the shop they name is filled in. Nothing else changes.
+
+Paack's newer notices, also through Apple's private relay, join the shop's
+order as its own e-mails do (#55).
 """
 
 from __future__ import annotations
@@ -19,8 +22,15 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 import pytest
+from pytest_homeassistant.common import async_capture_events
 
+from custom_components.parcels.const import (
+    EVENT_PARCEL_ADDED,
+    EVENT_STATUS_CHANGED,
+    ParcelStatus,
+)
 from custom_components.parcels.dedup import (
+    REASON_SAME_MERCHANT,
     REASON_SAME_MERCHANT_DAY,
     apply_contribution,
 )
@@ -37,6 +47,7 @@ from custom_components.parcels.parsers import parse_message
 from custom_components.parcels.parsers.auth import verify_sender
 from custom_components.parcels.parsers.base import Eta, MailMessage, ParseResult
 from custom_components.parcels.parsers.normalize import message_from_bytes
+from custom_components.parcels.views import parcel_senders
 
 from .common import (
     ADDRESS,
@@ -48,6 +59,7 @@ from .common import (
     patch_mail_clients,
 )
 from .factories import contribution
+from .parsers.test_carriers_paack import NEW_NUMBER, NEW_SHOP, NEWER_NOTICES
 from .test_returns import async_sync, parsed_as, record_of
 
 NOW = "2026-11-26 09:00:00+00:00"
@@ -451,3 +463,194 @@ async def test_check_cut_short_by_a_restart_doesnt_run_again(
     assert engine.data.engine[PAACK_SHOP_CHECK_KEY] == started
     assert not client.fetches
     assert shops(engine) == {ON_THE_WAY_NUMBER: None}
+
+
+# --- Paack's newer notices, also through Apple's private relay (#55) -----------
+# The shop's order and "shipped" e-mails, which Shopify sends for it, and
+# Paack's three notices. Made up.
+
+RELAY_GROUPS = "ab12cd34ef56gh_k7m9p2q4"
+SHOP_SENDER = "store+12345678901@t.shopifyemail.com"
+PAACK_SENDER = "notifications@paack.co"
+PASSED = {
+    # Apple's servers relayed it.
+    "icloud.com": "dkim=pass header.i=@icloud.com header.s=1a1hai;"
+    " dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=icloud.com",
+    "paack.co": "dkim=pass header.i=@paack.co header.s=sel1;"
+    " dmarc=pass (p=QUARANTINE sp=NONE dis=NONE) header.from=paack.co",
+    "t.shopifyemail.com": "dkim=pass header.i=@shopifyemail.com header.s=s1;"
+    " dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=t.shopifyemail.com",
+}
+SHOP_ORDER = (
+    "Encomenda #7504 confirmada",
+    f"{NEW_SHOP}\nEncomenda #7504\n\nObrigado pela sua compra!\n\nOlá Ana, estamos "
+    "a preparar a sua encomenda. Receberá uma notificação assim que a "
+    "enviarmos.\n\nResumo da encomenda\n\nCasaco de lã Exemplo \u00d7 1\n€89,90\n",
+)
+# Due a week later than Paack brings it.
+SHOP_SHIPPED = (
+    "Um envio da encomenda #7504 está a caminho",
+    f"{NEW_SHOP}\nEncomenda #7504\n\nA sua encomenda está a caminho\n\nA sua "
+    "encomenda foi enviada. Entrega prevista entre 1 e 3 de dezembro.\n\n"
+    "Artigos neste envio\n\nCasaco de lã Exemplo \u00d7 1\n",
+)
+
+
+def sent(
+    provider_id: str, sender: str, name: str, mail: tuple[str, str], at: datetime
+) -> MailMessage:
+    """Return an e-mail as Gmail gets it: from ``sender``, or through Apple's
+    private relay when ``sender`` is relayed (see ``relayed``)."""
+    subject, body = mail
+    domain = sender.rpartition("@")[2]
+    raw = (
+        f"Authentication-Results: mx.google.com; {PASSED[domain]}\n"
+        f"From: {name} <{sender}>\nTo: {ADDRESS}\nSubject: {subject}\n"
+        f"Date: {at.strftime('%a, %d %b %Y %H:%M:%S +0000')}\n"
+        f"Message-ID: <{provider_id}@mail.example.com>\nMIME-Version: 1.0\n"
+        f"Content-Type: text/plain; charset=UTF-8\n\n{body}"
+    ).encode()
+    return message_from_bytes(
+        raw, mailbox=ADDRESS, provider_id=provider_id, provider="google"
+    )
+
+
+def relayed(sender: str) -> str:
+    """Return the address Apple's private relay sends ``sender``'s e-mail from."""
+    local, _, domain = sender.rpartition("@")
+    return f"{local}_at_{domain.replace('.', '_')}_{RELAY_GROUPS}@icloud.com"
+
+
+@pytest.mark.parametrize("relay", [True, False], ids=["relay", "direct"])
+async def test_paack_s_newer_notices_join_the_shop_s_order(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, relay: bool
+) -> None:
+    """The shop's order and Paack's notices, each read as it comes, through
+    Apple's private relay as sent directly: one parcel, joined by the shop's
+    rule, Paack's own news, and nothing to review (#55)."""
+    day = datetime(2026, 11, 24, tzinfo=UTC)
+    shop, paack = SHOP_SENDER, PAACK_SENDER
+    if relay:
+        shop, paack = relayed(shop), relayed(paack)
+    mails = [
+        sent("order", shop, NEW_SHOP, SHOP_ORDER, day.replace(hour=10, minute=19)),
+        sent(
+            "details",
+            paack,
+            "Paack",
+            NEWER_NOTICES["details"],
+            day.replace(hour=13, minute=52),
+        ),
+        sent("shipped", shop, NEW_SHOP, SHOP_SHIPPED, day.replace(hour=18, minute=2)),
+        sent(
+            "next_days",
+            paack,
+            "Paack",
+            NEWER_NOTICES["next_days"],
+            day.replace(hour=20, minute=49),
+        ),
+        sent(
+            "today",
+            paack,
+            "Paack",
+            NEWER_NOTICES["today"],
+            day.replace(day=25, hour=8, minute=57),
+        ),
+    ]
+    freezer.move_to(day.replace(hour=10))
+    client = FakeMailClient()
+    add_hub(hass)
+    add_mailbox(hass)
+    told = async_capture_events(hass, EVENT_STATUS_CHANGED)
+    added = async_capture_events(hass, EVENT_PARCEL_ADDED)
+
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+        for message in mails:
+            freezer.move_to(message.date + timedelta(minutes=1))
+            client.add(message)
+            await async_sync(hass, engine)
+            assert not engine.data.review
+            assert not engine.suggestions
+            if message.provider_id == "shipped":
+                [parcel] = engine.data.parcels.values()
+                assert parcel.auto_merged is not None
+                assert parcel.auto_merged.reason == REASON_SAME_MERCHANT
+                news = len(told) + len(added)
+            elif message.provider_id == "next_days":
+                assert len(told) + len(added) == news
+                [parcel] = engine.data.parcels.values()
+                assert parcel.state.status == ParcelStatus.SHIPPED
+                assert parcel.state.pickup_point is None
+
+    [parcel] = engine.data.parcels.values()
+    state = parcel.state
+    assert (state.status, state.eta) == (
+        ParcelStatus.OUT_FOR_DELIVERY,
+        Eta(start=date(2026, 11, 25), end=date(2026, 11, 25)),
+    )
+    assert (state.carrier, state.tracking_number) == ("paack", NEW_NUMBER)
+    assert (state.merchant, state.order_numbers) == (NEW_SHOP, ("#7504",))
+    assert state.pickup_point is None
+    assert record_of(engine, "today").sender_domain == "paack.co"
+    assert [
+        (sender["name"], sender["carrier"], sender["count"])
+        for sender in parcel_senders(parcel)
+    ] == [("shopifyemail.com", False, 2), ("Paack", True, 3)]
+
+
+async def test_a_sender_ignored_stays_ignored_behind_the_relay(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Ignoring Paack skips its e-mails through Apple's private relay too (#55)."""
+    day = datetime(2026, 11, 24, 13, 52, tzinfo=UTC)
+    freezer.move_to(day + timedelta(minutes=1))
+    client = FakeMailClient()
+    add_hub(hass)
+    add_mailbox(hass)
+
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+        engine.ignore_domain("paack.co")
+        relay = relayed(PAACK_SENDER)
+        client.add(sent("details", relay, "Paack", NEWER_NOTICES["details"], day))
+        await async_sync(hass, engine)
+
+    assert not client.fetches
+    assert not engine.data.parcels
+    assert not engine.data.review
+
+
+async def test_paack_s_number_that_is_the_shop_s_order_joins_it(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """The number under Paack's "NUM. DO PEDIDO" may be the shop's own order
+    number, here a store's order name without "#": the shop's order with it
+    is the same parcel (#55)."""
+    name = "MODA-104523"
+    day = datetime(2026, 11, 24, 10, 19, tzinfo=UTC)
+    order = tuple(part.replace("#7504", name) for part in SHOP_ORDER)
+    today = tuple(part.replace(NEW_NUMBER, name) for part in NEWER_NOTICES["today"])
+    at = day.replace(day=25, hour=8, minute=57)
+    freezer.move_to(day + timedelta(minutes=1))
+    client = FakeMailClient()
+    add_hub(hass)
+    add_mailbox(hass)
+
+    with patch_mail_clients(client):
+        engine = await async_setup_parcels(hass)
+        client.add(sent("order", SHOP_SENDER, NEW_SHOP, order, day))
+        await async_sync(hass, engine)
+        freezer.move_to(at + timedelta(minutes=1))
+        client.add(sent("today", PAACK_SENDER, "Paack", today, at))
+        await async_sync(hass, engine)
+
+    [parcel] = engine.data.parcels.values()
+    assert parcel.auto_merged is None
+    assert (parcel.state.status, parcel.state.tracking_number) == (
+        ParcelStatus.OUT_FOR_DELIVERY,
+        "MODA104523",
+    )
+    assert len(parcel.origins) == 2
+    assert not engine.data.review
+    assert not engine.suggestions

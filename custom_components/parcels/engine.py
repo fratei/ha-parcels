@@ -250,6 +250,7 @@ from .parsers.senders import (
     is_shop_domain,
     lookup,
     organizational_domain,
+    sender_address,
     ships_with_many,
 )
 from .parsers.tracking import (
@@ -570,8 +571,11 @@ def _aware(value: datetime) -> datetime:
 
 
 def _domain(address: str) -> str:
-    """Return the lowercased domain of an address or a bare domain."""
-    return address.rpartition("@")[2].strip().lower().rstrip(">")
+    """Return the lowercased domain of an address or a bare domain: of who
+    sent it, behind Apple's private relay (see ``senders.sender_address``)."""
+    return (
+        sender_address(address.strip()).rpartition("@")[2].strip().lower().rstrip(">")
+    )
 
 
 def _unparsed_times(values: Any, now: datetime) -> dict[str, datetime]:
@@ -3556,7 +3560,7 @@ class ParcelsEngine:
             created=now,
             message=record.hash,
             received=record.received,
-            sender=message.sender,
+            sender=message.original_sender,
             sender_domain=message.sender_domain,
             subject=message.subject,
             mailbox=mailbox,

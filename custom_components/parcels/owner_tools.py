@@ -439,7 +439,7 @@ async def async_test_email(
             else message.provider
         ),
         "subject": message.subject,
-        "sender": message.sender,
+        "sender": message.original_sender,
         "received": dt_to_str(message.received or message.date),
         # What the readers get of it: for administrators, in memory only.
         "text": shown_text(message.text),

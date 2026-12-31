@@ -8,21 +8,24 @@ never fetched, and images are never loaded.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 import contextlib
 from datetime import UTC, datetime
 from email import policy
+from email.header import decode_header, make_header
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 from html.parser import HTMLParser
 import re
 from typing import Any
+import unicodedata
 
 from .auth import parse_authentication_results
 from .base import Link, MailMessage
 from .css import GONE, INVISIBLE, element_masks, masks
 from .lang import LANGUAGES, detect_language
+from .senders import relayed_sender
 
 MAX_HTML_CHARS = 2_000_000
 MAX_TEXT_CHARS = 100_000
@@ -1653,6 +1656,49 @@ def _address(message: Message, name: str, raw: str) -> tuple[str, str]:
     return "", ""
 
 
+# An RFC 2047 encoded word anywhere in a header, quoted strings and comments
+# included, where some mail programs decode it too.
+_ENCODED_WORD_RE = re.compile(r"=\?[^?\s]+\?[bq]\?[^?\s]*\?=", re.IGNORECASE)
+
+
+def _words_decoded(value: str) -> str | None:
+    """Return a header with every encoded word decoded, None if one can't be."""
+    try:
+        return _ENCODED_WORD_RE.sub(
+            lambda word: str(make_header(decode_header(word.group(0)))), value
+        )
+    except Exception:
+        return None
+
+
+def relay_from(values: Sequence[str], address: str) -> bool:
+    """Return True when an e-mail's From header is Apple's private relay's own.
+
+    ``values`` are the e-mail's From headers as they came, ``address`` the
+    address read from them. Only one From header, holding one "@" however
+    it's read (in a name, a quoted string or a comment, encoded or not),
+    that reads as one address, ``address``, a relay's (#55). Apple signed
+    for the address it read: a header that another mail program may read
+    otherwise, as two addresses or a name holding one, may be an iCloud
+    user's own e-mail. Defects alone don't matter ("Amazon.es <…>").
+    """
+    if len(values) != 1 or relayed_sender(address) is None:
+        return False
+    value = values[0]
+    decoded = _words_decoded(value)
+    if decoded is None or any(
+        unicodedata.normalize("NFKC", text).count("@") != 1 for text in (value, decoded)
+    ):
+        return False
+    try:
+        header = policy.default.header_factory("from", value)
+        found = [str(mailbox.addr_spec).strip().lower() for mailbox in header.addresses]
+        grouped = any(group.display_name is not None for group in header.groups)
+    except Exception:
+        return False
+    return not grouped and found == [address]
+
+
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
@@ -1689,7 +1735,8 @@ def message_from_bytes(
 
     The HTML part is preferred over the plain text part. The topmost
     Authentication-Results header is parsed; all of them are kept for the
-    sender checks.
+    sender checks. It came through Apple's private relay only when its
+    From header is the relay's own (see ``relay_from``).
     """
     message = BytesParser(policy=policy.default).parsebytes(raw)
     raw_headers = _raw_headers(message)
@@ -1700,6 +1747,7 @@ def message_from_bytes(
     headers = _kept_headers(raw_headers)
     auth_headers, auth_originals = _auth_headers(raw_headers)
     sender_name, sender = _address(message, "From", first("from"))
+    relayed = relay_from([v for k, v in raw_headers if k == "from"], sender)
     _, reply_to = _address(message, "Reply-To", first("reply-to"))
     subject = _decoded_header(message, "Subject", first("subject"))
     text, unquoted, links = _body(message)
@@ -1723,6 +1771,7 @@ def message_from_bytes(
         language=_guess_language(headers, subject, text),
         auth_headers=auth_headers,
         auth_originals=auth_originals,
+        relayed=relayed,
     )
 
 
@@ -1753,7 +1802,10 @@ def message_from_graph(item: Mapping[str, Any], *, mailbox: str) -> MailMessage:
 
     Expects the body as HTML (``Prefer: outlook.body-content-type="html"``)
     and ``internetMessageHeaders``. Graph lists the provider's headers
-    first, but not in arrival order; see ``auth.verify_sender``.
+    first, but not in arrival order; see ``auth.verify_sender``. It came
+    through Apple's private relay only when the From header among them is
+    the relay's own and Graph's ``from`` is its address (see
+    ``relay_from``): without one, it didn't.
     """
     raw_headers: list[tuple[str, str]] = []
     for header in item.get("internetMessageHeaders") or ():
@@ -1764,6 +1816,7 @@ def message_from_graph(item: Mapping[str, Any], *, mailbox: str) -> MailMessage:
     headers = _kept_headers(raw_headers)
     auth_headers, auth_originals = _auth_headers(raw_headers)
     sender_name, sender = _graph_address(item.get("from"))
+    relayed = relay_from([v for k, v in raw_headers if k == "from"], sender)
     reply_to = ""
     for recipient in item.get("replyTo") or ():
         if reply_to := _graph_address(recipient)[1]:
@@ -1801,4 +1854,5 @@ def message_from_graph(item: Mapping[str, Any], *, mailbox: str) -> MailMessage:
         language=_guess_language(headers, subject, text),
         auth_headers=auth_headers,
         auth_originals=auth_originals,
+        relayed=relayed,
     )
